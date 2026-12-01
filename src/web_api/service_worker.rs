@@ -133,10 +133,19 @@ function createExtendableEvent(type) {
     }
   };
 }
+let skipWaitingRequested = false;
+let claimRequested = false;
 function finishLifecycle(signal, event) {
   event.__amberSettle().then(
     function() {
-      parentPort.postMessage({ __amberSw: signal });
+      const message = { __amberSw: signal };
+      // Carry the flag on the lifecycle frame itself. A separate
+      // skipWaiting/claim message can be delivered after `installed` /
+      // `activated` on a busy runner; the parent would then settle as
+      // installed and never resolve `ready` (macOS release saw "timeout").
+      if (signal === 'installed') message.skipWaiting = skipWaitingRequested;
+      if (signal === 'activated') message.claim = claimRequested;
+      parentPort.postMessage(message);
     },
     function(err) {
       parentPort.postMessage({
@@ -147,10 +156,12 @@ function finishLifecycle(signal, event) {
   );
 }
 globalThis.skipWaiting = function() {
+  skipWaitingRequested = true;
   parentPort.postMessage({ __amberSw: 'skipWaiting' });
 };
 globalThis.clients = {
   claim() {
+    claimRequested = true;
     parentPort.postMessage({ __amberSw: 'claim' });
   }
 };
@@ -672,8 +683,23 @@ parentPort.postMessage({
           settlePendingFetch(data);
           return;
         }}
+        function beginActivate() {{
+          if (worker.state === 'activated' || worker.state === 'activating' || worker.state === 'redundant') {{
+            return;
+          }}
+          worker.state = 'activating';
+          registration.installing = null;
+          registration.waiting = null;
+          registration.active = worker;
+          __amber_worker_post(id, JSON.stringify({{ __amberSw: 'activate' }}));
+        }}
         if (data.__amberSw === 'skipWaiting') {{
           skipWaiting = true;
+          // installed may already have settled if this frame was reordered
+          // behind it. Activate now so `ready` is not left pending.
+          if (worker.state === 'installed' || registration.waiting === worker) {{
+            beginActivate();
+          }}
           return;
         }}
         if (data.__amberSw === 'claim') {{
@@ -688,22 +714,28 @@ parentPort.postMessage({
           return;
         }}
         if (data.__amberSw === 'installed') {{
+          if (data.skipWaiting) skipWaiting = true;
           worker.state = 'installed';
           registration.installing = null;
           registration.waiting = worker;
           if (skipWaiting) {{
-            worker.state = 'activating';
-            registration.waiting = null;
-            registration.active = worker;
-            __amber_worker_post(id, JSON.stringify({{ __amberSw: 'activate' }}));
+            beginActivate();
           }} else {{
             finishResolve();
           }}
           return;
         }}
         if (data.__amberSw === 'activated') {{
+          if (data.claim) claimed = true;
           publishActivated();
-          finishResolve();
+          if (!settled) {{
+            finishResolve();
+          }} else if (readyResolve) {{
+            const resolveReady = readyResolve;
+            readyResolve = null;
+            if (claimed) controller = worker;
+            resolveReady(registration);
+          }}
           applyFetchIntercept();
           return;
         }}

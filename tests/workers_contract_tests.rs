@@ -99,9 +99,15 @@ fn service_worker_scope_claim_and_message_do_not_wrap_fetch() {
         const url = 'data:text/javascript,' + encodeURIComponent(source);
         let registration = null;
         const timer = setTimeout(() => {
-          globalThis.__amberWorkerContract = 'timeout';
-          if (registration) registration.unregister();
-        }, 2000);
+          // Only the still-pending handshake is a timeout. A terminal
+          // not-activated/reject result must not be overwritten after the
+          // safety timer — that masked the real state on macOS.
+          if (globalThis.__amberWorkerContract === 'pending') {
+            const active = registration && (registration.active || registration.waiting || registration.installing);
+            globalThis.__amberWorkerContract = 'timeout:' + ((active && active.state) || 'none');
+          }
+          if (registration && typeof registration.unregister === 'function') registration.unregister();
+        }, 15000);
         navigator.serviceWorker.onmessage = (event) => {
           clearTimeout(timer);
           const active = registration && registration.active;
@@ -130,6 +136,7 @@ fn service_worker_scope_claim_and_message_do_not_wrap_fetch() {
           registration = reg;
           const active = reg.active;
           if (!active || active.state !== 'activated') {
+            clearTimeout(timer);
             globalThis.__amberWorkerContract =
               'not-activated:' + (active && active.state);
             return;
@@ -158,8 +165,10 @@ fn service_worker_without_skip_waiting_stays_installed_and_missing_script_reject
         globalThis.__amberWorkerContract = 'pending';
         const url = 'data:text/javascript,' + encodeURIComponent('/* classic, no skipWaiting */');
         const timer = setTimeout(() => {
-          globalThis.__amberWorkerContract = 'timeout';
-        }, 2000);
+          if (globalThis.__amberWorkerContract === 'pending') {
+            globalThis.__amberWorkerContract = 'timeout';
+          }
+        }, 15000);
         navigator.serviceWorker.register(url).then((reg) => {
           clearTimeout(timer);
           const waitingState = reg.waiting ? reg.waiting.state : 'none';

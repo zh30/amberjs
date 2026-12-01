@@ -85,8 +85,13 @@ impl WorkerHost {
 
         let isolate_handle = Arc::new(Mutex::new(None));
         let isolate_handle_slot = isolate_handle.clone();
+        // macOS pthread default stack is 512 KiB. V8 isolates need more than
+        // that; Linux defaults to 8 MiB, which is why the same worker script
+        // can pass on Ubuntu and fault or stall on macOS. Match the Linux
+        // default so both platforms give the isolate the same stack.
         let join = thread::Builder::new()
             .name(format!("amber-worker-{}", id))
+            .stack_size(8 * 1024 * 1024)
             .spawn(move || {
                 if let Err(err) = run_worker_thread(
                     worker_id,
