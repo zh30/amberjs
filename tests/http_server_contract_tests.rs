@@ -114,6 +114,56 @@ fn require_http_is_global_http() {
 
 #[test]
 #[serial]
+fn server_response_has_body_matches_node_for_inject() {
+    setup_test_environment();
+    let mut runtime = MinimalRuntime::new().expect("runtime");
+    // light-my-request (fastify inject) calls ServerResponse#write and then
+    // drops the chunk when `_hasBody` is missing. Node defaults it to true
+    // except for HEAD and 1xx/204/304.
+    let out = runtime
+        .execute_code(
+            r#"
+            const http = require('node:http');
+            function captured(res, chunk) {
+              http.ServerResponse.prototype.write.call(res, chunk);
+              return res._hasBody === false ? '' : String(chunk);
+            }
+            const getReq = new http.IncomingMessage();
+            getReq.method = 'GET';
+            const res = new http.ServerResponse(getReq);
+            res.writeHead(200, { 'content-type': 'application/json' });
+            const body = captured(res, '{"status":"ok","framework":"fastify"}');
+            const headReq = new http.IncomingMessage();
+            headReq.method = 'HEAD';
+            const head = new http.ServerResponse(headReq);
+            const headBody = captured(head, 'nope');
+            const empty = new http.ServerResponse();
+            empty.writeHead(204);
+            const emptyBody = captured(empty, 'nope');
+            [
+              String(res._hasBody),
+              body,
+              res._body,
+              String(head._hasBody),
+              headBody,
+              String(head._body),
+              String(empty._hasBody),
+              emptyBody,
+              String(empty._body)
+            ].join('|');
+            "#,
+        )
+        .expect("exec")
+        .trim()
+        .to_string();
+    assert_eq!(
+        out,
+        "true|{\"status\":\"ok\",\"framework\":\"fastify\"}|{\"status\":\"ok\",\"framework\":\"fastify\"}|false|||false||"
+    );
+}
+
+#[test]
+#[serial]
 fn listen_bind_address_and_close() {
     setup_test_environment();
     let mut runtime = MinimalRuntime::new().expect("runtime");

@@ -51,18 +51,22 @@ oxc = { version = "0.147", default-features = false, features = [
     "ast_visit",
 ] }
 
-# WebAssembly runtime. Floor is 49.0.5.
+# WebAssembly runtime. Floor is 49.0.7.
 # RUSTSEC-2026-0314, 0316, 0321, 0322, and 0323 are fixed in 36.0.17, 48.0.4,
 # and 49.0.2 (which also includes 0325, 0326, and 0327). RUSTSEC-2026-0352
 # through 0362 are fixed in 49.0.3 (also 48.0.6 and 36.0.18).
 # RUSTSEC-2026-0378 and 0379 are fixed in 49.0.4 (also 48.0.7).
 # RUSTSEC-2026-0420 (wasmtime-wasi), 0422, 0423, and 0424 are fixed in 49.0.5
-# (also 48.0.8 and 50.0.1). 49.0.5 is the smallest release that clears them;
-# 50.x is a major bump and is not required.
+# (also 48.0.8 and 50.0.1).
+# RUSTSEC-2026-0566 through 0573 are fixed in 49.0.6 (also 48.0.9 and 50.0.2).
+# RUSTSEC-2026-0587 (wasmtime-wasi Windows sandbox escape) is fixed in 49.0.7
+# (also 48.0.10, 36.0.22, and 50.0.3). 49.0.6 does not include 0587.
+# 49.0.7 is the smallest 49.x that clears the live wasmtime advisories against
+# 49.0.5. 50.x is a major bump and is left to Dependabot #317.
 # `cache` is the only feature that pulls zstd 0.13 / zstd-safe 7.2.4
 # (RUSTSEC-2026-0396 through 0406). No crates.io wasmtime through 50.0.0
 # has moved to zstd 0.14, and Amber does not use wasmtime's module cache.
-wasmtime = { version = "49.0.5", default-features = false, features = [
+wasmtime = { version = "49.0.7", default-features = false, features = [
     "anyhow",
     "async",
     "backtrace",
@@ -89,7 +93,7 @@ wasmtime = { version = "49.0.5", default-features = false, features = [
     "compile-time-builtins",
     "wit-parser",
 ] }
-wasmtime-wasi = "49.0.5"
+wasmtime-wasi = "49.0.7"
 
 # JavaScript to WebAssembly compiler (unused, disabled to eliminate swc serde constraint)
 # javy-codegen = "1.0"
@@ -254,15 +258,13 @@ syntect = "5.0"     # Syntax highlighting for code display
 colored = "3.1"     # Terminal colors and formatting
 
 # Stage 83: Enterprise Kubernetes & DevOps dependencies
-# kube 0.87's default rustls-tls feature pins rustls 0.21, which has no release
-# for RUSTSEC-2026-0346..0349. openssl-tls keeps the client on the OpenSSL
-# stack this crate already links, and drops rustls 0.21 from the lockfile.
-kube = { version = "0.87", default-features = false, features = ["client", "openssl-tls", "runtime", "derive"], optional = true }
-k8s-openapi = { version = "0.24", default-features = false, features = ["schemars", "v1_28"], optional = true }
-kube-runtime = { version = "4.2", optional = true }
-# Stay on 0.8: kube-derive 0.87 emits schemars 0.8 paths
-# (`gen::SchemaSettings::openapi3`). schemars 1.x needs kube 2.0.
-# Dependabot #266 is deferred for that reason.
+# RUSTSEC-2026-0600 (kube-client openssl-tls trust store) is fixed in 4.2.1
+# and 5.2.0. The 0.87 line has no patched release, and it is the line that
+# enabled openssl-tls. 4.2.1 matches the kube-runtime pin and stays off 5.x.
+kube = { version = "4.2.1", default-features = false, features = ["client", "openssl-tls", "runtime", "derive"], optional = true }
+k8s-openapi = { version = "0.28", default-features = false, features = ["v1_32"], optional = true }
+kube-runtime = { version = "4.2.1", optional = true }
+# schemars stays on 0.8. Dependabot #266 is deferred for that reason.
 schemars = { version = "0.8", features = ["derive"], optional = true }
 elasticsearch = { version = "9.1.0-alpha.1", default-features = false, optional = true }
 git2 = { version = "0.21", optional = true }
@@ -273,7 +275,6 @@ sha2 = "0.11"  # v0.3.354: SHA-256/384/512; 0.11 aligns digest with sha1 0.11
 ring = "0.17"
 untrusted = "0.9"  # For ring ECDSA verification
 jsonwebtoken = "11.1"
-oauth2 = "1.0"
 openssl = "0.10"
 sled = "0.34"
 getrandom = { version = "0.2", features = ["js"] }

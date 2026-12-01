@@ -1017,7 +1017,7 @@ pub fn setup_http_api(
         };
         http.IncomingMessage = IncomingMessage;
 
-        function ServerResponse() {
+        function ServerResponse(req) {
             if (typeof EE === 'function') EE.call(this);
             this._events = Object.create(null);
             this._eventsCount = 0;
@@ -1031,6 +1031,14 @@ pub fn setup_http_api(
             this._asyncPending = false;
             this.headersSent = false;
             this._connectionId = 0;
+            // Node OutgoingMessage defaults _hasBody to true. light-my-request
+            // (fastify inject) drops the chunk when this is missing/falsy, so
+            // res.body stays "" while _body still holds the payload.
+            this._hasBody = true;
+            if (req && typeof req === 'object') {
+                this.req = req;
+                if (req.method === 'HEAD') this._hasBody = false;
+            }
         }
         ServerResponse.prototype = Object.create(proto);
         ServerResponse.prototype.constructor = ServerResponse;
@@ -1093,6 +1101,12 @@ pub fn setup_http_api(
                     this.setHeader(k, hdrs[k]);
                 }
             }
+            // Node: 1xx / 204 / 304 responses have no body. HEAD is handled
+            // in the constructor and is not turned back on here.
+            const code = this.statusCode | 0;
+            if (code === 204 || code === 304 || (code >= 100 && code <= 199)) {
+                this._hasBody = false;
+            }
             return this;
         };
         ServerResponse.prototype.getHeaderNames = function() {
@@ -1105,6 +1119,7 @@ pub fn setup_http_api(
             this.headersSent = true;
         };
         ServerResponse.prototype.write = function(chunk) {
+            if (this._hasBody === false) return true;
             if (chunk !== undefined && chunk !== null) {
                 this._body = (this._body || '') + String(chunk);
             }
@@ -1285,6 +1300,8 @@ pub fn setup_http_api(
             this._asyncPending = false;
             this.headersSent = false;
             this._connectionId = connId;
+            this._hasBody = true;
+            if (req && req.method === 'HEAD') this._hasBody = false;
         }
         FastServerResponse.prototype = ServerResponse.prototype;
 
