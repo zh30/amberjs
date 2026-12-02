@@ -167,7 +167,7 @@ futures = "0.3"
 futures-util = "0.3"
 
 # File watching for hot reload
-notify = "8.2"
+notify = "9.0"
 walkdir = "2.4"
 
 # Utilities
