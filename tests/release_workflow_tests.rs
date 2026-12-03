@@ -540,6 +540,93 @@ fn macos_release_jobs_install_and_export_openssl() {
 }
 
 #[test]
+fn windows_smoke_openssl_does_not_use_chocolatey() {
+    let yaml = ci_yaml();
+    assert_eq!(
+        yaml.matches("macos-latest").count(),
+        1,
+        "CI must not gain another macOS runner; release signing stays on workflow_dispatch and v* tags"
+    );
+
+    let smoke = yaml
+        .split("windows-smoke:")
+        .nth(1)
+        .expect("windows-smoke job")
+        .split("\n  audit:")
+        .next()
+        .expect("audit job follows windows-smoke");
+    assert!(
+        smoke.contains("runs-on: windows-latest"),
+        "Windows Smoke must stay on windows-latest: {smoke}"
+    );
+    assert!(
+        !smoke.lines().any(|line| {
+            let trimmed = line.trim();
+            trimmed.starts_with("run:") && trimmed.contains("choco")
+        }),
+        "Windows Smoke must not install OpenSSL with Chocolatey: {smoke}"
+    );
+    assert!(
+        !smoke.lines().any(|line| {
+            let trimmed = line.trim();
+            !trimmed.starts_with('#')
+                && (trimmed.contains("slproweb.com") || trimmed.contains("Win64OpenSSL-"))
+        }),
+        "Windows Smoke run steps must not download a Shining Light installer: {smoke}"
+    );
+    assert!(
+        smoke.contains("./scripts/windows_openssl_env.ps1 -Mode install"),
+        "Windows Smoke must install OpenSSL through the shared script"
+    );
+    assert!(
+        smoke.contains("./scripts/windows_openssl_env.ps1 -Mode configure"),
+        "Windows Smoke must still export OPENSSL_* before the release build"
+    );
+    assert!(
+        smoke.contains("cargo build --release"),
+        "Windows Smoke must still build the release binary"
+    );
+
+    let script = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/windows_openssl_env.ps1"),
+    )
+    .unwrap();
+    assert!(
+        script.contains("openssl:x64-windows-static-md"),
+        "missing vcpkg fallback triplet"
+    );
+    assert!(
+        script.contains("[string]$Mode = \"configure\""),
+        "Release Assets calls the script with no args and must keep configuring"
+    );
+    assert!(
+        !script.contains("choco install") && !script.contains("slproweb.com"),
+        "the OpenSSL script must not call Chocolatey or a Shining Light URL"
+    );
+    for part in ["lib", "VC", "x64", "MD", "libcrypto.lib"] {
+        assert!(
+            script.contains(part),
+            "script must select the MSVC x64 MD import lib ({part})"
+        );
+    }
+
+    let release = release_assets_yaml();
+    assert!(
+        release.contains("vcpkg install openssl:x64-windows-static-md"),
+        "Release Assets must keep installing Windows OpenSSL with vcpkg"
+    );
+    assert!(
+        release.contains("./scripts/windows_openssl_env.ps1")
+            && !release.contains("windows_openssl_env.ps1 -Mode install"),
+        "Release Assets must keep the default configure mode"
+    );
+    assert!(
+        release.contains("tags: [\"v*\"]") && release.contains("workflow_dispatch:"),
+        "macOS signing/release jobs must stay on v* tags or workflow_dispatch"
+    );
+}
+
+#[test]
 fn ci_gates_are_fail_closed_and_cover_oses() {
     let yaml = ci_yaml();
     assert!(

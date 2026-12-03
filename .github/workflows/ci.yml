@@ -364,12 +364,19 @@ jobs:
             ${{ runner.os }}-windows-smoke-
             ${{ runner.os }}-cargo-
 
+      # Do not `choco install openssl`. On 2026-12-02 that resolved openssl 4.1.0
+      # and failed because https://slproweb.com/download/Win64OpenSSL-4_1_0.exe
+      # returned 404 (run 46797997079, job 143176781825). windows-latest already
+      # includes a full OpenSSL. -Mode install uses that tree, or vcpkg's
+      # openssl port when the dev files are missing. Neither path pins a
+      # Shining Light installer URL.
       - name: Install OpenSSL
-        run: choco install openssl --no-progress -y
+        shell: pwsh
+        run: ./scripts/windows_openssl_env.ps1 -Mode install
 
       - name: Configure OpenSSL env
         shell: pwsh
-        run: ./scripts/windows_openssl_env.ps1
+        run: ./scripts/windows_openssl_env.ps1 -Mode configure
 
       - name: Build release binary
         run: cargo build --release
