@@ -531,6 +531,7 @@ pub fn reset_runtime_permission_state() {
 
 pub static HAS_RESTRICTIONS: AtomicBool = AtomicBool::new(false);
 
+/// Fast path for permission checks (RSI): skip broker lock when unrestricted.
 #[inline(always)]
 pub fn has_restrictions() -> bool {
     HAS_RESTRICTIONS.load(Ordering::Relaxed)
