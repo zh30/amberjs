@@ -561,6 +561,7 @@ fn allow_sandbox_entry_file(sandbox: bool, file: &Path) -> Result<()> {
 }
 
 /// Layer Linux Landlock FS isolation under `--sandbox` after broker allows are set.
+/// No-op unless `options.sandbox` is set (session/MCP without `--sandbox` stay unrestricted).
 fn finalize_os_sandbox(options: &PermissionCliOptions, extra_read: &[&Path]) -> Result<()> {
     let request = amberjs::sandbox::OsSandboxRequest {
         sandbox: options.sandbox,
@@ -602,6 +603,23 @@ fn allow_sandbox_export_manifest(sandbox: bool, file: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Entry + optional sibling `tools.json` for agent session / MCP / export-tools.
+fn agent_sandbox_read_paths(file: &Path) -> Vec<PathBuf> {
+    let mut paths = vec![file.to_path_buf()];
+    let manifest = amberjs::agent::tools_json_path(file);
+    if manifest.is_file() {
+        paths.push(manifest);
+    }
+    paths
+}
+
+fn finalize_agent_os_sandbox(options: &PermissionCliOptions, file: &Path) -> Result<()> {
+    allow_sandbox_export_manifest(options.sandbox, file)?;
+    let paths = agent_sandbox_read_paths(file);
+    let refs: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
+    finalize_os_sandbox(options, &refs)
+}
+
 fn export_tools_cli_fail(err: impl std::fmt::Display) -> ! {
     let msg = err.to_string();
     if msg.contains(amberjs::agent::EXPORT_TOOLS_ERROR_PREFIX) {
@@ -617,13 +635,7 @@ fn export_tools_cli_fail(err: impl std::fmt::Display) -> ! {
 fn run_export_tools_command(options: &PermissionCliOptions, file: &Path) -> Result<()> {
     apply_permission_cli_options(options)?;
     allow_sandbox_entry_file(options.sandbox, file)?;
-    allow_sandbox_export_manifest(options.sandbox, file)?;
-    let manifest = amberjs::agent::tools_json_path(file);
-    if manifest.is_file() {
-        finalize_os_sandbox(options, &[file, manifest.as_path()])?;
-    } else {
-        finalize_os_sandbox(options, &[file])?;
-    }
+    finalize_agent_os_sandbox(options, file)?;
     // Metadata only. A missing path or a directory must not touch the broker,
     // and a real file must be allowed before load_export_tools reads it.
     if file.is_file() {
@@ -5844,7 +5856,8 @@ fn main() -> Result<()> {
         }) => {
             apply_permission_cli_options(&permissions)?;
             allow_sandbox_entry_file(permissions.sandbox, &file)?;
-            finalize_os_sandbox(&permissions, &[&file])?;
+            // Under --sandbox only: allow entry + sibling tools.json for broker + Landlock.
+            finalize_agent_os_sandbox(&permissions, &file)?;
             check_file_read_permission(&file)?;
             amberjs::agent::run_jsonrpc_session(
                 file,
@@ -5864,7 +5877,7 @@ fn main() -> Result<()> {
 
             if let Some(target_file) = file {
                 allow_sandbox_entry_file(permissions.sandbox, &target_file)?;
-                finalize_os_sandbox(&permissions, &[&target_file])?;
+                finalize_agent_os_sandbox(&permissions, &target_file)?;
                 check_file_read_permission(&target_file)?;
 
                 if inspect {
