@@ -1,7 +1,7 @@
 //! Pins docs/HTTPS_CLIENT_CONTRACT.md — Preview Node `https` client (rustls + HTTP/1.1).
 
 use amberjs::runtime_minimal::MinimalRuntime;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serial_test::serial;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -80,7 +80,7 @@ fn serve_https_once(response: &str) -> (u16, String, std::sync::mpsc::Receiver<S
         .next()
         .expect("key")
         .expect("pkcs8");
-    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key));
+    let key = PrivateKeyDer::Pkcs8(key);
     let mut server_config = rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(vec![cert], key)
