@@ -2,7 +2,7 @@
   "name": "amberjs-tools",
   "displayName": "Amber Developer Tools",
   "description": "Language Server, CDP Debugger, oxc Formatter & Deployment Toolkit for Amber",
-  "version": "1.16.0",
+  "version": "1.17.0",
   "publisher": "zh30",
   "engines": {
     "vscode": "^1.74.0"
