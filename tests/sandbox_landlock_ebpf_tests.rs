@@ -161,7 +161,9 @@ fn ebpf_socket_filter_is_documented_nongoal() {
     let scope = include_str!("../docs/CURRENT_SCOPE.md");
     assert!(
         scope.contains("eBPF")
-            && (scope.contains("Non-goal") || scope.contains("not shipped") || scope.contains("Seatbelt")),
+            && (scope.contains("Non-goal")
+                || scope.contains("not shipped")
+                || scope.contains("Seatbelt")),
         "CURRENT_SCOPE must document eBPF/Seatbelt as not shipped"
     );
 }
