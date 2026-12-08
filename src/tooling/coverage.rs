@@ -288,7 +288,11 @@ mod tests {
         if let Some(line) = instrumented.executable_lines.first().copied() {
             hits.insert(line, 3);
         }
-        report.record_execution(Path::new("sample.js"), &instrumented.executable_lines, &hits);
+        report.record_execution(
+            Path::new("sample.js"),
+            &instrumented.executable_lines,
+            &hits,
+        );
 
         let dir = tempfile::tempdir().expect("tempdir");
         let lcov = report.write_lcov(dir.path()).expect("lcov");
@@ -299,7 +303,9 @@ mod tests {
             "unexecuted instrumented lines must be DA:line,0: {text}"
         );
         assert!(
-            !text.lines().all(|line| !line.starts_with("DA:") || line.ends_with(",1")),
+            !text
+                .lines()
+                .all(|line| !line.starts_with("DA:") || line.ends_with(",1")),
             "must not fake every line as hit=1: {text}"
         );
     }

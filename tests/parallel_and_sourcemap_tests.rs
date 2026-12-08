@@ -71,16 +71,14 @@ function uncoveredHelper() {
         dir.path().display()
     );
     let lcov = std::fs::read_to_string(&lcov_path).expect("read lcov");
-    assert!(
-        lcov.contains("DA:"),
-        "lcov must contain DA entries: {lcov}"
-    );
+    assert!(lcov.contains("DA:"), "lcov must contain DA entries: {lcov}");
     assert!(
         lcov.contains(",0"),
         "unexecuted instrumented lines must remain DA:line,0 (no fake hit=1): {lcov}"
     );
     assert!(
-        lcov.lines().any(|line| line.starts_with("DA:") && !line.ends_with(",0")),
+        lcov.lines()
+            .any(|line| line.starts_with("DA:") && !line.ends_with(",0")),
         "at least one executed line must have hits > 0: {lcov}"
     );
     assert!(

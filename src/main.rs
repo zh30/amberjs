@@ -1491,8 +1491,7 @@ fn execute_test_file_with_coverage(
         .and_then(|s| s.to_str())
         .unwrap_or("test.js");
     let (user_code, executable_lines) = if coverage_out.is_some() {
-        let instrumented =
-            amberjs::tooling::coverage::instrument_source(&code, file_name);
+        let instrumented = amberjs::tooling::coverage::instrument_source(&code, file_name);
         (instrumented.code, instrumented.executable_lines)
     } else {
         (code, Vec::new())
@@ -1514,9 +1513,7 @@ fn execute_test_file_with_coverage(
 
     let exec_result = runtime.execute_code(&code);
     if coverage_out.is_some() {
-        if let Ok(raw_hits) =
-            runtime.execute_code("JSON.stringify(globalThis.__amberCov || {})")
-        {
+        if let Ok(raw_hits) = runtime.execute_code("JSON.stringify(globalThis.__amberCov || {})") {
             let hits = amberjs::tooling::coverage::hits_from_json(raw_hits.trim());
             if let Some(report) = coverage_out.as_mut() {
                 report.record_execution(test_file, &executable_lines, &hits);
@@ -1609,11 +1606,7 @@ fn run_discovered_test_files(
                 println!("Running test file: {}", test_file.display());
                 let mut local_report = amberjs::tooling::coverage::CoverageReport::new();
                 let result = if coverage {
-                    execute_test_file_with_coverage(
-                        test_file,
-                        &options,
-                        Some(&mut local_report),
-                    )
+                    execute_test_file_with_coverage(test_file, &options, Some(&mut local_report))
                 } else {
                     execute_test_file(test_file, &options)
                 };
