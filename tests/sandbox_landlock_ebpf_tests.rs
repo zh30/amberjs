@@ -153,10 +153,15 @@ fn amber_landlock_escape_hatch_disables_os_layer() {
     );
 }
 
-/// eBPF net filters are explicitly not shipped; keep a compile-visible marker.
+/// eBPF net filters are explicitly not shipped; CURRENT_SCOPE must say so.
 #[test]
 fn ebpf_socket_filter_is_documented_nongoal() {
     // This test intentionally does not load eBPF. #100 lists eBPF as a goal;
     // CURRENT_SCOPE must keep it a Non-goal until a real filter lands.
-    assert!(true);
+    let scope = include_str!("../docs/CURRENT_SCOPE.md");
+    assert!(
+        scope.contains("eBPF")
+            && (scope.contains("Non-goal") || scope.contains("not shipped") || scope.contains("Seatbelt")),
+        "CURRENT_SCOPE must document eBPF/Seatbelt as not shipped"
+    );
 }
