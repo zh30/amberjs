@@ -19,7 +19,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::tcp_async::{sync_http_request, HttpRequestOptions};
+use super::tcp_async::{
+    sync_http_request, sync_https_request, HttpRequestOptions, HttpsTlsOptions,
+};
 use crate::permissions::{check_global_permission, PermissionAction, PermissionKind, ResourceId};
 
 use std::sync::atomic::AtomicU64;
@@ -1762,109 +1764,13 @@ fn http_request_callback(
     args: v8::FunctionCallbackArguments,
     mut retval: v8::ReturnValue,
 ) {
-    let options: _ = args.get(0);
-    let callback: _ = args.get(1);
-
-    // G72: URL 字符串形式 http.request('http://host[:port][/path]'[, cb])
-    let url_string = options
-        .to_string(scope)
-        .filter(|_| options.is_string())
-        .map(|u| u.to_rust_string_lossy(scope));
-    let url_parts = url_string.as_deref().and_then(parse_http_url_arg);
-    let url_is_https = url_string
-        .as_deref()
-        .map(|u| u.starts_with("https://"))
-        .unwrap_or(false);
-
-    // 解析请求选项
+    let options = args.get(0);
+    let callback = args.get(1);
+    // G72: cleartext default port 80. An `https://` URL string opts into the
+    // Preview TLS client ([`docs/HTTPS_CLIENT_CONTRACT.md`]), not G72 Stable.
     let method = extract_string_option(scope, &options, "method", "GET");
-    let (hostname, port, path) = if let Some((h, p, pa)) = url_parts {
-        (h, p, pa)
-    } else {
-        (
-            extract_string_option(scope, &options, "hostname", "localhost"),
-            extract_port(scope, &options, 80),
-            extract_string_option(scope, &options, "path", "/"),
-        )
-    };
-
-    // 创建请求对象
-    let req_obj: _ = v8::Object::new(scope);
-
-    // 存储请求选项到对象属性
-    let method_key: _ = v8::String::new(scope, "method").unwrap();
-    let method_val: _ = v8::String::new(scope, &method).unwrap();
-    req_obj.set(scope, method_key.into(), method_val.into());
-
-    let hostname_key: _ = v8::String::new(scope, "hostname").unwrap();
-    let hostname_val: _ = v8::String::new(scope, &hostname).unwrap();
-    req_obj.set(scope, hostname_key.into(), hostname_val.into());
-
-    let port_key: _ = v8::String::new(scope, "port").unwrap();
-    let port_val: _ = v8::Integer::new(scope, port as i32);
-    req_obj.set(scope, port_key.into(), port_val.into());
-
-    let path_key: _ = v8::String::new(scope, "path").unwrap();
-    let path_val: _ = v8::String::new(scope, &path).unwrap();
-    req_obj.set(scope, path_key.into(), path_val.into());
-
-    // v0.3.68: 执行 DNS 解析并存储解析结果
-    let resolved_addr_key: _ = v8::String::new(scope, "_resolvedAddress").unwrap();
-    match resolve_hostname(&hostname, port) {
-        Ok(socket_addr) => {
-            let addr_val: _ = v8::String::new(scope, &socket_addr.to_string()).unwrap();
-            req_obj.set(scope, resolved_addr_key.into(), addr_val.into());
-        }
-        Err(e) => {
-            let undefined: _ = v8::undefined(scope);
-            req_obj.set(scope, resolved_addr_key.into(), undefined.into());
-            // 可以在控制台输出错误（可选）
-            eprintln!("[Amber] DNS resolution warning for '{}': {}", hostname, e);
-        }
-    }
-
-    // 提取 headers
-    let headers_key_str: _ = v8::String::new(scope, "headers").unwrap();
-    let headers = options
-        .is_object()
-        .then(|| {
-            let obj = v8::Local::<v8::Object>::try_from(options).ok()?;
-            obj.get(scope, headers_key_str.into())
-        })
-        .flatten()
-        .unwrap_or(v8::undefined(scope).into());
-    let headers_key: _ = v8::String::new(scope, "_headers").unwrap();
-    req_obj.set(scope, headers_key.into(), headers);
-
-    // end 方法 - 发送请求并触发回调
-    let end_func: _ = v8::FunctionTemplate::new(scope, http_req_end_callback);
-    let end_instance: _ = end_func.get_function(scope).unwrap();
-    let end_key: _ = v8::String::new(scope, "end").unwrap();
-    req_obj.set(scope, end_key.into(), end_instance.into());
-
-    // write 方法 - 写入请求体
-    let write_func: _ = v8::FunctionTemplate::new(scope, http_req_write_callback);
-    let write_instance: _ = write_func.get_function(scope).unwrap();
-    let write_key: _ = v8::String::new(scope, "write").unwrap();
-    req_obj.set(scope, write_key.into(), write_instance.into());
-
-    // 设置响应回调
-    let response_callback_key: _ = v8::String::new(scope, "_responseCallback").unwrap();
-    if callback.is_function() {
-        req_obj.set(scope, response_callback_key.into(), callback);
-    }
-
-    // G72 review：https:// URL 打标——end() 时发 'error'（fail-closed，
-    // 不静默发明文到 localhost:80）
-    if url_is_https {
-        let sk: _ = v8::String::new(scope, "_urlScheme").unwrap();
-        let sv: _ = v8::String::new(scope, "https").unwrap();
-        req_obj.set(scope, sk.into(), sv.into());
-    }
-
-    // G72: req 'response'/'error' 事件槽
-    install_http_event_methods(scope, &req_obj);
-
+    let req_obj = v8::Object::new(scope);
+    populate_client_request_object(scope, req_obj, options, callback, &method, 80, false);
     retval.set(req_obj.into());
 }
 fn http_get_callback(
@@ -1872,109 +1778,14 @@ fn http_get_callback(
     args: v8::FunctionCallbackArguments,
     mut retval: v8::ReturnValue,
 ) {
-    let options: _ = args.get(0);
-    let callback: _ = args.get(1);
-
-    // G72: URL 字符串形式 http.get('http://host[:port][/path]'[, cb])
-    let url_string = options
-        .to_string(scope)
-        .filter(|_| options.is_string())
-        .map(|u| u.to_rust_string_lossy(scope));
-    let url_parts = url_string.as_deref().and_then(parse_http_url_arg);
-    let url_is_https = url_string
-        .as_deref()
-        .map(|u| u.starts_with("https://"))
-        .unwrap_or(false);
-
-    // 解析请求选项（http.get 固定为 GET 方法）
-    let (hostname, port, path) = if let Some((h, p, pa)) = url_parts {
-        (h, p, pa)
-    } else {
-        (
-            extract_string_option(scope, &options, "hostname", "localhost"),
-            extract_port(scope, &options, 80),
-            extract_string_option(scope, &options, "path", "/"),
-        )
-    };
-
-    // 创建请求对象
-    let req_obj: _ = v8::Object::new(scope);
-
-    // method - 固定为 GET
-    let method_key: _ = v8::String::new(scope, "method").unwrap();
-    let method_val: _ = v8::String::new(scope, "GET").unwrap();
-    req_obj.set(scope, method_key.into(), method_val.into());
-
-    let hostname_key: _ = v8::String::new(scope, "hostname").unwrap();
-    let hostname_val: _ = v8::String::new(scope, &hostname).unwrap();
-    req_obj.set(scope, hostname_key.into(), hostname_val.into());
-
-    let port_key: _ = v8::String::new(scope, "port").unwrap();
-    let port_val: _ = v8::Integer::new(scope, port as i32);
-    req_obj.set(scope, port_key.into(), port_val.into());
-
-    let path_key: _ = v8::String::new(scope, "path").unwrap();
-    let path_val: _ = v8::String::new(scope, &path).unwrap();
-    req_obj.set(scope, path_key.into(), path_val.into());
-
-    // v0.3.68: 执行 DNS 解析并存储解析结果
-    let resolved_addr_key: _ = v8::String::new(scope, "_resolvedAddress").unwrap();
-    match resolve_hostname(&hostname, port) {
-        Ok(socket_addr) => {
-            let addr_val: _ = v8::String::new(scope, &socket_addr.to_string()).unwrap();
-            req_obj.set(scope, resolved_addr_key.into(), addr_val.into());
-        }
-        Err(_) => {
-            let undefined: _ = v8::undefined(scope);
-            req_obj.set(scope, resolved_addr_key.into(), undefined.into());
-        }
-    }
-
-    // 提取 headers
-    let headers_key_str: _ = v8::String::new(scope, "headers").unwrap();
-    let headers = options
-        .is_object()
-        .then(|| {
-            let obj = v8::Local::<v8::Object>::try_from(options).ok()?;
-            obj.get(scope, headers_key_str.into())
-        })
-        .flatten()
-        .unwrap_or(v8::undefined(scope).into());
-    let headers_key: _ = v8::String::new(scope, "_headers").unwrap();
-    req_obj.set(scope, headers_key.into(), headers);
-
-    // end 方法
-    let end_func: _ = v8::FunctionTemplate::new(scope, http_req_end_callback);
-    let end_instance: _ = end_func.get_function(scope).unwrap();
-    let end_key: _ = v8::String::new(scope, "end").unwrap();
-    req_obj.set(scope, end_key.into(), end_instance.into());
-
-    // write 方法
-    let write_func: _ = v8::FunctionTemplate::new(scope, http_req_write_callback);
-    let write_instance: _ = write_func.get_function(scope).unwrap();
-    let write_key: _ = v8::String::new(scope, "write").unwrap();
-    req_obj.set(scope, write_key.into(), write_instance.into());
-
-    // 设置回调
-    let response_callback_key: _ = v8::String::new(scope, "_responseCallback").unwrap();
-    if callback.is_function() {
-        req_obj.set(scope, response_callback_key.into(), callback);
-    }
-
-    // G72 review：https:// URL 打标——end() 时发 'error'（fail-closed，
-    // 不静默发明文到 localhost:80）
-    if url_is_https {
-        let sk: _ = v8::String::new(scope, "_urlScheme").unwrap();
-        let sv: _ = v8::String::new(scope, "https").unwrap();
-        req_obj.set(scope, sk.into(), sv.into());
-    }
-
-    // G72: req 'response'/'error' 事件槽
-    install_http_event_methods(scope, &req_obj);
+    let options = args.get(0);
+    let callback = args.get(1);
+    let req_obj = v8::Object::new(scope);
+    populate_client_request_object(scope, req_obj, options, callback, "GET", 80, false);
 
     // G72: Node 语义——http.get 自动发送请求；同步缓冲模型下整个
     // 响应分发（'response'/cb/'data'/'end'/'error'）发生在 get() 调用内
-    let end_key: _ = v8::String::new(scope, "end").unwrap();
+    let end_key = v8::String::new(scope, "end").unwrap();
     if let Some(end_fn) = req_obj.get(scope, end_key.into()) {
         if end_fn.is_function() {
             if let Ok(f) = v8::Local::<v8::Function>::try_from(end_fn) {
@@ -2395,9 +2206,23 @@ fn install_http_res_pipe(scope: &mut v8::PinScope, obj: &v8::Local<v8::Object>) 
 }
 
 /// 解析 'http://host[:port][/path]' 形式的 URL 字符串实参（G72 窄面）。
-/// https:// 返回 None ——由调用方走 'error' 语义（fail-closed，不伪装）。
+/// `https://` returns `None` here — callers that want TLS use
+/// [`parse_https_url_arg`] / the `https` module Preview surface.
 fn parse_http_url_arg(url: &str) -> Option<(String, u16, String)> {
-    let rest = url.strip_prefix("http://")?;
+    parse_http_family_url_arg(url, "http://", 80)
+}
+
+/// Parse `https://host[:port][/path]` for the Preview `https` client.
+pub(crate) fn parse_https_url_arg(url: &str) -> Option<(String, u16, String)> {
+    parse_http_family_url_arg(url, "https://", 443)
+}
+
+fn parse_http_family_url_arg(
+    url: &str,
+    scheme_prefix: &str,
+    default_port: u16,
+) -> Option<(String, u16, String)> {
+    let rest = url.strip_prefix(scheme_prefix)?;
     let (authority, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
@@ -2407,9 +2232,135 @@ fn parse_http_url_arg(url: &str) -> Option<(String, u16, String)> {
     }
     let (host, port) = match authority.rfind(':') {
         Some(i) => (&authority[..i], authority[i + 1..].parse::<u16>().ok()?),
-        None => (authority, 80),
+        None => (authority, default_port),
     };
     Some((host.to_string(), port, path.to_string()))
+}
+
+/// Shared ClientRequest populate for `http` (G72) and Preview `https`.
+/// Takes a pre-created `req_obj` so we never return a `Local` across the
+/// PinScope vs FunctionCallbackArguments lifetime boundary.
+pub(crate) fn populate_client_request_object(
+    scope: &mut v8::PinScope,
+    req_obj: v8::Local<v8::Object>,
+    options: v8::Local<v8::Value>,
+    callback: v8::Local<v8::Value>,
+    method: &str,
+    default_port: u16,
+    force_https: bool,
+) {
+    let url_string = options
+        .to_string(scope)
+        .filter(|_| options.is_string())
+        .map(|u| u.to_rust_string_lossy(scope));
+    let url_is_https = url_string
+        .as_deref()
+        .map(|u| u.starts_with("https://"))
+        .unwrap_or(false)
+        || force_https;
+    let url_parts = if force_https || url_is_https {
+        url_string.as_deref().and_then(parse_https_url_arg)
+    } else {
+        url_string.as_deref().and_then(parse_http_url_arg)
+    };
+
+    let (hostname, port, path) = if let Some((h, p, pa)) = url_parts {
+        (h, p, pa)
+    } else {
+        (
+            extract_string_option(scope, &options, "hostname", "localhost"),
+            extract_port(scope, &options, default_port),
+            extract_string_option(scope, &options, "path", "/"),
+        )
+    };
+
+    let method_key = v8::String::new(scope, "method").unwrap();
+    let method_val = v8::String::new(scope, method).unwrap();
+    req_obj.set(scope, method_key.into(), method_val.into());
+
+    let hostname_key = v8::String::new(scope, "hostname").unwrap();
+    let hostname_val = v8::String::new(scope, &hostname).unwrap();
+    req_obj.set(scope, hostname_key.into(), hostname_val.into());
+
+    let port_key = v8::String::new(scope, "port").unwrap();
+    let port_val = v8::Integer::new(scope, port as i32);
+    req_obj.set(scope, port_key.into(), port_val.into());
+
+    let path_key = v8::String::new(scope, "path").unwrap();
+    let path_val = v8::String::new(scope, &path).unwrap();
+    req_obj.set(scope, path_key.into(), path_val.into());
+
+    let resolved_addr_key = v8::String::new(scope, "_resolvedAddress").unwrap();
+    match resolve_hostname(&hostname, port) {
+        Ok(socket_addr) => {
+            let addr_val = v8::String::new(scope, &socket_addr.to_string()).unwrap();
+            req_obj.set(scope, resolved_addr_key.into(), addr_val.into());
+        }
+        Err(_) => {
+            let undefined = v8::undefined(scope);
+            req_obj.set(scope, resolved_addr_key.into(), undefined.into());
+        }
+    }
+
+    let headers_key_str = v8::String::new(scope, "headers").unwrap();
+    let headers = options
+        .is_object()
+        .then(|| {
+            let obj = v8::Local::<v8::Object>::try_from(options).ok()?;
+            obj.get(scope, headers_key_str.into())
+        })
+        .flatten()
+        .unwrap_or(v8::undefined(scope).into());
+    let headers_key = v8::String::new(scope, "_headers").unwrap();
+    req_obj.set(scope, headers_key.into(), headers);
+
+    if url_is_https {
+        let sk = v8::String::new(scope, "_urlScheme").unwrap();
+        let sv = v8::String::new(scope, "https").unwrap();
+        req_obj.set(scope, sk.into(), sv.into());
+    }
+    if options.is_object() {
+        if let Ok(obj) = v8::Local::<v8::Object>::try_from(options) {
+            let rej_key = v8::String::new(scope, "rejectUnauthorized").unwrap();
+            if let Some(val) = obj.get(scope, rej_key.into()) {
+                if !val.is_undefined() && !val.is_null() {
+                    let store = v8::String::new(scope, "_rejectUnauthorized").unwrap();
+                    req_obj.set(scope, store.into(), val);
+                }
+            }
+            let ca_key = v8::String::new(scope, "ca").unwrap();
+            if let Some(val) = obj.get(scope, ca_key.into()) {
+                if val.is_string() {
+                    let store = v8::String::new(scope, "_ca").unwrap();
+                    req_obj.set(scope, store.into(), val);
+                }
+            }
+            let sn_key = v8::String::new(scope, "servername").unwrap();
+            if let Some(val) = obj.get(scope, sn_key.into()) {
+                if val.is_string() {
+                    let store = v8::String::new(scope, "_servername").unwrap();
+                    req_obj.set(scope, store.into(), val);
+                }
+            }
+        }
+    }
+
+    let end_func = v8::FunctionTemplate::new(scope, http_req_end_callback);
+    let end_instance = end_func.get_function(scope).unwrap();
+    let end_key = v8::String::new(scope, "end").unwrap();
+    req_obj.set(scope, end_key.into(), end_instance.into());
+
+    let write_func = v8::FunctionTemplate::new(scope, http_req_write_callback);
+    let write_instance = write_func.get_function(scope).unwrap();
+    let write_key = v8::String::new(scope, "write").unwrap();
+    req_obj.set(scope, write_key.into(), write_instance.into());
+
+    let response_callback_key = v8::String::new(scope, "_responseCallback").unwrap();
+    if callback.is_function() {
+        req_obj.set(scope, response_callback_key.into(), callback);
+    }
+
+    install_http_event_methods(scope, &req_obj);
 }
 
 /// 把 req._headers 对象摊开为 (name, value) 列表发给对端（G72：此前被丢弃）。
@@ -2489,47 +2440,41 @@ fn http_req_end_callback(
         );
     }
 
-    // G72 review：https:// URL → 'error' 事件，fail-closed（TLS 是 Preview，
-    // 绝不静默发明文到 localhost:80）
-    {
+    // Preview HTTPS: `_urlScheme === "https"` (from `https.request` / `https.get`,
+    // or an `https://` URL string) uses rustls. Plain `http` G72 stays cleartext.
+    let use_tls = {
         let sk = v8::String::new(scope, "_urlScheme").unwrap();
-        let scheme = this
-            .get(scope, sk.into())
+        this.get(scope, sk.into())
             .and_then(|v| v.to_string(scope))
-            .map(|s| s.to_rust_string_lossy(scope));
-        if scheme.as_deref() == Some("https") {
-            let err_obj = v8::Object::new(scope);
-            let ek = v8::String::new(scope, "message").unwrap();
-            err_obj.set(
-                scope,
-                ek.into(),
-                v8::String::new(
-                    scope,
-                    "https:// URLs stay Preview (fail-closed): TLS client not implemented",
-                )
-                .unwrap()
-                .into(),
-            );
-            let nk = v8::String::new(scope, "name").unwrap();
-            err_obj.set(
-                scope,
-                nk.into(),
-                v8::String::new(scope, "Error").unwrap().into(),
-            );
-            http_emit_event(scope, &this, "error", &[err_obj.into()]);
-            retval.set(this.into());
-            return;
-        }
-    }
+            .map(|s| s.to_rust_string_lossy(scope))
+            .as_deref()
+            == Some("https")
+    };
 
     // 从请求对象提取选项
     let method =
         extract_string_property(scope, &this, "method").unwrap_or_else(|| "GET".to_string());
     let host = extract_string_property(scope, &this, "hostname")
         .unwrap_or_else(|| "localhost".to_string());
-    let port = extract_integer_property(scope, &this, "port").unwrap_or(80);
+    let default_port = if use_tls { 443 } else { 80 };
+    let port = extract_integer_property(scope, &this, "port").unwrap_or(default_port);
     let path = extract_string_property(scope, &this, "path").unwrap_or_else(|| "/".to_string());
     let body = extract_string_property(scope, &this, "_body").unwrap_or_default();
+    let reject_unauthorized = {
+        let key = v8::String::new(scope, "_rejectUnauthorized").unwrap();
+        this.get(scope, key.into())
+            .map(|v| {
+                if v.is_undefined() || v.is_null() {
+                    true
+                } else {
+                    v.is_true() || v.boolean_value(scope)
+                }
+            })
+            .unwrap_or(true)
+    };
+    let extra_ca_pem = extract_string_property(scope, &this, "_ca");
+    let server_name =
+        extract_string_property(scope, &this, "_servername").unwrap_or_else(|| host.clone());
 
     if let Err(error) = check_http_network_permission(&host, port as u16, &path) {
         throw_http_permission_error(scope, &error);
@@ -2547,19 +2492,29 @@ fn http_req_end_callback(
         );
     }
 
-    // v0.3.73: 尝试发送真实的 HTTP 请求
+    // v0.3.73 / Preview HTTPS: real HTTP(S) request
     let request_headers = extract_request_headers(scope, &this);
-    let http_response = sync_http_request(
-        HttpRequestOptions {
-            method: method.clone(),
-            host: host.clone(),
-            port: port as u16,
-            path: path.clone(),
-            headers: request_headers,
-            body: body.into_bytes(),
-        },
-        10, // 10秒超时
-    );
+    let request_opts = HttpRequestOptions {
+        method: method.clone(),
+        host: host.clone(),
+        port: port as u16,
+        path: path.clone(),
+        headers: request_headers,
+        body: body.into_bytes(),
+    };
+    let http_response = if use_tls {
+        sync_https_request(
+            request_opts,
+            HttpsTlsOptions {
+                server_name,
+                reject_unauthorized,
+                extra_ca_pem,
+            },
+            10,
+        )
+    } else {
+        sync_http_request(request_opts, 10)
+    };
 
     // v0.3.84: 释放连接回连接池
     release_http_connection(&host, port as u16);

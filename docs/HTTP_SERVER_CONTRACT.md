@@ -44,8 +44,8 @@ Outside this contract (Preview / DEFER / unimplemented). Do **not** treat these 
 
 - **`http.request` / `http.get` client** — the narrow fail-closed client (`'error'` event, real headers, buffered `'data'`/`'end'`) is **G72**: [`docs/HTTP_CLIENT_CONTRACT.md`](HTTP_CLIENT_CONTRACT.md). Agent/pool mocks and `https` remain outside both pages.
 - **`http.Agent` / connection pool** — counters and mock `createConnection` (`"[Socket connected]"`); no real pooled `TcpStream`.
-- **Node `https` module** — thin wrap copying `http` client/Agent plus optional TLS PEM fields; inherits client fail-open. Not G7 CLI `amber serve --https`.
-- **`http2`** — JS stub constructors; no framing.
+- **Node `https` module** — Preview client under [`docs/HTTPS_CLIENT_CONTRACT.md`](HTTPS_CLIENT_CONTRACT.md); `createServer` can take PEM `key`/`cert` for rustls. Not G7 CLI `amber serve --https`.
+- **`http2`** — Preview stubs only; see [`docs/HTTP2_CONTRACT.md`](HTTP2_CONTRACT.md).
 - **`require('net')` server `listen`** — not this page. The narrow net server listen/accept/`connection` surface is **G45** ([`docs/NET_SERVER_CONTRACT.md`](NET_SERVER_CONTRACT.md)); full Socket duplex / client connect rewrite stay outside that contract.
 - Chunked / true streaming wire writes, Trailers, `CONNECT`, upgrade-as-Stable (WebSocket upgrade path on the same listener exists but is uncontracted).
 - Full Node `IncomingMessage` / `ServerResponse` stream compatibility, `http.Server` EventEmitter parity beyond listen/request/close as exercised above.
@@ -65,4 +65,4 @@ CI step: `node http server Stable contract`.
 
 ## Honesty rule
 
-Fail-open client `200`, Agent mocks, and `https` thin wrap are **Non-goals**. Limits describe buffered server I/O and listen quirks only. Graduating “HTTP” as a bag is forbidden.
+Fail-open client `200` and Agent mocks are **Non-goals** on this page. Node `https` / `tls` / `http2` stay outside this G37 page (Preview contracts elsewhere). Limits describe buffered server I/O and listen quirks only. Graduating “HTTP” as a bag is forbidden.

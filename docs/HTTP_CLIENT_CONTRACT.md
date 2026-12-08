@@ -2,7 +2,7 @@
 
 This is the user-facing contract for a **narrow** Stable subset of the Node `http` **client** in Amber: **`http.request` / `http.get` over real HTTP/1.1 with a buffered response delivered as `IncomingMessage`-shaped events**. It is derived from `src/nodejs_core/http.rs` (`http_request_callback`, `http_get_callback`, `http_req_end_callback`, `install_http_event_methods`, `install_http_res_pipe`), `src/nodejs_core/tcp_async.rs` (`sync_http_request`, `parse_http_response`), and `tests/http_client_contract_tests.rs`. Historical `docs/STAGE_*` reports are not part of this contract.
 
-This is **not** full Node `http` client. It is **not** Node `https` client, `http2`, or the server surface — the server has its own page, [`docs/HTTP_SERVER_CONTRACT.md`](HTTP_SERVER_CONTRACT.md) (G37).
+This is **not** full Node `http` client. It is **not** the Preview Node `https` client ([`docs/HTTPS_CLIENT_CONTRACT.md`](HTTPS_CLIENT_CONTRACT.md)), `http2` ([`docs/HTTP2_CONTRACT.md`](HTTP2_CONTRACT.md)), or the server surface — the server has its own page, [`docs/HTTP_SERVER_CONTRACT.md`](HTTP_SERVER_CONTRACT.md) (G37).
 
 **Honesty:** before G72 the client was fail-open — transport errors surfaced as a fabricated `200 OK` with an empty body, and request headers were silently dropped. Both are fixed on this page: failures surface as an `'error'` event; there is **no fake response path**.
 
@@ -34,7 +34,7 @@ Non-UTF-8 bodies: `'data'` delivers the string `"[binary data]"`; `res.body` hol
 - `req.end(cb)`'s `cb` is called after the request completes (buffered model has no distinct `'finish'` timing); it is not Node's `'finish'` event.
 - An unhandled `'error'` logs to stderr instead of throwing (there is no `'error'` throw contract yet).
 - `Connection: close` is always sent; keep-alive / response `Agent` pooling across requests is not contracted (the `_poolStats` field is informational only).
-- `https://` URLs and the `https` module are **fail-closed Preview** — an `https://` URL string marks the request and `end()` emits `'error'` (`"https:// URLs stay Preview"`); it never silently downgrades to `http` or to the default `localhost:80` target.
+- `https://` URL strings on `http.request` / `http.get` leave this **G72 Stable** page and take the **Preview** TLS client path documented in [`docs/HTTPS_CLIENT_CONTRACT.md`](HTTPS_CLIENT_CONTRACT.md) (rustls + same buffered HTTP/1.1 model). They never silently downgrade to cleartext `http` on port 80.
 - Responses are capped at **64 MiB**; exceeding it fails with `'error'` instead of exhausting memory.
 - Request header names/values containing `\r` or `\n` are rejected (`'error'`) — no CRLF header injection.
 - A malformed status line (not `HTTP/…`) or a connection that errors/times out before the response is complete (per `Content-Length`, or before EOF when no `Content-Length`) is `'error'`, never a delivered response.
@@ -46,7 +46,7 @@ Non-UTF-8 bodies: `'data'` delivers the string `"[binary data]"`; `res.body` hol
 Outside this contract (Preview / DEFER / unimplemented):
 
 - `http.Agent` / connection pooling behavior, `maxSockets`, `keepAlive` agents — counters exist but are not a real pooled `TcpStream` contract.
-- `https.request` / `https.get` — TLS is not implemented; the thin `https` wrapper inherits nothing from this page.
+- `https.request` / `https.get` — Preview under [`docs/HTTPS_CLIENT_CONTRACT.md`](HTTPS_CLIENT_CONTRACT.md); not part of this G72 Stable page.
 - Streaming/`IncomingMessage` as a real `stream.Readable` (beyond `'data'`/`'end'`/`pipe`/`setEncoding` above), `res.pause`/`resume`, backpressure.
 - Fetch-style redirects, cookies, compression negotiation, request timeouts as a JS option (`timeout:` option, `req.setTimeout`).
 - Web API `fetch()` — a separate surface (`src/web_api/`).
