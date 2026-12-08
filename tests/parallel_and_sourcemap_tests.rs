@@ -1,3 +1,4 @@
+use serial_test::serial;
 use std::process::Command;
 use tempfile::tempdir;
 
@@ -6,21 +7,85 @@ fn amber() -> &'static str {
 }
 
 #[test]
-fn amber_test_parallel_exits_two() {
+#[serial]
+fn amber_test_parallel_runs_discovered_files() {
     let output = Command::new(amber())
         .args(["test", "--parallel", "examples/testing"])
         .output()
         .expect("amber test --parallel");
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(2),
-        "amber test --parallel must exit 2 (stdout={stdout} stderr={stderr})"
+    let combined = format!("{stdout}{stderr}");
+    assert!(
+        output.status.success(),
+        "amber test --parallel must succeed (stdout={stdout} stderr={stderr})"
     );
     assert!(
-        stderr.contains("not supported") || stdout.contains("not supported"),
-        "should explain that --parallel is unsupported: {stdout}{stderr}"
+        combined.contains("worker") || combined.contains("passed"),
+        "should run parallel workers or report passed files: {combined}"
+    );
+    assert!(
+        !combined.contains("not supported"),
+        "must not claim --parallel is unsupported: {combined}"
+    );
+}
+
+#[test]
+#[serial]
+fn amber_test_coverage_writes_real_execution_lcov() {
+    let dir = tempdir().unwrap();
+    let test_js = dir.path().join("cov.test.js");
+    std::fs::write(
+        &test_js,
+        r#"
+describe("coverage", () => {
+  test("hits live branch", () => {
+    expect(1 + 1).toBe(2);
+  });
+});
+
+function uncoveredHelper() {
+  return 42;
+}
+"#,
+    )
+    .unwrap();
+
+    let output = Command::new(amber())
+        .args(["test", "--coverage"])
+        .arg(&test_js)
+        .current_dir(dir.path())
+        .output()
+        .expect("amber test --coverage");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "amber test --coverage must succeed (stdout={stdout} stderr={stderr})"
+    );
+
+    let lcov_path = dir.path().join("coverage").join("lcov.info");
+    assert!(
+        lcov_path.exists(),
+        "expected coverage/lcov.info under {}",
+        dir.path().display()
+    );
+    let lcov = std::fs::read_to_string(&lcov_path).expect("read lcov");
+    assert!(
+        lcov.contains("DA:"),
+        "lcov must contain DA entries: {lcov}"
+    );
+    assert!(
+        lcov.contains(",0"),
+        "unexecuted instrumented lines must remain DA:line,0 (no fake hit=1): {lcov}"
+    );
+    assert!(
+        lcov.lines().any(|line| line.starts_with("DA:") && !line.ends_with(",0")),
+        "at least one executed line must have hits > 0: {lcov}"
+    );
+    assert!(
+        stdout.contains("execution") || stdout.contains("Coverage"),
+        "summary should mention execution coverage: {stdout}"
     );
 }
 

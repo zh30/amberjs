@@ -746,22 +746,32 @@ fn test_watch_reruns_file_and_directory_without_regressing_plain_test() {
 
 #[test]
 #[serial]
-fn test_parallel_still_exits_two_with_watch() {
+fn test_parallel_with_watch_is_accepted() {
+    // Seed one test file so discovery wins; --parallel must run (not exit 2).
     let dir = TempDir::new().expect("tempdir");
+    let test_js = dir.path().join("watch_parallel.test.js");
+    std::fs::write(
+        &test_js,
+        r#"
+describe("watch-parallel", () => {
+  test("ok", () => { expect(1).toBe(1); });
+});
+"#,
+    )
+    .expect("write test");
+
     let mut plain = AmberProc::spawn(&["test", "--parallel"], dir.path());
     let status = plain
-        .wait_exit(Duration::from_secs(30))
+        .wait_exit(Duration::from_secs(60))
         .expect("--parallel should exit");
     let plain_log = plain.snapshot();
-    assert_eq!(status.code(), Some(2), "{plain_log}");
-    assert!(plain_log.contains("not supported"), "{plain_log}");
+    assert_eq!(status.code(), Some(0), "{plain_log}");
+    assert!(!plain_log.contains("not supported"), "{plain_log}");
 
-    let mut both = AmberProc::spawn(&["test", "--parallel", "--watch"], dir.path());
-    let status = both
-        .wait_exit(Duration::from_secs(30))
-        .expect("--parallel --watch should exit");
-    let both_log = both.snapshot();
-    assert_eq!(status.code(), Some(2), "{both_log}");
-    assert!(both_log.contains("not supported"), "{both_log}");
-    assert!(!both_log.contains("Watching for changes"), "{both_log}");
+    let both = AmberProc::spawn(&["test", "--parallel", "--watch"], dir.path());
+    let both_log = wait_until_contains(&both, "Watching for changes", Duration::from_secs(45));
+    assert!(
+        !both_log.contains("not supported"),
+        "parallel+watch must not reject: {both_log}"
+    );
 }

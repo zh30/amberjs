@@ -18,7 +18,8 @@ These are listed as Experimental in `CURRENT_SCOPE.md`:
 | `amber init`, `amber create` | Project scaffolding |
 | `amber add`, `amber remove`, `amber prune`, `amber upgrade` | Package edits outside the `amber install` contract |
 | `amber x` (`dlx`, `bunx`) | Run a package binary without installing |
-| `amber test --parallel` | Rejected with exit code 2 |
+| `amber test --parallel` | Preview: file-level parallel workers (one isolate per thread) |
+| `amber test --coverage` | Preview: oxc-instrumented execution coverage (not static hit=1) |
 | N-API hello loader | `process.dlopen` can load a C hello addon. Not a Node ABI commitment; Prisma and sharp are out of scope. |
 | Optional Cargo features | `benchmarks` and `observability` compile in CI. `cloudnative`, `enterprise`, and `multilang` are not CI-gated. The `tch` feature is not in this tree (it pulled unpatched `zip` 0.6). The `ai` feature is empty. |
 | Homebrew, GHCR, winget | Distribution channels. The GHCR image is linux/amd64 only; the winget manifest is not submitted. |

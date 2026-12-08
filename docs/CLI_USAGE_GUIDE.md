@@ -103,9 +103,13 @@ amber test examples/testing/math.test.js --test-name-pattern "adds"
 amber test examples/testing/math.test.js --bail
 amber test examples/testing/math.test.js --timeout 10
 amber test examples/testing/math.test.js --update-snapshots
+amber test examples/testing --parallel
+amber test examples/testing/math.test.js --coverage
 ```
 
-`--parallel` **不是**可用选项。传入时立即以退出码 **2** 失败，并说明 V8 isolate 不能跨线程共享；不会降级为串行成功。
+`--parallel` 按**测试文件**并行：每个 worker 线程持有独立 V8 isolate（与 `amber run --workers` 同模型）。单文件时并行无额外效果。`--bail` 在并行模式下通过共享停止标志尽量停止后续文件。
+
+`--coverage` 对测试文件做 oxc 语句插桩后收集**真实执行命中**，写出终端摘要和 `coverage/lcov.info`。未执行的插桩行记为 `DA:line,0`（不再伪造 hit=1）。当前范围是被执行的测试文件本身，不自动覆盖其 `require`/`import` 依赖图。
 
 `--update-snapshots` 会更新 file-mode 的 `expect(value).toMatchSnapshot()`，也会为缺失或不匹配的 `expect(value).toMatchInlineSnapshot()` 写回测试源文件。file snapshot 位于测试文件同目录的 `__snapshots__/<test-file>.snap`；snapshot 文件读取/写入和 inline snapshot 源文件写入都会进入文件系统权限 broker。
 

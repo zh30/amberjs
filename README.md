@@ -134,7 +134,7 @@ amber test examples/testing/math.test.js
 amber test --watch
 ```
 
-`amber test --parallel` is rejected (exit code 2): V8 isolates are not shared across threads.
+`amber test --parallel` runs discovered test files concurrently (one V8 isolate per worker thread). `amber test --coverage` writes execution lcov via oxc instrumentation (unexecuted lines stay `DA:line,0`).
 
 WinterCG-style HTTP (Preview):
 

@@ -210,7 +210,7 @@ enum Command {
         /// Bail on first failure
         #[arg(short = 'b', long = "bail")]
         bail: bool,
-        /// Run tests in parallel
+        /// Run discovered test files in parallel (one V8 isolate per worker thread)
         #[arg(long = "parallel")]
         parallel: bool,
         /// Update missing or mismatched file snapshots
@@ -222,7 +222,7 @@ enum Command {
         /// Watch files for changes and re-run tests
         #[arg(short = 'w', long = "watch")]
         watch: bool,
-        /// Collect code coverage and output lcov report
+        /// Collect execution coverage (oxc-instrumented) and write coverage/lcov.info
         #[arg(long)]
         coverage: bool,
     },
@@ -1475,9 +1475,36 @@ fn process_test_file_result(
 }
 
 fn execute_test_file(test_file: &Path, options: &TestFileOptions) -> Result<String> {
+    execute_test_file_with_coverage(test_file, options, None)
+}
+
+fn execute_test_file_with_coverage(
+    test_file: &Path,
+    options: &TestFileOptions,
+    mut coverage_out: Option<&mut amberjs::tooling::coverage::CoverageReport>,
+) -> Result<String> {
     let code = read_and_compile_source(test_file)?;
     let (snapshot_path, snapshot_content) = read_snapshot_content(test_file)?;
-    let code = wrap_test_source(&code, options, &snapshot_path, snapshot_content.as_deref());
+
+    let file_name = test_file
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("test.js");
+    let (user_code, executable_lines) = if coverage_out.is_some() {
+        let instrumented =
+            amberjs::tooling::coverage::instrument_source(&code, file_name);
+        (instrumented.code, instrumented.executable_lines)
+    } else {
+        (code, Vec::new())
+    };
+
+    let code = wrap_test_source(
+        &user_code,
+        options,
+        &snapshot_path,
+        snapshot_content.as_deref(),
+        coverage_out.is_some(),
+    );
     let mut runtime =
         amberjs::runtime_minimal::MinimalRuntime::new().expect("Failed to create runtime");
     runtime.set_process_argv(build_process_argv(test_file, &[]));
@@ -1485,7 +1512,21 @@ fn execute_test_file(test_file: &Path, options: &TestFileOptions) -> Result<Stri
     runtime.set_main_module_path(&runtime_test_path);
     runtime.set_timer_drain_limit_ms(options.timeout_seconds.unwrap_or(30).saturating_mul(1000));
 
-    let result = runtime.execute_code(&code)?;
+    let exec_result = runtime.execute_code(&code);
+    if coverage_out.is_some() {
+        if let Ok(raw_hits) =
+            runtime.execute_code("JSON.stringify(globalThis.__amberCov || {})")
+        {
+            let hits = amberjs::tooling::coverage::hits_from_json(raw_hits.trim());
+            if let Some(report) = coverage_out.as_mut() {
+                report.record_execution(test_file, &executable_lines, &hits);
+            }
+        } else if let Some(report) = coverage_out.as_mut() {
+            report.record_execution(test_file, &executable_lines, &Default::default());
+        }
+    }
+
+    let result = exec_result?;
     if result.trim() == "[object Promise]" {
         return Err(anyhow!(
             "test run did not settle before the configured timeout"
@@ -1493,6 +1534,122 @@ fn execute_test_file(test_file: &Path, options: &TestFileOptions) -> Result<Stri
     }
 
     process_test_file_result(test_file, &snapshot_path, options, result)
+}
+
+/// Run multiple test files, optionally in parallel (one isolate per worker).
+fn run_discovered_test_files(
+    test_files: &[PathBuf],
+    options: &TestFileOptions,
+    parallel: bool,
+    bail: bool,
+    coverage: bool,
+) -> Result<(usize, usize, amberjs::tooling::coverage::CoverageReport)> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    let mut report = amberjs::tooling::coverage::CoverageReport::new();
+    if test_files.is_empty() {
+        return Ok((0, 0, report));
+    }
+
+    if !parallel || test_files.len() == 1 {
+        let mut passed = 0;
+        let mut failed = 0;
+        for test_file in test_files {
+            println!("Running test file: {}", test_file.display());
+            let result = if coverage {
+                execute_test_file_with_coverage(test_file, options, Some(&mut report))
+            } else {
+                execute_test_file(test_file, options)
+            };
+            match result {
+                Ok(summary) => {
+                    println!("Test result: {summary}");
+                    passed += 1;
+                }
+                Err(e) => {
+                    eprintln!("❌ Test failed in {}: {e}", test_file.display());
+                    failed += 1;
+                    if bail {
+                        eprintln!("🛑 Stopping on first failure");
+                        break;
+                    }
+                }
+            }
+        }
+        return Ok((passed, failed, report));
+    }
+
+    // Warm the process-global V8 platform before worker threads create isolates.
+    amberjs::initialize_v8().map_err(|e| anyhow!("failed to initialize V8: {e}"))?;
+
+    let passed = AtomicUsize::new(0);
+    let failed = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let report_mutex = Mutex::new(amberjs::tooling::coverage::CoverageReport::new());
+    let options = options.clone();
+    let workers = std::cmp::min(test_files.len(), num_cpus::get().max(1));
+
+    println!(
+        "Running {} test file(s) with --parallel ({} worker thread(s))...",
+        test_files.len(),
+        workers
+    );
+
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(workers)
+        .build()
+        .map_err(|e| anyhow!("failed to build parallel test pool: {e}"))?
+        .install(|| {
+            use rayon::prelude::*;
+            test_files.par_iter().for_each(|test_file| {
+                if bail && stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                println!("Running test file: {}", test_file.display());
+                let mut local_report = amberjs::tooling::coverage::CoverageReport::new();
+                let result = if coverage {
+                    execute_test_file_with_coverage(
+                        test_file,
+                        &options,
+                        Some(&mut local_report),
+                    )
+                } else {
+                    execute_test_file(test_file, &options)
+                };
+                match result {
+                    Ok(summary) => {
+                        println!("Test result: {summary}");
+                        passed.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(e) => {
+                        eprintln!("❌ Test failed in {}: {e}", test_file.display());
+                        failed.fetch_add(1, Ordering::Relaxed);
+                        if bail {
+                            stop.store(true, Ordering::Relaxed);
+                        }
+                    }
+                }
+                if coverage {
+                    if let Ok(mut shared) = report_mutex.lock() {
+                        for (path, file_cov) in local_report.files {
+                            shared.record_execution(
+                                &path,
+                                &file_cov.executable_lines,
+                                &file_cov.line_hits,
+                            );
+                        }
+                    }
+                }
+            });
+        });
+
+    report = report_mutex.into_inner().unwrap_or_default();
+    Ok((
+        passed.load(Ordering::Relaxed),
+        failed.load(Ordering::Relaxed),
+        report,
+    ))
 }
 
 #[derive(Clone, Debug)]
@@ -1509,6 +1666,7 @@ fn wrap_test_source(
     options: &TestFileOptions,
     snapshot_path: &Path,
     snapshot_content: Option<&str>,
+    enable_coverage: bool,
 ) -> String {
     let config = serde_json::json!({
         "includePattern": options.include_pattern.as_deref().unwrap_or(""),
@@ -1524,6 +1682,9 @@ fn wrap_test_source(
         "// @amberjs-no-runtime-typescript-transpile\nlet __amberjsTestConfig = {};\n",
         config
     );
+    if enable_coverage {
+        wrapped.push_str(amberjs::tooling::coverage::COVERAGE_PRELUDE);
+    }
     wrapped.push_str(
         r#"
 let __amberjsTestPassed = 0;
@@ -4568,13 +4729,6 @@ fn main() -> Result<()> {
             apply_permission_cli_options(&permissions)?;
             let timeout = permissions.timeout;
 
-            if parallel {
-                eprintln!(
-                    "amber test --parallel is not supported: V8 isolates cannot be shared across threads"
-                );
-                std::process::exit(2);
-            }
-
             println!("🐝 Running tests...");
 
             // Build test filter from CLI options
@@ -4644,34 +4798,13 @@ fn main() -> Result<()> {
                         return Err(anyhow!("No test files found in {}", test_file.display()));
                     }
 
-                    if parallel {
-                        eprintln!(
-                            "⚠️  --parallel is not supported for directory test mode; running serially"
-                        );
-                    }
-
-                    let mut passed_files = 0;
-                    let mut failed_files = 0;
-                    for discovered in &discovery.test_files {
-                        println!("Running test file: {}", discovered.display());
-                        match execute_test_file(discovered, &test_file_options) {
-                            Ok(result) => {
-                                println!("Test result: {}", result);
-                                passed_files += 1;
-                            }
-                            Err(e) => {
-                                eprintln!("❌ Test failed in {}: {}", discovered.display(), e);
-                                failed_files += 1;
-                                if bail {
-                                    eprintln!("🛑 Stopping on first failure");
-                                    if watch {
-                                        break;
-                                    }
-                                    std::process::exit(1);
-                                }
-                            }
-                        }
-                    }
+                    let (passed_files, failed_files, report) = run_discovered_test_files(
+                        &discovery.test_files,
+                        &test_file_options,
+                        parallel,
+                        bail && !watch,
+                        coverage,
+                    )?;
                     if failed_files > 0 {
                         eprintln!("❌ {failed_files} test file(s) failed, {passed_files} passed");
                         if !watch {
@@ -4680,13 +4813,7 @@ fn main() -> Result<()> {
                     } else {
                         println!("✅ {passed_files} test file(s) passed");
                     }
-                    if failed_files == 0 && coverage {
-                        let mut report = amberjs::tooling::coverage::CoverageReport::new();
-                        for discovered in &discovery.test_files {
-                            if let Ok(content) = std::fs::read_to_string(discovered) {
-                                report.record_file(discovered, &content);
-                            }
-                        }
+                    if coverage {
                         report.print_summary();
                         let _ = report.write_lcov(Path::new("coverage"));
                     }
@@ -4701,16 +4828,13 @@ fn main() -> Result<()> {
                                 "\n🔄 File changed: {}. Re-running tests...",
                                 changed.display()
                             );
-                            for discovered_file in &discovered_files {
-                                println!("Running test file: {}", discovered_file.display());
-                                match execute_test_file(discovered_file, &test_file_options) {
-                                    Ok(result) => println!("Test result: {result}"),
-                                    Err(e) => eprintln!(
-                                        "❌ Test failed in {}: {e}",
-                                        discovered_file.display()
-                                    ),
-                                }
-                            }
+                            let _ = run_discovered_test_files(
+                                &discovered_files,
+                                &test_file_options,
+                                parallel,
+                                false,
+                                false,
+                            );
                         })?;
                     }
                     if failed_files > 0 {
@@ -4719,11 +4843,8 @@ fn main() -> Result<()> {
                     return Ok(());
                 }
 
-                // Run specific test file
+                // Run specific test file (parallel is a no-op for a single file).
                 println!("Running test file: {}", test_file.display());
-                if parallel {
-                    eprintln!("⚠️  --parallel is not supported for single-file test mode; running serially");
-                }
                 if verbose {
                     if bail {
                         println!("  Mode: bail on first failure");
@@ -4733,21 +4854,31 @@ fn main() -> Result<()> {
                     }
                 }
 
-                match execute_test_file(&test_file, &test_file_options) {
+                let mut report = amberjs::tooling::coverage::CoverageReport::new();
+                let run_result = if coverage {
+                    execute_test_file_with_coverage(
+                        &test_file,
+                        &test_file_options,
+                        Some(&mut report),
+                    )
+                } else {
+                    execute_test_file(&test_file, &test_file_options)
+                };
+                match run_result {
                     Ok(result) => {
                         println!("Test result: {}", result);
                         println!("✅ Tests passed!");
                         if coverage {
-                            let mut report = amberjs::tooling::coverage::CoverageReport::new();
-                            if let Ok(content) = std::fs::read_to_string(&test_file) {
-                                report.record_file(&test_file, &content);
-                            }
                             report.print_summary();
                             let _ = report.write_lcov(Path::new("coverage"));
                         }
                     }
                     Err(e) => {
                         eprintln!("❌ Test failed: {}", e);
+                        if coverage {
+                            report.print_summary();
+                            let _ = report.write_lcov(Path::new("coverage"));
+                        }
                         if !watch {
                             std::process::exit(1);
                         }
@@ -4798,11 +4929,6 @@ fn main() -> Result<()> {
                     })?;
 
                 if !discovery.test_files.is_empty() {
-                    if parallel {
-                        eprintln!(
-                            "⚠️  --parallel is not supported for discovered test mode; running serially"
-                        );
-                    }
                     if verbose {
                         println!("  Discovered {} test file(s)", discovery.test_files.len());
                         if bail {
@@ -4813,40 +4939,19 @@ fn main() -> Result<()> {
                         }
                     }
 
-                    let mut passed_files = 0;
-                    let mut failed_files = 0;
-                    for test_file in &discovery.test_files {
-                        println!("Running test file: {}", test_file.display());
-                        match execute_test_file(test_file, &test_file_options) {
-                            Ok(result) => {
-                                println!("Test result: {}", result);
-                                passed_files += 1;
-                            }
-                            Err(e) => {
-                                eprintln!("❌ Test failed in {}: {}", test_file.display(), e);
-                                failed_files += 1;
-                                if bail {
-                                    eprintln!("🛑 Stopping on first failure");
-                                    if watch {
-                                        break;
-                                    }
-                                    std::process::exit(1);
-                                }
-                            }
-                        }
-                    }
+                    let (passed_files, failed_files, report) = run_discovered_test_files(
+                        &discovery.test_files,
+                        &test_file_options,
+                        parallel,
+                        bail && !watch,
+                        coverage,
+                    )?;
 
                     println!(
                         "\n📊 Test File Summary: {} passed, {} failed",
                         passed_files, failed_files
                     );
                     if coverage {
-                        let mut report = amberjs::tooling::coverage::CoverageReport::new();
-                        for test_file in &discovery.test_files {
-                            if let Ok(content) = std::fs::read_to_string(test_file) {
-                                report.record_file(test_file, &content);
-                            }
-                        }
                         report.print_summary();
                         let _ = report.write_lcov(Path::new("coverage"));
                     }
@@ -4860,16 +4965,13 @@ fn main() -> Result<()> {
                                     "\n🔄 File changed: {}. Re-running discovered tests...",
                                     changed.display()
                                 );
-                                for test_file in &discovered_files {
-                                    println!("Running test file: {}", test_file.display());
-                                    match execute_test_file(test_file, &test_file_options) {
-                                        Ok(result) => println!("Test result: {result}"),
-                                        Err(e) => eprintln!(
-                                            "❌ Test failed in {}: {e}",
-                                            test_file.display()
-                                        ),
-                                    }
-                                }
+                                let _ = run_discovered_test_files(
+                                    &discovered_files,
+                                    &test_file_options,
+                                    parallel,
+                                    false,
+                                    false,
+                                );
                             },
                         )?;
                     }
@@ -5937,7 +6039,7 @@ fn main() -> Result<()> {
             println!("  fmt [files]      Format JavaScript/TypeScript files");
             println!("  lint [files]     Lint JavaScript/TypeScript files");
             println!("  lsp              Start Language Server Protocol (LSP) server");
-            println!("  test [file]      Run tests (with --coverage support)");
+            println!("  test [file]      Run tests (--coverage execution coverage, --parallel multi-file)");
             println!("  bench [files]    Run microbenchmarks");
             println!("  compile <entry>  Compile into standalone single binary");
             println!("  types [-o file]  Export TypeScript type definitions");

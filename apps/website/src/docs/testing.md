@@ -62,5 +62,6 @@ The Stable promise covers discovery, execution, exit status, and watch mode. Ind
 
 ## Limits
 
-- `amber test --parallel` is rejected with exit code 2. V8 isolates are not shared across threads.
+- `amber test --parallel` runs discovered test files concurrently (one V8 isolate per worker thread). Isolates are not shared across threads.
+- `amber test --coverage` instruments the test file with oxc and records real execution hits into `coverage/lcov.info` (unexecuted lines are `DA:line,0`).
 - This is not Jest. Config files, custom reporters, automatic mock hoisting, and fake timers are not part of the runner.

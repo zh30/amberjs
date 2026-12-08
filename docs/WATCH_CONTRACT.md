@@ -34,17 +34,18 @@ amber run --watch [--debounce <ms>] [--websocket-port <port>] [-r|--preload <mod
 
 ```bash
 amber test --watch [file-or-directory]
-amber test --parallel
+amber test --parallel [file-or-directory]
+amber test --parallel --watch [file-or-directory]
 ```
 
-- `amber test --parallel` exits `2` and prints `not supported`, including when `--watch` is also passed. It does not discover or run tests. V8 isolates are not shared across threads.
-- Without `--watch`, a passing file or directory exits `0`. A failing file exits `1`. `--bail` without `--watch` still exits `1` on the first failing file.
+- `amber test --parallel` runs discovered test files concurrently (one V8 isolate per worker thread). It may be combined with `--watch`; each re-run can also use parallel workers. Isolates are not shared across threads — each worker owns its own isolate.
+- Without `--watch`, a passing file or directory exits `0`. A failing file exits `1`. `--bail` without `--watch` still exits `1` on the first failing file (serial) or after workers observe the stop flag (parallel).
 - With `--watch`, tests run once, then the process stays up. A failing file, directory, or discovery run does not exit before the watch loop. `--bail` with `--watch` stops the rest of that initial round and then watches.
 - Single file: watch the file's parent directory. Any watched script change re-runs that file. Failures are printed and the process stays up.
 - Directory: watch that directory. A watched change re-runs the files discovered at start (`🔄 File changed: ... Re-running tests...`).
 - No path: watch the current directory after zero-argument discovery (the Stable discovery exclusions still apply: `manual`, `node_modules`, `__snapshots__`, plus `.git`, `target`, and `dist`). A watched change re-runs that same set (`Re-running discovered tests...`).
 - Test watch debounce is `200` ms. Banners contain `Watching for changes` and `Ctrl+C to quit`. The banner is printed only after `HotReloader::watch` has armed the OS watcher (same readiness idea as the run `--watch` WebSocket ready line).
-- `--coverage` still writes the lcov report from the initial run. In discovery mode it is written before the watch loop.
+- `--coverage` writes an **execution** lcov report from the initial run (oxc-instrumented hits; unexecuted lines are `DA:line,0`). In discovery mode it is written before the watch loop.
 
 ## What is watched
 
