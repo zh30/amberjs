@@ -94,7 +94,7 @@ pub mod ffi; // Native zero-dependency C ABI foreign function interface (amber:f
 pub mod grammar; // Streaming Structured JSON & LLM Token Grammar Engine (amber:grammar)
 pub mod kv; // Embedded Persistent Key-Value & Durable State Engine (amber:kv)
 pub mod memory; // Memory management
-pub mod napi; // Minimal N-API host for process.dlopen (hello addons)
+pub mod napi; // Experimental N-API host: hello + arg/return patterns (not full ABI)
 pub mod pool; // High-density multi-tenant IsolatePool for serverless & multi-agent execution (amber:pool)
 pub mod repl; // Enhanced interactive REPL
 pub mod replay; // Deterministic Agent Replay engine (amber:replay)
