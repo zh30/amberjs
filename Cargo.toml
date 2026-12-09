@@ -236,11 +236,12 @@ scraper = "0.29"
 roxmltree = "0.21"
 
 # Stage 54.2 & Task 1.1: Native Local AI Inference (Candle / GGUF / SafeTensors)
-# Keep candle-core, candle-nn, and candle-transformers on the same minor.
+# Keep candle-core, candle-nn, and candle-transformers on the same release.
 # candle-nn 0.11's Tensor is candle-core 0.11; mixing it with 0.8 fails as E0308.
-candle-core = { version = "0.11.0", default-features = false }
-candle-transformers = { version = "0.11.0", default-features = false }
-candle-nn = { version = "0.11.0", default-features = false }
+# crates.io 0.11.1 depends on zip ^9.1.3 (RUSTSEC-2026-0367/0368/0369).
+candle-core = { version = "0.11.1", default-features = false }
+candle-transformers = { version = "0.11.1", default-features = false }
+candle-nn = { version = "0.11.1", default-features = false }
 tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
 
 # tch / torch-sys were removed from the graph. crates.io tch 0.11 through 0.26
@@ -364,10 +365,4 @@ opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"
-
-# candle-core 0.11.0 on crates.io requires zip ^8.6.0. The zip archive-extraction
-# advisories are fixed only in zip >= 9. Upstream has not shipped that bump, so
-# the default build uses third_party/candle-core (0.11.0 + zip 9.0.5 call sites).
-[patch.crates-io]
-candle-core = { path = "third_party/candle-core" }
 
