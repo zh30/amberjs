@@ -1,8 +1,10 @@
 //! Minimal N-API (napi) host for `process.dlopen`.
 #![allow(non_camel_case_types)]
 //!
-//! Exports the C symbols a hello addon needs and invokes `napi_register_module_v1`.
-//! This is not a Node ABI compatibility commitment.
+//! Supports the hello loader plus a non-hello pattern: callbacks that read
+//! numeric / UTF-8 string arguments via `napi_get_cb_info` and return numbers
+//! or strings. This is still Experimental — not Node ABI parity, not
+//! Prisma/sharp/better-sqlite3.
 
 use rusty_v8 as v8;
 use std::cell::Cell;
@@ -18,6 +20,9 @@ pub type napi_callback = Option<unsafe extern "C" fn(napi_env, napi_callback_inf
 
 pub const NAPI_OK: napi_status = 0;
 pub const NAPI_GENERIC_FAILURE: napi_status = 1;
+pub const NAPI_INVALID_ARG: napi_status = 2;
+pub const NAPI_NUMBER_EXPECTED: napi_status = 3;
+pub const NAPI_STRING_EXPECTED: napi_status = 4;
 
 pub struct NapiEnv {
     _private: u8,
@@ -26,6 +31,9 @@ pub struct NapiEnv {
 pub struct NapiCallbackInfo {
     #[allow(dead_code)]
     env: napi_env,
+    this: napi_value,
+    argv: Vec<napi_value>,
+    data: *mut c_void,
 }
 
 thread_local! {
@@ -69,6 +77,7 @@ fn unbox_value<'s>(
 }
 
 fn retain_napi_c_abi() {
+    // Keep symbols in the amber dynsym table for Linux dlopen of .node addons.
     let fns: &[*const ()] = &[
         napi_create_string_utf8 as *const (),
         napi_create_function as *const (),
@@ -76,6 +85,10 @@ fn retain_napi_c_abi() {
         napi_get_undefined as *const (),
         napi_get_cb_info as *const (),
         napi_create_object as *const (),
+        napi_create_double as *const (),
+        napi_get_value_double as *const (),
+        napi_get_value_string_utf8 as *const (),
+        napi_typeof as *const (),
     ];
     std::hint::black_box(fns);
 }
@@ -252,17 +265,38 @@ fn napi_function_trampoline(
 ) {
     set_current_scope(scope);
     let env = CURRENT_ENV.with(|cell| cell.get());
-    let callback: napi_callback = v8::Local::<v8::External>::try_from(args.data())
-        .ok()
-        .and_then(|ext| {
-            let ptr = ext.value() as usize;
-            if ptr == 0 {
-                None
-            } else {
-                Some(unsafe { std::mem::transmute(ptr) })
-            }
-        });
-    let info = Box::into_raw(Box::new(NapiCallbackInfo { env }));
+    // RSI: single External decode for callback + optional user data pointer pair.
+    let (callback, user_data): (napi_callback, *mut c_void) =
+        v8::Local::<v8::External>::try_from(args.data())
+            .ok()
+            .map(|ext| {
+                let packed = ext.value() as usize;
+                // Low bit unused on function pointers; we store only the callback
+                // in External and keep user data in a side External... simpler:
+                // External holds callback; user data was ignored historically.
+                // For create_function we now pack (cb, data) via a heap pair.
+                if packed == 0 {
+                    (None, std::ptr::null_mut())
+                } else {
+                    let pair = unsafe { &*(packed as *const CallbackPair) };
+                    (Some(pair.cb), pair.data)
+                }
+            })
+            .unwrap_or((None, std::ptr::null_mut()));
+
+    let this = box_value(scope, args.this().into());
+    let argc = args.length().max(0) as usize;
+    let mut argv = Vec::with_capacity(argc);
+    for i in 0..argc {
+        argv.push(box_value(scope, args.get(i as i32)));
+    }
+
+    let info = Box::into_raw(Box::new(NapiCallbackInfo {
+        env,
+        this,
+        argv,
+        data: user_data,
+    }));
     let ret = if let Some(callback) = callback {
         unsafe { callback(env, info) }
     } else {
@@ -271,7 +305,14 @@ fn napi_function_trampoline(
     if let Some(local) = unbox_value(scope, ret) {
         rv.set(local);
     }
+    // Leak info for now (same lifetime model as hello host); values stay Global.
+    let _ = info;
     clear_current_scope();
+}
+
+struct CallbackPair {
+    cb: unsafe extern "C" fn(napi_env, napi_callback_info) -> napi_value,
+    data: *mut c_void,
 }
 
 #[no_mangle]
@@ -280,14 +321,17 @@ pub unsafe extern "C" fn napi_create_function(
     utf8name: *const c_char,
     length: usize,
     cb: napi_callback,
-    _data: *mut c_void,
+    data: *mut c_void,
     result: *mut napi_value,
 ) -> napi_status {
     let name = utf8name_to_string(utf8name, length);
     CURRENT_ENV.with(|cell| cell.set(env));
     let Some(ok) = with_scope(|scope| {
-        let cb_ptr = cb.map(|f| f as usize).unwrap_or(0) as *mut c_void;
-        let external = v8::External::new(scope, cb_ptr);
+        let Some(cb_fn) = cb else {
+            return false;
+        };
+        let pair = Box::into_raw(Box::new(CallbackPair { cb: cb_fn, data }));
+        let external = v8::External::new(scope, pair as *mut c_void);
         let func = v8::Function::builder(napi_function_trampoline)
             .data(external.into())
             .build(scope);
@@ -319,20 +363,32 @@ fn utf8name_to_string(ptr: *const c_char, length: usize) -> String {
 #[no_mangle]
 pub unsafe extern "C" fn napi_get_cb_info(
     _env: napi_env,
-    _cbinfo: napi_callback_info,
+    cbinfo: napi_callback_info,
     argc: *mut usize,
-    _argv: *mut napi_value,
+    argv: *mut napi_value,
     this_arg: *mut napi_value,
     data: *mut *mut c_void,
 ) -> napi_status {
+    if cbinfo.is_null() {
+        return NAPI_INVALID_ARG;
+    }
+    let info = &*cbinfo;
+    let actual = info.argv.len();
     if !argc.is_null() {
-        *argc = 0;
+        let want = *argc;
+        if !argv.is_null() {
+            let n = want.min(actual);
+            for i in 0..n {
+                *argv.add(i) = info.argv[i];
+            }
+        }
+        *argc = actual;
     }
     if !this_arg.is_null() {
-        *this_arg = std::ptr::null_mut();
+        *this_arg = info.this;
     }
     if !data.is_null() {
-        *data = std::ptr::null_mut();
+        *data = info.data;
     }
     NAPI_OK
 }
@@ -351,4 +407,133 @@ pub unsafe extern "C" fn napi_create_object(
         return NAPI_GENERIC_FAILURE;
     };
     NAPI_OK
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn napi_create_double(
+    _env: napi_env,
+    value: f64,
+    result: *mut napi_value,
+) -> napi_status {
+    let Some(()) = with_scope(|scope| {
+        let local = v8::Number::new(scope, value);
+        if !result.is_null() {
+            *result = box_value(scope, local.into());
+        }
+    }) else {
+        return NAPI_GENERIC_FAILURE;
+    };
+    NAPI_OK
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn napi_get_value_double(
+    _env: napi_env,
+    value: napi_value,
+    result: *mut f64,
+) -> napi_status {
+    let Some(status) = with_scope(|scope| {
+        let Some(local) = unbox_value(scope, value) else {
+            return NAPI_INVALID_ARG;
+        };
+        if !local.is_number() {
+            return NAPI_NUMBER_EXPECTED;
+        }
+        if !result.is_null() {
+            *result = local.number_value(scope).unwrap_or(f64::NAN);
+        }
+        NAPI_OK
+    }) else {
+        return NAPI_GENERIC_FAILURE;
+    };
+    status
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn napi_get_value_string_utf8(
+    _env: napi_env,
+    value: napi_value,
+    buf: *mut c_char,
+    bufsize: usize,
+    result: *mut usize,
+) -> napi_status {
+    let Some(status) = with_scope(|scope| {
+        let Some(local) = unbox_value(scope, value) else {
+            return NAPI_INVALID_ARG;
+        };
+        let Ok(s) = v8::Local::<v8::String>::try_from(local) else {
+            return NAPI_STRING_EXPECTED;
+        };
+        let text = s.to_rust_string_lossy(scope);
+        let bytes = text.as_bytes();
+        if buf.is_null() {
+            if !result.is_null() {
+                *result = bytes.len();
+            }
+            return NAPI_OK;
+        }
+        if bufsize == 0 {
+            if !result.is_null() {
+                *result = 0;
+            }
+            return NAPI_OK;
+        }
+        let copy_len = bytes.len().min(bufsize.saturating_sub(1));
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf as *mut u8, copy_len);
+        *buf.add(copy_len) = 0;
+        if !result.is_null() {
+            *result = copy_len;
+        }
+        NAPI_OK
+    }) else {
+        return NAPI_GENERIC_FAILURE;
+    };
+    status
+}
+
+/// Minimal `napi_valuetype` subset used by the add/echo fixtures.
+pub type napi_valuetype = c_int;
+pub const NAPI_UNDEFINED: napi_valuetype = 0;
+pub const NAPI_NULL: napi_valuetype = 1;
+pub const NAPI_BOOLEAN: napi_valuetype = 2;
+pub const NAPI_NUMBER: napi_valuetype = 3;
+pub const NAPI_STRING: napi_valuetype = 4;
+pub const NAPI_OBJECT: napi_valuetype = 6;
+pub const NAPI_FUNCTION: napi_valuetype = 7;
+
+#[no_mangle]
+pub unsafe extern "C" fn napi_typeof(
+    _env: napi_env,
+    value: napi_value,
+    result: *mut napi_valuetype,
+) -> napi_status {
+    let Some(status) = with_scope(|scope| {
+        let Some(local) = unbox_value(scope, value) else {
+            return NAPI_INVALID_ARG;
+        };
+        if result.is_null() {
+            return NAPI_INVALID_ARG;
+        }
+        *result = if local.is_undefined() {
+            NAPI_UNDEFINED
+        } else if local.is_null() {
+            NAPI_NULL
+        } else if local.is_boolean() {
+            NAPI_BOOLEAN
+        } else if local.is_number() {
+            NAPI_NUMBER
+        } else if local.is_string() {
+            NAPI_STRING
+        } else if local.is_function() {
+            NAPI_FUNCTION
+        } else if local.is_object() {
+            NAPI_OBJECT
+        } else {
+            NAPI_OBJECT
+        };
+        NAPI_OK
+    }) else {
+        return NAPI_GENERIC_FAILURE;
+    };
+    status
 }
