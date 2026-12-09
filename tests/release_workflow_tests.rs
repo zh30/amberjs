@@ -1025,10 +1025,13 @@ fn debugger_docs_describe_inspect_not_stage59_debug() {
     assert!(cli.contains("--inspect-brk"));
     assert!(cli.contains("--https"));
     assert!(
-        cli.contains("退出码 **2**") || cli.contains("exit code 2") || cli.contains("退出码 **2**"),
-        "CLI guide must document --parallel exit 2"
+        cli.contains("--parallel"),
+        "CLI guide must document --parallel"
     );
-    assert!(cli.contains("--parallel"));
+    assert!(
+        cli.contains("isolate") || cli.contains("并行") || cli.contains("parallel"),
+        "CLI guide must describe file-level parallel test workers"
+    );
 }
 
 #[test]

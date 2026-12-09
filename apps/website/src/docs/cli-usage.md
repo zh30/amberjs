@@ -65,7 +65,8 @@ These commands exist, but they are outside the Stable scope. Expect rough edges.
 | `amber init`, `amber create` | Project scaffolding |
 | `amber add`, `amber remove`, `amber prune`, `amber upgrade` | Package edits outside the `amber install` contract |
 | `amber x <pkg>` (aliases `dlx`, `bunx`) | Run a package binary without installing |
-| `amber test --parallel` | Rejected with exit code 2. V8 isolates are not shared across threads. |
+| `amber test --parallel` | File-level parallel workers (one V8 isolate per thread). |
+| `amber test --coverage` | Execution coverage via oxc instrumentation; writes `coverage/lcov.info`. |
 
 ## Present but not classified
 
@@ -73,4 +74,4 @@ The binary also includes these commands. `CURRENT_SCOPE.md` does not classify th
 
 ## Exit codes
 
-Contracted failures print a prefix such as `error: amber serve:` or `error: amber install:` and exit non-zero. Misuse of a flag, such as `amber test --parallel`, exits 2.
+Contracted failures print a prefix such as `error: amber serve:` or `error: amber install:` and exit non-zero.

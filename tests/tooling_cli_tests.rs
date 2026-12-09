@@ -122,13 +122,18 @@ fn test_single_binary_compiler_and_sea_execution() {
 #[test]
 fn test_coverage_collector_generates_lcov() {
     let dir = tempdir().expect("tempdir");
-    let mut report = amberjs::tooling::coverage::CoverageReport::new();
-
     let sample_file = dir.path().join("sample.js");
     let code = "const a = 1;\nconst b = 2;\n// comment\nconst c = a + b;";
     fs::write(&sample_file, code).expect("write");
 
-    report.record_file(&sample_file, code);
+    let instrumented = amberjs::tooling::coverage::instrument_source(code, "sample.js");
+    assert!(!instrumented.executable_lines.is_empty());
+
+    let mut report = amberjs::tooling::coverage::CoverageReport::new();
+    let mut hits = std::collections::BTreeMap::new();
+    // Only the first executable line was "executed".
+    hits.insert(instrumented.executable_lines[0], 2);
+    report.record_execution(&sample_file, &instrumented.executable_lines, &hits);
 
     let cov_dir = dir.path().join("cov_out");
     let lcov_path = report.write_lcov(&cov_dir).expect("write lcov");
@@ -136,9 +141,11 @@ fn test_coverage_collector_generates_lcov() {
 
     let lcov_content = fs::read_to_string(&lcov_path).expect("read lcov");
     assert!(lcov_content.contains(&format!("SF:{}", sample_file.display())));
-    assert!(lcov_content.contains("DA:1,1"));
-    assert!(lcov_content.contains("DA:2,1"));
-    assert!(lcov_content.contains("DA:4,1"));
+    assert!(lcov_content.contains(&format!("DA:{},2", instrumented.executable_lines[0])));
+    assert!(
+        lcov_content.contains(",0"),
+        "unexecuted lines must be DA:line,0: {lcov_content}"
+    );
     assert!(lcov_content.contains("end_of_record"));
 }
 
