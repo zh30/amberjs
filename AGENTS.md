@@ -10,7 +10,7 @@ Amber（crate `amberjs`，CLI `amber`）是一个用 Rust 和 V8 构建的 JavaS
 
 - `docs/STAGE_*`、`docs/IMPLEMENTATION_PLAN_STAGE_*`、阶段完成报告，以及 [`docs/THREE_YEAR_EXECUTION_CHECKLIST.md`](docs/THREE_YEAR_EXECUTION_CHECKLIST.md) 的勾选只记录设计意图或交付进度，不是产品事实，也不能把能力静默升为 Stable。
 - Preview → Stable 的升级条件写在 CURRENT_SCOPE 文末的 **Graduation Rule**。清单完成本身不是升级条件。
-- 任何 Node.js / Web 兼容性或核心架构改动，必须保持 `tests/conformance/` 为 **55/55 PASS**（[#104](https://github.com/zh30/amberjs/issues/104)）。CI job `Format, Lint, Test, Package` 的 `Node conformance scorecard` 步骤在 PASS < 55、存在 FAIL 或 SKIP 时失败。
+- 任何 Node.js / Web 兼容性或核心架构改动，必须保持 `tests/conformance/` 分数卡绿灯：当前 [`tests/conformance/scorecard.md`](tests/conformance/scorecard.md) 为 **56/56 PASS**；CI 闸门（[#104](https://github.com/zh30/amberjs/issues/104)）仍是 **PASS ≥ 55**、0 FAIL、0 SKIP。`Format, Lint, Test, Package` 的 `Node conformance scorecard` 步骤在 PASS < 55、存在 FAIL 或 SKIP 时失败——不要把闸门改成硬编码 56，也不要静默降低闸门。
 
 ## 关键源码与模块边界
 
@@ -23,7 +23,7 @@ Amber（crate `amberjs`，CLI `amber`）是一个用 Rust 和 V8 构建的 JavaS
 - `src/typescript/` 是 TypeScript 转译模块；CLI 在执行 `.ts`/`.tsx` 文件时会先调用这里。
 - `src/testing/` 是 Jest 风格测试框架，包含断言、发现器、V8 测试执行器、并行执行、超时、覆盖率和性能测试支持。
 - `src/package_manager.rs`、`src/watcher.rs`、`src/watcher_websocket.rs`、`src/event_loop.rs`、`src/error/`、`src/fallback/`、`src/memory/`、`src/v8_snapshot.rs` 是默认构建中需要重点留意的共享模块。
-- `src/ai*`、`src/cloud_native/`、`src/enterprise/`、`src/multilang/`、`src/observability/`、`src/benchmarks/` 等多由 Cargo features 控制或处于阶段实现状态。修改这些区域时同时检查对应 feature 是否能编译。
+- `src/ai*`、`src/cloud_native/`、`src/enterprise/`、`src/multilang/`、`src/observability/`、`src/benchmarks/` 等多由 Cargo features 控制或处于阶段实现状态。修改这些区域时同时检查对应 feature 是否能编译。注意：`ai` / `observability` / `verbose_logging` 目前是空或 hollow feature（见 `docs/CURRENT_SCOPE.md` Cargo Features）；默认 `amber:ai` 不依赖 `feature = "ai"`。工作区 crate `amber_transpile` / `amber_sandbox` 是 crates.io 发布顺序依赖，默认 CLI 实际走 `src/typescript/` 与 `src/sandbox/`，不要假定根包 `use` 了它们。
 
 ## 目录结构
 

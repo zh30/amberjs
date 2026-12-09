@@ -105,6 +105,9 @@ wasm-bindgen = "0.2"
 # Workspace member crates (path for local builds; version for crates.io).
 # `cargo publish -p amberjs --dry-run` cannot resolve these until the same
 # versions exist on crates.io; Release Assets publishes the members first.
+# Honesty: the default `amber` binary does not `use` these crates today.
+# Live TypeScript transpile is `src/typescript/`; live sandbox is `src/sandbox/`.
+# Keep the path deps for publish order; do not stub APIs to "wire" them.
 amber_transpile = { path = "crates/amber_transpile", version = "1.17.0" }
 amber_sandbox = { path = "crates/amber_sandbox", version = "1.17.0" }
 wasm-bindgen-futures = "0.4"
@@ -121,7 +124,8 @@ clap = { version = "4.0", features = ["derive"] }
 anyhow = "1.0"
 tokio = { version = "1.0", features = ["full"] }
 serde = { version = "1.0", features = ["derive"] }
-serde_json = { version = "1.0", features = ["preserve_order"] }
+# Floor 1.0.157: RUSTSEC-2026-0649 / 0650 (fixed in >= 1.0.157).
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 thiserror = "2.0"
 crossbeam = "0.8"
 memmap2 = "0.9"
@@ -333,12 +337,17 @@ harness = false
 
 [features]
 default = []
-verbose_logging = []  # Enable verbose logging for debugging
+# Debug-only: a few testing helper eprintln! branches. Not a product capability.
+verbose_logging = []
 # tch feature removed with the zip 0.6 dependency. See the comment above.
 multilang = ["dep:pyo3", "dep:pyo3-build-config"]
 cloudnative = ["dep:kube", "dep:kube-runtime", "dep:k8s-openapi"]
 enterprise = ["dep:elasticsearch", "dep:git2", "dep:schemars"]
+# Optional OTel/Prometheus deps only. src/observability and monitor stay commented
+# out in src/lib.rs (do not rustc). Kept for CI `cargo check --features observability`.
 observability = ["dep:prometheus", "dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-prometheus", "dep:opentelemetry-http", "dep:tracing-opentelemetry"]
+# Empty placeholder. Does not enable src/ai* / aiops / ai_inference. Default
+# amber:ai is src/nodejs_core/ai.rs and compiles without this feature.
 ai = []
 metal = ["candle-core/metal", "candle-nn/metal", "candle-transformers/metal"]
 cuda = ["candle-core/cuda", "candle-nn/cuda", "candle-transformers/cuda"]
