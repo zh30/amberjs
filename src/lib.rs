@@ -98,7 +98,7 @@ pub mod napi; // Minimal N-API host for process.dlopen (hello addons)
 pub mod pool; // High-density multi-tenant IsolatePool for serverless & multi-agent execution (amber:pool)
 pub mod repl; // Enhanced interactive REPL
 pub mod replay; // Deterministic Agent Replay engine (amber:replay)
-pub mod sandbox; // In-memory deterministic Virtual Filesystem (VFS) sandbox
+pub mod sandbox; // VFS + Linux Landlock OS FS enforce under --sandbox
 pub mod sockets; // WinterTC Sockets API native engine (amber:sockets)
 pub mod std_lib; // Modern standard library (dotenv, cli, fs, crypto, assert)
 pub mod task_runner; // Task runner for package.json scripts

@@ -1,14 +1,14 @@
 # amber_sandbox
 
-Capability sandbox and in-memory virtual filesystem extracted as a workspace crate for the [Amber](https://github.com/zh30/amberjs) monorepo (`--sandbox`, permission policy, deterministic VFS).
+Capability sandbox helpers for the [Amber](https://github.com/zh30/amberjs) runtime:
 
-## Status (honest)
+- Permission / policy types used with `amber run --sandbox`
+- In-memory virtual filesystem (deterministic VFS)
+- Linux **Landlock** filesystem ruleset helpers (`landlock` module) for OS fail-closed FS isolation
 
-- Published so crates.io can resolve `amberjs` (Release Assets publish order: `amber_transpile` → `amber_sandbox` → `amberjs`).
-- The default `amber` CLI does **not** `use amber_sandbox::` today. Live permission-broker sandbox / VFS for the binary lives in the root crate at `src/sandbox/` (and related permissions wiring).
-- Do not treat this crate as the wired product API until the root crate imports it (or docs graduate that wiring under `docs/CURRENT_SCOPE.md`). Do not stub OS fail-closed Landlock/Seatbelt here to claim parity — that remains Year-2 / Explicit Non-goal on the scope page.
+Landlock covers filesystem opens only. It is not Deno-equivalent isolation: no Seatbelt, no eBPF socket filter, and env/net/process still rely on Amber's JS permission broker.
 
-The CLI users want is:
+Published as a workspace crate so `amberjs` can be released to crates.io. The CLI users want is:
 
 ```sh
 cargo install amberjs
