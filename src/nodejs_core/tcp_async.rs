@@ -430,6 +430,111 @@ pub struct HttpRequestOptions {
     pub body: Vec<u8>,
 }
 
+/// TLS options for the Preview Node `https` / `tls` client path.
+#[derive(Debug, Clone)]
+pub struct HttpsTlsOptions {
+    /// SNI / rustls server name (usually the request hostname).
+    pub server_name: String,
+    /// Node `rejectUnauthorized` — when false, accept any certificate (tests / self-signed).
+    pub reject_unauthorized: bool,
+    /// Optional extra CA PEM text (one or more certificates) trusted in addition to webpki roots.
+    pub extra_ca_pem: Option<String>,
+}
+
+/// Cached default rustls client config (webpki roots, verify on). RSI: avoid rebuilding the
+/// root store on every HTTPS request hot path.
+static DEFAULT_HTTPS_CLIENT_CONFIG: Lazy<Arc<rustls::ClientConfig>> = Lazy::new(|| {
+    Arc::new(
+        build_https_client_config(true, None)
+            .expect("default HTTPS client config with webpki roots"),
+    )
+});
+
+fn build_https_client_config(
+    reject_unauthorized: bool,
+    extra_ca_pem: Option<&str>,
+) -> Result<rustls::ClientConfig> {
+    use rustls::pki_types::CertificateDer;
+    use rustls::RootCertStore;
+
+    if !reject_unauthorized {
+        #[derive(Debug)]
+        struct AcceptAny;
+        impl rustls::client::danger::ServerCertVerifier for AcceptAny {
+            fn verify_server_cert(
+                &self,
+                _end_entity: &CertificateDer<'_>,
+                _intermediates: &[CertificateDer<'_>],
+                _server_name: &rustls::pki_types::ServerName<'_>,
+                _ocsp_response: &[u8],
+                _now: rustls::pki_types::UnixTime,
+            ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+                Ok(rustls::client::danger::ServerCertVerified::assertion())
+            }
+
+            fn verify_tls12_signature(
+                &self,
+                _message: &[u8],
+                _cert: &CertificateDer<'_>,
+                _dss: &rustls::DigitallySignedStruct,
+            ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error>
+            {
+                Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+            }
+
+            fn verify_tls13_signature(
+                &self,
+                _message: &[u8],
+                _cert: &CertificateDer<'_>,
+                _dss: &rustls::DigitallySignedStruct,
+            ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error>
+            {
+                Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+            }
+
+            fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+                rustls::crypto::ring::default_provider()
+                    .signature_verification_algorithms
+                    .supported_schemes()
+            }
+        }
+        let mut config = rustls::ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AcceptAny))
+            .with_no_client_auth();
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        return Ok(config);
+    }
+
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    if let Some(pem) = extra_ca_pem {
+        let mut reader = std::io::Cursor::new(pem.as_bytes());
+        for cert in rustls_pemfile::certs(&mut reader) {
+            let cert = cert.map_err(|e| anyhow::anyhow!("invalid CA PEM: {e}"))?;
+            roots
+                .add(cert)
+                .map_err(|e| anyhow::anyhow!("add CA: {e}"))?;
+        }
+    }
+    let mut config = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(config)
+}
+
+fn https_client_config(tls: &HttpsTlsOptions) -> Result<Arc<rustls::ClientConfig>> {
+    let use_default = tls.reject_unauthorized && tls.extra_ca_pem.is_none();
+    if use_default {
+        return Ok(DEFAULT_HTTPS_CLIENT_CONFIG.clone());
+    }
+    Ok(Arc::new(build_https_client_config(
+        tls.reject_unauthorized,
+        tls.extra_ca_pem.as_deref(),
+    )?))
+}
+
 /// 同步发送 HTTP 请求并接收响应 - v0.3.73 / G72 改写：
 /// 用 std::net::TcpStream（阻塞+超时）。G72 契约是同步缓冲模型，
 /// 不走 tokio/TcpConnectionHandle——后者在 isolate 内 block_on 会撞
@@ -515,6 +620,150 @@ pub fn sync_http_request(options: HttpRequestOptions, timeout_secs: u64) -> Resu
     parse_http_response(&response_buffer)
 }
 
+/// Synchronous HTTPS request (Preview): TCP + rustls then the same buffered HTTP/1.1
+/// exchange as [`sync_http_request`]. Uses a process-wide cached client config when
+/// verifying against webpki roots with no extra CA (RSI hot-path specialization).
+pub fn sync_https_request(
+    options: HttpRequestOptions,
+    tls: HttpsTlsOptions,
+    timeout_secs: u64,
+) -> Result<HttpResponse> {
+    use rustls::pki_types::ServerName;
+    use rustls::ClientConnection;
+    use std::io::{Read, Write};
+    use std::net::{TcpStream, ToSocketAddrs};
+
+    let addr = format!("{}:{}", options.host, options.port);
+    let sock_addr = addr
+        .as_str()
+        .to_socket_addrs()?
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("resolve {} failed", addr))?;
+    let tcp = TcpStream::connect_timeout(
+        &sock_addr,
+        std::time::Duration::from_secs(timeout_secs.max(1)),
+    )?;
+    let rw_timeout = std::time::Duration::from_secs(timeout_secs.max(1));
+    let _ = tcp.set_read_timeout(Some(rw_timeout));
+    let _ = tcp.set_write_timeout(Some(rw_timeout));
+
+    let config = https_client_config(&tls)?;
+    let server_name = ServerName::try_from(tls.server_name.as_str())
+        .map(|n| n.to_owned())
+        .or_else(|_| ServerName::try_from("localhost").map(|n| n.to_owned()))
+        .map_err(|_| anyhow::anyhow!("invalid TLS server name: {}", tls.server_name))?;
+    let conn = ClientConnection::new(config, server_name)
+        .map_err(|e| anyhow::anyhow!("TLS client connection: {e}"))?;
+    let mut stream = rustls::StreamOwned::new(conn, tcp);
+
+    let mut request = format!(
+        "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+        options.method, options.path, options.host
+    );
+    for (key, value) in &options.headers {
+        if key.contains('\r') || key.contains('\n') || value.contains('\r') || value.contains('\n')
+        {
+            return Err(anyhow::anyhow!(
+                "invalid character in HTTP header (CR/LF injection)"
+            ));
+        }
+        request.push_str(&format!("{}: {}\r\n", key, value));
+    }
+    if !options.body.is_empty() {
+        request.push_str(&format!("Content-Length: {}\r\n", options.body.len()));
+    }
+    request.push_str("\r\n");
+
+    stream.write_all(request.as_bytes())?;
+    if !options.body.is_empty() {
+        stream.write_all(&options.body)?;
+    }
+    // Half-close the TLS write side so servers that wait for EOF can finish.
+    let _ = stream.conn.send_close_notify();
+    let _ = stream.flush();
+
+    const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+    let mut response_buffer = Vec::new();
+    let mut buf = [0u8; 8192];
+    let mut clean_eof = false;
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) => {
+                clean_eof = true;
+                break;
+            }
+            Ok(n) => {
+                response_buffer.extend_from_slice(&buf[..n]);
+                if response_buffer.len() > MAX_RESPONSE_BYTES {
+                    return Err(anyhow::anyhow!(
+                        "HTTP response exceeds {} byte cap",
+                        MAX_RESPONSE_BYTES
+                    ));
+                }
+            }
+            Err(_) => break,
+        }
+    }
+
+    if !clean_eof && !http_response_is_complete(&response_buffer) {
+        return Err(anyhow::anyhow!(
+            "HTTPS response incomplete: connection error or timeout before EOF"
+        ));
+    }
+
+    parse_http_response(&response_buffer)
+}
+
+/// Blocking TLS handshake for the Preview `tls.connect` surface.
+/// Returns Ok(()) after a successful handshake; the TCP+TLS session is then dropped
+/// (this carve pins handshake success/failure, not a full duplex socket API).
+pub fn sync_tls_handshake(
+    host: &str,
+    port: u16,
+    server_name: &str,
+    reject_unauthorized: bool,
+    extra_ca_pem: Option<&str>,
+    timeout_secs: u64,
+) -> Result<()> {
+    use rustls::pki_types::ServerName;
+    use rustls::ClientConnection;
+    use std::io::Write;
+    use std::net::{TcpStream, ToSocketAddrs};
+
+    let addr = format!("{host}:{port}");
+    let sock_addr = addr
+        .as_str()
+        .to_socket_addrs()?
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("resolve {addr} failed"))?;
+    let tcp = TcpStream::connect_timeout(
+        &sock_addr,
+        std::time::Duration::from_secs(timeout_secs.max(1)),
+    )?;
+    let rw_timeout = std::time::Duration::from_secs(timeout_secs.max(1));
+    let _ = tcp.set_read_timeout(Some(rw_timeout));
+    let _ = tcp.set_write_timeout(Some(rw_timeout));
+
+    let tls = HttpsTlsOptions {
+        server_name: server_name.to_string(),
+        reject_unauthorized,
+        extra_ca_pem: extra_ca_pem.map(|s| s.to_string()),
+    };
+    let config = https_client_config(&tls)?;
+    let name = ServerName::try_from(server_name)
+        .map(|n| n.to_owned())
+        .or_else(|_| ServerName::try_from("localhost").map(|n| n.to_owned()))
+        .map_err(|_| anyhow::anyhow!("invalid TLS server name: {server_name}"))?;
+    let conn = ClientConnection::new(config, name)
+        .map_err(|e| anyhow::anyhow!("TLS client connection: {e}"))?;
+    let mut stream = rustls::StreamOwned::new(conn, tcp);
+    // Completing the handshake requires driving I/O; a zero-byte write forces it.
+    stream.flush()?;
+    let _ = stream.conn.send_close_notify();
+    let _ = stream.flush();
+    Ok(())
+}
+
 /// 解析 HTTP 响应
 /// 响应是否已完整：\r\n\r\n 头部分界存在，且若声明了
 /// Content-Length 则 body 长度达标（G72 review：超时截断不交付）
@@ -585,4 +834,40 @@ fn parse_http_response(data: &[u8]) -> Result<HttpResponse> {
         headers,
         body,
     })
+}
+
+#[cfg(test)]
+mod rsi_https_client_config_tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// RSI: Reproduce (rebuild RootCertStore each call) → Specialize (Lazy cache)
+    /// → lock measured win for the default verify path.
+    #[test]
+    fn rsi_cached_default_client_config_beats_rebuild() {
+        const N: u32 = 200;
+        // Warm
+        let _ = &*DEFAULT_HTTPS_CLIENT_CONFIG;
+
+        let t0 = Instant::now();
+        for _ in 0..N {
+            let _ = build_https_client_config(true, None).expect("rebuild");
+        }
+        let rebuild_ns = t0.elapsed().as_nanos() as f64 / N as f64;
+
+        let t1 = Instant::now();
+        for _ in 0..N {
+            let _ = DEFAULT_HTTPS_CLIENT_CONFIG.clone();
+        }
+        let cached_ns = t1.elapsed().as_nanos() as f64 / N as f64;
+
+        eprintln!(
+            "RSI https ClientConfig: rebuild={rebuild_ns:.0}ns/op cached={cached_ns:.0}ns/op speedup={:.1}x",
+            rebuild_ns / cached_ns.max(1.0)
+        );
+        assert!(
+            cached_ns * 5.0 < rebuild_ns,
+            "cached default config should be >>5x faster than rebuild; rebuild={rebuild_ns}ns cached={cached_ns}ns"
+        );
+    }
 }

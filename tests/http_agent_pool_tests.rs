@@ -3,6 +3,10 @@
 
 use amberjs::runtime_minimal::MinimalRuntime;
 use serial_test::serial;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::thread;
+use std::time::Duration;
 
 #[test]
 #[serial]
@@ -162,14 +166,37 @@ fn test_http_request_with_agent() {
 #[test]
 #[serial]
 fn test_http_get_with_pool_stats() {
+    // G72 `http.get` is sync-buffered: the response callback runs inside get().
+    // Preview HTTPS now takes the real TLS path, so this case stays on cleartext
+    // `http://` against a local listener (no external network; no Stable claim).
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    });
+    thread::sleep(Duration::from_millis(30));
+
     let mut runtime = MinimalRuntime::new().expect("Failed to create runtime");
-    let code = r#"
+    let code = format!(
+        r#"
         let hasPoolStats = false;
-        http.get('https://jsonplaceholder.typicode.com/posts/1', (res) => {
+        http.get('http://127.0.0.1:{port}/', (res) => {{
             hasPoolStats = typeof res._poolStats === 'string';
-        });
-        hasPoolStats === false; // 回调是异步的，所以这里检查的是同步代码
-    "#;
-    let result = runtime.execute_code(code).expect("Execution failed");
-    assert_eq!(result.trim(), "true", "http.get should work with callbacks");
+        }});
+        hasPoolStats;
+        "#,
+        port = port
+    );
+    let result = runtime.execute_code(&code).expect("Execution failed");
+    assert_eq!(
+        result.trim(),
+        "true",
+        "http.get response should expose _poolStats string"
+    );
 }
