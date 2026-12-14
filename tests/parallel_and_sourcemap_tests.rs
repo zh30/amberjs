@@ -84,7 +84,10 @@ describe("coverage", () => {
         dir.path().display()
     );
     let lcov = std::fs::read_to_string(&lcov_path).expect("read lcov");
-    assert!(lcov.contains("helpers.js"), "loaded module must be reported: {lcov}");
+    assert!(
+        lcov.contains("helpers.js"),
+        "loaded module must be reported: {lcov}"
+    );
     assert!(
         !lcov.contains("cov.test.js"),
         "test files themselves are excluded from coverage: {lcov}"

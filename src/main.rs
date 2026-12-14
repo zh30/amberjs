@@ -1600,12 +1600,9 @@ fn run_prepared_test_file(
     }
 
     match mode {
-        HarnessMode::Full => process_test_file_result(
-            test_file,
-            &prepared.snapshot_path,
-            options,
-            result,
-        ),
+        HarnessMode::Full => {
+            process_test_file_result(test_file, &prepared.snapshot_path, options, result)
+        }
         HarnessMode::List | HarnessMode::Case { .. } => Ok(result),
     }
 }
@@ -1803,8 +1800,8 @@ fn run_test_cases_parallel(
             .map_err(|e| anyhow!("failed to build parallel test pool: {e}"))
     };
 
-    let plans: Vec<(FilePlan, amberjs::tooling::coverage::CoverageHits)> =
-        pool(planning_workers)?.install(|| {
+    let plans: Vec<(FilePlan, amberjs::tooling::coverage::CoverageHits)> = pool(planning_workers)?
+        .install(|| {
             files
                 .par_iter()
                 .map(|file| {
@@ -1953,7 +1950,11 @@ fn run_test_cases_parallel(
             println!("Test result: {passed} passed, {failed} failed, {skipped} skipped");
             passed_files += 1;
         } else {
-            eprintln!("❌ Test failed in {}: {}", file.display(), errors.join("\n"));
+            eprintln!(
+                "❌ Test failed in {}: {}",
+                file.display(),
+                errors.join("\n")
+            );
             failed_files += 1;
             if bail {
                 eprintln!("🛑 Stopping on first failure");
@@ -1995,7 +1996,8 @@ fn run_test_files_parallel_by_file(
                     .par_iter()
                     .map(|file| {
                         let mut hits = amberjs::tooling::coverage::CoverageHits::new();
-                        let result = execute_test_file(file, options, coverage.then_some(&mut hits));
+                        let result =
+                            execute_test_file(file, options, coverage.then_some(&mut hits));
                         (result, hits)
                     })
                     .collect()
@@ -4333,9 +4335,9 @@ function __amberjsAwaitTestResult(result) {
     : Number(__amberjsTestConfig.timeoutSeconds) * 1000;
 
   return new Promise((resolve, reject) => {
-    let timeoutId = timeoutMs > 0 ? setTimeout(() => {
+    let timeoutId = setTimeout(() => {
       reject(__amberjsTimeoutError());
-    }, timeoutMs) : null;
+    }, timeoutMs);
 
     Promise.resolve(result).then(
       () => {
@@ -4367,9 +4369,9 @@ function __amberjsAwaitDoneCallback(callback, callbackKind) {
 
   return new Promise((resolve, reject) => {
     let settled = false;
-    let timeoutId = timeoutMs > 0 ? setTimeout(() => {
+    let timeoutId = setTimeout(() => {
       finish(__amberjsTimeoutError());
-    }, timeoutMs) : null;
+    }, timeoutMs);
 
     function finish(error) {
       if (settled) {
@@ -5382,8 +5384,11 @@ fn main() -> Result<()> {
                         );
                     }
                     let mut hits = amberjs::tooling::coverage::CoverageHits::new();
-                    let run_result =
-                        execute_test_file(&test_file, &test_file_options, coverage.then_some(&mut hits));
+                    let run_result = execute_test_file(
+                        &test_file,
+                        &test_file_options,
+                        coverage.then_some(&mut hits),
+                    );
                     let ok = match run_result {
                         Ok(result) => {
                             println!("Test result: {}", result);
@@ -5395,7 +5400,10 @@ fn main() -> Result<()> {
                             false
                         }
                     };
-                    (ok, amberjs::tooling::coverage::CoverageReport::from_hits(&hits))
+                    (
+                        ok,
+                        amberjs::tooling::coverage::CoverageReport::from_hits(&hits),
+                    )
                 };
                 if coverage {
                     report.print_summary();

@@ -193,7 +193,11 @@ fn coverage_reports_line_branch_and_function_hits_in_lcov() {
     // 分支覆盖率：if / else if / 三元 / switch / 逻辑表达式。
     assert_eq!(lib.brda[&(2, 0, 0)], Some(1), "if (n < 0) then: {lcov}");
     assert_eq!(lib.brda[&(2, 0, 1)], Some(1), "if (n < 0) else: {lcov}");
-    assert_eq!(lib.brda[&(4, 1, 0)], Some(0), "else-if then never taken: {lcov}");
+    assert_eq!(
+        lib.brda[&(4, 1, 0)],
+        Some(0),
+        "else-if then never taken: {lcov}"
+    );
     assert_eq!(lib.brda[&(4, 1, 1)], Some(1), "else-if else taken: {lcov}");
     assert_eq!(lib.brda[&(7, 2, 0)], Some(0), "ternary consequent: {lcov}");
     assert_eq!(lib.brda[&(7, 2, 1)], Some(1), "ternary alternate: {lcov}");
@@ -229,7 +233,10 @@ fn coverage_reports_line_branch_and_function_hits_in_lcov() {
 
     // 终端汇总与 JSON 汇总同时包含分支/函数列。
     let stdout = text(&output.stdout);
-    assert!(stdout.contains("% Branch") && stdout.contains("% Funcs"), "{stdout}");
+    assert!(
+        stdout.contains("% Branch") && stdout.contains("% Funcs"),
+        "{stdout}"
+    );
     assert!(stdout.contains("lib.js"), "{stdout}");
     let summary: Value = serde_json::from_str(
         &fs::read_to_string(dir.path().join("coverage/coverage-summary.json")).unwrap(),
@@ -238,7 +245,10 @@ fn coverage_reports_line_branch_and_function_hits_in_lcov() {
     let total = &summary["total"];
     assert_eq!(total["functions"]["total"], 4, "{summary}");
     assert_eq!(total["functions"]["covered"], 3, "{summary}");
-    assert!(total["branches"]["total"].as_u64().unwrap() >= 11, "{summary}");
+    assert!(
+        total["branches"]["total"].as_u64().unwrap() >= 11,
+        "{summary}"
+    );
     assert!(
         total["branches"]["covered"].as_u64().unwrap()
             < total["branches"]["total"].as_u64().unwrap(),
@@ -356,7 +366,10 @@ test("ts and esm", async () => {
     let shape = &files["shape.ts"];
     assert_eq!(shape.fnda["area"], 1);
     assert_eq!(shape.fnda["neverCalled"], 0);
-    assert_eq!(shape.fn_lines["area"], 4, "line numbers refer to original .ts");
+    assert_eq!(
+        shape.fn_lines["area"], 4,
+        "line numbers refer to original .ts"
+    );
     assert_eq!(shape.da[&6], 1);
     assert_eq!(shape.da[&8], 0, "return 2 not reached: {shape:?}");
     assert_eq!(shape.brda[&(5, 0, 0)], Some(1));
@@ -409,7 +422,8 @@ fn coverage_with_parallel_matches_serial_coverage() {
 
     let serial = run_amber(dir.path(), &["test", "--coverage", "lib.test.js"], None);
     assert!(serial.status.success(), "{}", text(&serial.stderr));
-    let serial_lcov = parse_lcov(&fs::read_to_string(dir.path().join("coverage/lcov.info")).unwrap());
+    let serial_lcov =
+        parse_lcov(&fs::read_to_string(dir.path().join("coverage/lcov.info")).unwrap());
     fs::remove_dir_all(dir.path().join("coverage")).unwrap();
 
     let parallel = run_amber(
@@ -463,7 +477,11 @@ fn parallel_runs_every_test_case_in_a_fresh_isolate() {
     let dir = tempdir().unwrap();
     fs::write(dir.path().join("isolation.test.js"), ISOLATION_TEST).unwrap();
 
-    let output = run_amber(dir.path(), &["test", "--parallel", "isolation.test.js"], Some(3));
+    let output = run_amber(
+        dir.path(),
+        &["test", "--parallel", "isolation.test.js"],
+        Some(3),
+    );
     let stdout = text(&output.stdout);
     assert!(
         output.status.success(),
@@ -472,7 +490,10 @@ fn parallel_runs_every_test_case_in_a_fresh_isolate() {
     );
     assert!(stdout.contains("3 test case(s)"), "{stdout}");
     assert!(stdout.contains("one isolate per test case"), "{stdout}");
-    assert!(stdout.contains("Test result: 3 passed, 0 failed, 0 skipped"), "{stdout}");
+    assert!(
+        stdout.contains("Test result: 3 passed, 0 failed, 0 skipped"),
+        "{stdout}"
+    );
 
     // 对照：串行模式下同一文件共享 isolate，状态会泄漏，说明上面的通过来自真正的隔离。
     let serial = run_amber(dir.path(), &["test", "isolation.test.js"], None);
@@ -525,15 +546,29 @@ fn parallel_report_is_deterministic_across_worker_counts() {
     let mut reports = Vec::new();
     for workers in [1usize, 2, 8] {
         for _attempt in 0..2 {
-            let output = run_amber(dir.path(), &["test", "--parallel", "."], Some(workers));
-            assert_eq!(output.status.code(), Some(1), "failing fifth must fail the run");
+            let output = run_amber(
+                dir.path(),
+                &["test", "--parallel", "--timeout", "30", "."],
+                Some(workers),
+            );
+            assert_eq!(
+                output.status.code(),
+                Some(1),
+                "failing fifth must fail the run"
+            );
             reports.push((workers, stable_stdout(&output), text(&output.stderr)));
         }
     }
     let (_, first_stdout, first_stderr) = &reports[0];
     for (workers, stdout, stderr) in &reports[1..] {
-        assert_eq!(stdout, first_stdout, "stdout differs with {workers} worker(s)");
-        assert_eq!(stderr, first_stderr, "stderr differs with {workers} worker(s)");
+        assert_eq!(
+            stdout, first_stdout,
+            "stdout differs with {workers} worker(s)"
+        );
+        assert_eq!(
+            stderr, first_stderr,
+            "stderr differs with {workers} worker(s)"
+        );
     }
 
     let order = [
@@ -561,7 +596,10 @@ fn parallel_report_is_deterministic_across_worker_counts() {
         first_stdout.matches("beforeAll hook").count() >= 4,
         "beforeAll runs once per executed case: {first_stdout}"
     );
-    assert!(first_stderr.contains("stderr from medium second"), "{first_stderr}");
+    assert!(
+        first_stderr.contains("stderr from medium second"),
+        "{first_stderr}"
+    );
     assert!(
         first_stderr.contains("failing fifth: Expected 5 to be 6"),
         "{first_stderr}"
@@ -572,9 +610,8 @@ fn parallel_report_is_deterministic_across_worker_counts() {
 #[serial]
 fn parallel_executes_test_cases_of_one_file_concurrently() {
     let dir = tempdir().unwrap();
-    let mut source = String::from(
-        "const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));\n",
-    );
+    let mut source =
+        String::from("const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));\n");
     for i in 0..6 {
         source.push_str(&format!(
             "test(\"sleeper {i}\", async () => {{ await sleep(500); expect({i}).toBe({i}); }});\n"
@@ -583,7 +620,11 @@ fn parallel_executes_test_cases_of_one_file_concurrently() {
     fs::write(dir.path().join("sleepers.test.js"), source).unwrap();
 
     let started = Instant::now();
-    let output = run_amber(dir.path(), &["test", "--parallel", "sleepers.test.js"], Some(6));
+    let output = run_amber(
+        dir.path(),
+        &["test", "--parallel", "--timeout", "30", "sleepers.test.js"],
+        Some(6),
+    );
     let elapsed = started.elapsed();
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert!(
@@ -611,17 +652,30 @@ test("four", () => { expect(4).toBe(4); });
     for workers in [1usize, 4] {
         let output = run_amber(
             dir.path(),
-            &["test", "--parallel", "--bail", "bail.test.js"],
+            &[
+                "test",
+                "--parallel",
+                "--bail",
+                "--timeout",
+                "30",
+                "bail.test.js",
+            ],
             Some(workers),
         );
         assert_eq!(output.status.code(), Some(1));
         reports.push((stable_stdout(&output), text(&output.stderr)));
     }
-    assert_eq!(reports[0], reports[1], "bail output must not depend on workers");
+    assert_eq!(
+        reports[0], reports[1],
+        "bail output must not depend on workers"
+    );
     let (stdout, stderr) = &reports[0];
     assert!(stdout.contains("✓ one"), "{stdout}");
     assert!(stdout.contains("✗ two fails"), "{stdout}");
-    assert!(!stdout.contains("three fails"), "cases after the first failure are dropped: {stdout}");
+    assert!(
+        !stdout.contains("three fails"),
+        "cases after the first failure are dropped: {stdout}"
+    );
     assert!(!stdout.contains("four"), "{stdout}");
     assert!(stderr.contains("two fails: Expected 1 to be 2"), "{stderr}");
     assert!(stderr.contains("Stopping on first failure"), "{stderr}");
@@ -649,12 +703,21 @@ test.only("focused", () => { expect(1).toBe(1); });
 
     let skip = run_amber(
         dir.path(),
-        &["test", "--parallel", "--test-skip", "beta", "filters.test.js"],
+        &[
+            "test",
+            "--parallel",
+            "--test-skip",
+            "beta",
+            "filters.test.js",
+        ],
         Some(2),
     );
     let stdout = text(&skip.stdout);
     assert!(skip.status.success(), "{stdout} {}", text(&skip.stderr));
-    assert!(stdout.contains("✓ alpha") && stdout.contains("✓ gamma"), "{stdout}");
+    assert!(
+        stdout.contains("✓ alpha") && stdout.contains("✓ gamma"),
+        "{stdout}"
+    );
     assert!(stdout.contains("- beta (skipped)"), "{stdout}");
     assert!(stdout.contains("2 passed, 0 failed, 1 skipped"), "{stdout}");
 
@@ -670,7 +733,11 @@ test.only("focused", () => { expect(1).toBe(1); });
 fn parallel_reports_collection_errors_and_empty_files_as_failures() {
     let dir = tempdir().unwrap();
     fs::write(dir.path().join("empty.test.js"), "const x = 1;\n").unwrap();
-    let output = run_amber(dir.path(), &["test", "--parallel", "empty.test.js"], Some(2));
+    let output = run_amber(
+        dir.path(),
+        &["test", "--parallel", "empty.test.js"],
+        Some(2),
+    );
     assert_eq!(output.status.code(), Some(1));
     assert!(
         text(&output.stderr).contains("No tests found"),
@@ -697,13 +764,21 @@ fn parallel_update_snapshots_falls_back_to_file_level_and_writes_snapshots() {
     );
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout} {}", text(&output.stderr));
-    assert!(stdout.contains("file-level"), "must say it fell back: {stdout}");
+    assert!(
+        stdout.contains("file-level"),
+        "must say it fell back: {stdout}"
+    );
     let snapshot = fs::read_to_string(dir.path().join("__snapshots__/snap.test.js.snap"))
         .expect("snapshot file written");
     assert!(snapshot.contains("snapshot 1"), "{snapshot}");
 
     // 之后无需 --update-snapshots，用例粒度并行也能读取快照。
     let rerun = run_amber(dir.path(), &["test", "--parallel", "snap.test.js"], Some(2));
-    assert!(rerun.status.success(), "{} {}", text(&rerun.stdout), text(&rerun.stderr));
+    assert!(
+        rerun.status.success(),
+        "{} {}",
+        text(&rerun.stdout),
+        text(&rerun.stderr)
+    );
     assert!(text(&rerun.stdout).contains("one isolate per test case"));
 }

@@ -149,12 +149,18 @@ fn test_coverage_collector_generates_lcov() {
     let lcov_path = report.write_lcov(&cov_dir).expect("write lcov");
     let lcov = fs::read_to_string(&lcov_path).expect("read lcov");
 
-    assert!(lcov.contains(&format!("SF:{}", sample_file.display())), "{lcov}");
+    assert!(
+        lcov.contains(&format!("SF:{}", sample_file.display())),
+        "{lcov}"
+    );
     assert!(lcov.contains("FN:1,pick"), "{lcov}");
     assert!(lcov.contains("FNDA:1,pick"), "{lcov}");
     assert!(lcov.contains("FNF:1") && lcov.contains("FNH:1"), "{lcov}");
     assert!(lcov.contains("BRDA:2,0,0,1"), "then arm taken: {lcov}");
-    assert!(lcov.contains("BRDA:2,0,1,0"), "implicit else not taken: {lcov}");
+    assert!(
+        lcov.contains("BRDA:2,0,1,0"),
+        "implicit else not taken: {lcov}"
+    );
     assert!(lcov.contains("BRF:2") && lcov.contains("BRH:1"), "{lcov}");
     assert!(lcov.contains("DA:3,1"), "{lcov}");
     assert!(lcov.contains("DA:5,0"), "return 2 never ran: {lcov}");

@@ -5627,7 +5627,8 @@ impl MinimalRuntime {
             let remaining_ms =
                 remaining_timer_drain_ms(timer_drain_started_at, timer_drain_limit_ms);
             let timer_manager = crate::event_loop::get_async_timer_manager();
-            let has_fired_timers = crate::nodejs_core::timers::has_fired_timers_for_current_thread();
+            let has_fired_timers =
+                crate::nodejs_core::timers::has_fired_timers_for_current_thread();
             let has_scheduled_timers = timer_manager.has_scheduled_timers();
             let has_zero_delay_timers =
                 has_scheduled_timers && crate::nodejs_core::timers::has_pending_zero_delay_timers();
@@ -9574,9 +9575,8 @@ impl MinimalRuntime {
             let has_pending_next_ticks_now = has_pending_next_ticks();
 
             // Check if new timers fired during callback execution
-            let has_new_timers = {
-                crate::nodejs_core::timers::has_fired_timers_for_current_thread()
-            };
+            let has_new_timers =
+                { crate::nodejs_core::timers::has_fired_timers_for_current_thread() };
 
             // v0.3.261: Continue if there are pending nextTicks or fired timers
             // Note: setImmediate callbacks are executed AFTER the loop (outside the wait condition)
@@ -9624,7 +9624,8 @@ impl MinimalRuntime {
             // v0.3.261: If there are fired timers, check if any are valid
             // Timer IDs now include epoch offset, so stale timers have different IDs
             if has_new_timers {
-                let fired_timers = crate::nodejs_core::timers::poll_fired_timers_for_current_thread();
+                let fired_timers =
+                    crate::nodejs_core::timers::poll_fired_timers_for_current_thread();
 
                 // Execute only valid timer callbacks (check if callback exists)
                 for timer_id in fired_timers {

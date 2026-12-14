@@ -14,11 +14,11 @@
 use anyhow::{anyhow, Result};
 use oxc::allocator::Allocator;
 use oxc::ast::ast::{
-    ArrowFunctionBody, ArrowFunctionExpression, BindingPattern, ConditionalExpression,
-    Declaration, ExportDefaultDeclarationKind, Expression, ForInStatement, ForOfStatement,
-    ForStatement, Function, IfStatement, LogicalExpression, MethodDefinition, ObjectProperty,
-    PropertyKey, Statement, SwitchStatement, TSGlobalDeclaration, TSNamespaceDeclaration,
-    VariableDeclarator, WhileStatement,
+    ArrowFunctionBody, ArrowFunctionExpression, BindingPattern, ConditionalExpression, Declaration,
+    ExportDefaultDeclarationKind, Expression, ForInStatement, ForOfStatement, ForStatement,
+    Function, IfStatement, LogicalExpression, MethodDefinition, ObjectProperty, PropertyKey,
+    Statement, SwitchStatement, TSGlobalDeclaration, TSNamespaceDeclaration, VariableDeclarator,
+    WhileStatement,
 };
 use oxc::ast::ast::{DoWhileStatement, TSExternalModuleDeclaration};
 use oxc::ast_visit::{walk, Visit};
@@ -758,7 +758,9 @@ impl CoverageHits {
                 }
             }
             for (id, arms) in hits.b {
-                let Ok(id) = id.parse::<usize>() else { continue };
+                let Ok(id) = id.parse::<usize>() else {
+                    continue;
+                };
                 for (arm, count) in arms {
                     if let Ok(arm) = arm.parse::<usize>() {
                         *entry.branches.entry((id, arm)).or_insert(0) += count;
@@ -967,7 +969,10 @@ impl CoverageReport {
             out.push_str(&format!("FNH:{}\n", cov.covered_functions()));
             for (block, branch) in cov.branches.iter().enumerate() {
                 for (arm, hits) in branch.arm_hits.iter().enumerate() {
-                    out.push_str(&format!("BRDA:{},{},{},{}\n", branch.line, block, arm, hits));
+                    out.push_str(&format!(
+                        "BRDA:{},{},{},{}\n",
+                        branch.line, block, arm, hits
+                    ));
                 }
             }
             out.push_str(&format!("BRF:{}\n", cov.total_branches()));
@@ -1122,7 +1127,9 @@ fn build_file_coverage(map: &FileMap, hits: Option<&FileHits>) -> FileCoverage {
         .map(|(id, line)| {
             (
                 *line,
-                hits.and_then(|h| h.statements.get(&id)).copied().unwrap_or(0),
+                hits.and_then(|h| h.statements.get(&id))
+                    .copied()
+                    .unwrap_or(0),
             )
         })
         .collect();
@@ -1149,7 +1156,10 @@ fn build_file_coverage(map: &FileMap, hits: Option<&FileHits>) -> FileCoverage {
         .map(|(id, function)| FunctionCoverage {
             name: function.name.clone(),
             line: function.line,
-            hits: hits.and_then(|h| h.functions.get(&id)).copied().unwrap_or(0),
+            hits: hits
+                .and_then(|h| h.functions.get(&id))
+                .copied()
+                .unwrap_or(0),
         })
         .collect();
     FileCoverage {
@@ -1171,8 +1181,16 @@ mod tests {
     #[test]
     fn unbraced_if_body_stays_conditional() {
         let out = inst("if (x) a();\nelse b();\n", "t.js");
-        assert!(out.code.contains("if (x) {__amberCovB(0,0,0);"), "{}", out.code);
-        assert!(out.code.contains("else {__amberCovB(0,0,1);"), "{}", out.code);
+        assert!(
+            out.code.contains("if (x) {__amberCovB(0,0,0);"),
+            "{}",
+            out.code
+        );
+        assert!(
+            out.code.contains("else {__amberCovB(0,0,1);"),
+            "{}",
+            out.code
+        );
         assert_eq!(out.map.branches.len(), 1);
         assert_eq!(out.map.branches[0].arms, 2);
     }
@@ -1180,19 +1198,25 @@ mod tests {
     #[test]
     fn missing_else_gets_implicit_arm() {
         let out = inst("if (x) { a(); }\n", "t.js");
-        assert!(out.code.contains("else {__amberCovB(0,0,1);}"), "{}", out.code);
+        assert!(
+            out.code.contains("else {__amberCovB(0,0,1);}"),
+            "{}",
+            out.code
+        );
     }
 
     #[test]
     fn logical_chain_is_flattened_into_one_branch() {
-        let out = inst("const v = a && b || c ?? d;\n", "t.js");
+        let out = inst("const v = a && b || c;\nconst w = x ?? y;\n", "t.js");
         let logical: Vec<_> = out
             .map
             .branches
             .iter()
             .filter(|b| b.kind == "binary-expr")
             .collect();
-        assert!(!logical.is_empty());
+        assert_eq!(logical.len(), 2, "{:?}", out.map.branches);
+        assert_eq!(logical[0].arms, 3, "a && b || c has three operands");
+        assert_eq!(logical[1].arms, 2);
     }
 
     #[test]
@@ -1215,18 +1239,33 @@ mod tests {
         let src = "function f(x) {\n  if (x) {\n    return 1;\n  }\n  return 2;\n}\nf(1);\n";
         let out = inst(src, "sample.js");
         let mut hits = CoverageHits::new();
-        hits.merge_json(
-            r#"{"0":{"s":{"0":1,"1":1,"2":1},"b":{"0":{"0":1}},"f":{"0":1}}}"#,
-        )
-        .unwrap();
+        hits.merge_json(r#"{"0":{"s":{"0":1,"1":1,"2":1},"b":{"0":{"0":1}},"f":{"0":1}}}"#)
+            .unwrap();
         let report = CoverageReport::from_instrumented(&out, hits.files.get(&0).unwrap());
         let lcov = report.to_lcov();
-        for record in ["SF:", "FN:", "FNDA:1,f", "FNF:1", "FNH:1", "BRDA:", "BRF:2", "BRH:1", "DA:", "LF:", "LH:", "end_of_record"] {
+        for record in [
+            "SF:",
+            "FN:",
+            "FNDA:1,f",
+            "FNF:1",
+            "FNH:1",
+            "BRDA:",
+            "BRF:2",
+            "BRH:1",
+            "DA:",
+            "LF:",
+            "LH:",
+            "end_of_record",
+        ] {
             assert!(lcov.contains(record), "missing {record} in {lcov}");
         }
         assert!(lcov.contains("BRDA:2,0,0,1"), "{lcov}");
         assert!(lcov.contains("BRDA:2,0,1,0"), "{lcov}");
-        assert!(lcov.lines().any(|l| l.starts_with("DA:") && l.ends_with(",0")), "{lcov}");
+        assert!(
+            lcov.lines()
+                .any(|l| l.starts_with("DA:") && l.ends_with(",0")),
+            "{lcov}"
+        );
     }
 
     #[test]
