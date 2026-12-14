@@ -356,7 +356,7 @@ fn sw_has_pending_intercepted_fetches(scope: &mut v8::PinScope) -> bool {
 /// not by an unpark, and a multi-second sleep would delay them.
 fn http_keepalive_idle_park() -> std::time::Duration {
     let timer_manager = crate::event_loop::get_async_timer_manager();
-    let timers_pending = timer_manager.has_fired_timers()
+    let timers_pending = crate::nodejs_core::timers::has_fired_timers_for_current_thread()
         || timer_manager.has_scheduled_timers()
         || crate::nodejs_core::timers::has_pending_zero_delay_timers()
         || crate::nodejs_core::timers::has_pending_refed_timers();
@@ -5627,7 +5627,8 @@ impl MinimalRuntime {
             let remaining_ms =
                 remaining_timer_drain_ms(timer_drain_started_at, timer_drain_limit_ms);
             let timer_manager = crate::event_loop::get_async_timer_manager();
-            let has_fired_timers = timer_manager.has_fired_timers();
+            let has_fired_timers =
+                crate::nodejs_core::timers::has_fired_timers_for_current_thread();
             let has_scheduled_timers = timer_manager.has_scheduled_timers();
             let has_zero_delay_timers =
                 has_scheduled_timers && crate::nodejs_core::timers::has_pending_zero_delay_timers();
@@ -6007,6 +6008,8 @@ impl MinimalRuntime {
         })?;
 
         let module_fingerprint = Self::esm_source_fingerprint(module_code.as_bytes());
+        let module_code =
+            crate::tooling::coverage::instrument_module_source(&module_path, &module_code);
         let module = Self::compile_esm_module_source(scope, &module_path, &module_code)?;
         Self::remember_esm_module(scope, &module_path, module, module_fingerprint);
 
@@ -7030,6 +7033,8 @@ impl MinimalRuntime {
         };
 
         let module_fingerprint = Self::esm_source_fingerprint(module_code.as_bytes());
+        let module_code =
+            crate::tooling::coverage::instrument_module_source(&module_path, &module_code);
         let module = match Self::compile_esm_module_source(scope, &module_path, &module_code) {
             Ok(module) => module,
             Err(error) => {
@@ -7135,14 +7140,14 @@ impl MinimalRuntime {
             *state.borrow_mut() = Some(EsmModuleLoadState::default());
         });
 
+        let main_fingerprint = Self::esm_source_fingerprint(code.as_bytes());
+        let instrumented_main =
+            crate::tooling::coverage::instrument_module_source(&main_module_path, code);
+
         let result = (|| {
-            let module = Self::compile_esm_module_source(scope, &main_module_path, code)?;
-            Self::remember_esm_module(
-                scope,
-                &main_module_path,
-                module,
-                Self::esm_source_fingerprint(code.as_bytes()),
-            );
+            let module =
+                Self::compile_esm_module_source(scope, &main_module_path, &instrumented_main)?;
+            Self::remember_esm_module(scope, &main_module_path, module, main_fingerprint);
 
             match module.instantiate_module(scope, Self::esm_resolve_callback) {
                 Some(true) => {}
@@ -9385,7 +9390,7 @@ impl MinimalRuntime {
                 let has_wait_until = crate::web_api::background_sync::has_pending_wait_until()
                     || crate::web_api::events::has_pending_wait_until();
                 let has_wait_until_timers = has_scheduled_timers && has_wait_until;
-                timer_manager.has_fired_timers()
+                crate::nodejs_core::timers::has_fired_timers_for_current_thread()
                     || has_zero_delay_timers
                     || has_drainable_timers
                     || has_wait_until_timers
@@ -9417,7 +9422,7 @@ impl MinimalRuntime {
                     break;
                 }
                 let timer_manager = crate::event_loop::get_async_timer_manager();
-                let has_fired = timer_manager.has_fired_timers();
+                let has_fired = crate::nodejs_core::timers::has_fired_timers_for_current_thread();
                 let has_scheduled = timer_manager.has_scheduled_timers();
                 let has_zero_delay_timers =
                     has_scheduled && crate::nodejs_core::timers::has_pending_zero_delay_timers();
@@ -9458,7 +9463,7 @@ impl MinimalRuntime {
                         let scheduled = timer_manager.has_scheduled_timers();
                         scheduled && crate::nodejs_core::timers::has_pending_zero_delay_timers()
                     };
-                    if timer_manager.has_fired_timers()
+                    if crate::nodejs_core::timers::has_fired_timers_for_current_thread()
                         || has_zero_delay_after_wait
                         || has_pending_next_ticks()
                         || has_pending_immediates()
@@ -9499,8 +9504,7 @@ impl MinimalRuntime {
 
             // v0.3.261: Only yield if no immediate work has arrived, avoiding unnecessary 5ms delay
             let has_immediate_work = {
-                let timer_manager = crate::event_loop::get_async_timer_manager();
-                timer_manager.has_fired_timers()
+                crate::nodejs_core::timers::has_fired_timers_for_current_thread()
                     || has_pending_next_ticks()
                     || has_pending_immediates()
             };
@@ -9571,10 +9575,8 @@ impl MinimalRuntime {
             let has_pending_next_ticks_now = has_pending_next_ticks();
 
             // Check if new timers fired during callback execution
-            let has_new_timers = {
-                let timer_manager = crate::event_loop::get_async_timer_manager();
-                timer_manager.has_fired_timers()
-            };
+            let has_new_timers =
+                { crate::nodejs_core::timers::has_fired_timers_for_current_thread() };
 
             // v0.3.261: Continue if there are pending nextTicks or fired timers
             // Note: setImmediate callbacks are executed AFTER the loop (outside the wait condition)
@@ -9622,8 +9624,8 @@ impl MinimalRuntime {
             // v0.3.261: If there are fired timers, check if any are valid
             // Timer IDs now include epoch offset, so stale timers have different IDs
             if has_new_timers {
-                let timer_manager = crate::event_loop::get_async_timer_manager();
-                let fired_timers = timer_manager.poll_fired_timers();
+                let fired_timers =
+                    crate::nodejs_core::timers::poll_fired_timers_for_current_thread();
 
                 // Execute only valid timer callbacks (check if callback exists)
                 for timer_id in fired_timers {
@@ -19096,6 +19098,8 @@ impl MinimalRuntime {
 
             match std::fs::read_to_string(&module_path) {
                 Ok(code) => {
+                    let code =
+                        crate::tooling::coverage::instrument_module_source(&module_path, &code);
                     if module_format
                         == crate::nodejs_core::commonjs_resolver::CommonJsModuleFormat::Json
                     {
