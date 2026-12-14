@@ -12,7 +12,8 @@ Default discovery (no `--path`) walks the full `test/` tree: **language**, **bui
 | `run_test262.py` | Discover → run → scorecard |
 | `amber_host.js` | Minimal `$262` host (`detachArrayBuffer` → native `__amber_detachArrayBuffer`) |
 | `features.json` | Supported / always-skip feature flags |
-| `engine_fail_allowlist.txt` | Optional V8/Node FAIL catalog (seed; harness **OFF by default**) |
+| `engine_fail_allowlist.txt` | Optional V8/ICU FAIL catalog, exact files (harness **OFF by default**) |
+| `../../src/engine_shims.rs` | Host shims installed per realm: legacy `RegExp.$1`-style accessor receiver checks, native-source mask for Amber polyfills |
 | `scorecard.md` / `scorecard.json` | Latest run summary |
 | `../../third_party/test262/` | Fetched suite (gitignored) |
 | `../../scripts/fetch_test262.sh` | Clone/checkout `PIN` |
@@ -86,10 +87,25 @@ When enabled:
 - Override file with `--engine-allowlist-file`; force off with `--no-engine-allowlist`.
 
 **Do not** move these entries into `features.json` `always_skip_features`. With the
-allowlist on, the measured full suite is **FAIL 0**, **ENGINE_ALLOW 437**,
-**unexpected SKIP 0**. None of those 437 are Amber-owned. **Do not** change the harness
-default to ON, and **do not** set the env on CI smoke. Amber-owned paths stay out of the
-seed so they remain honest FAIL.
+allowlist on, the measured full suite is **FAIL 0**, **ENGINE_ALLOW 382**,
+**unexpected SKIP 0** (the same run with the allowlist off reports **FAIL 382**). The list
+is exact files (279), not directory prefixes, so a regression next to a known gap still
+fails. It was 437 modes behind directory prefixes; 55 were Amber/host-owned and were
+fixed rather than cataloged (legacy RegExp accessor receiver checks, native-looking
+polyfills, V8 `--js-nonextensible-applies-to-private`). **Do not** change the harness
+default to ON, and **do not** set the env on CI smoke. Amber-owned failures stay out of the
+list so they remain honest FAIL; when a cluster is fixed, delete its lines.
+
+What stays on the list is V8/ICU behavior that a host shim cannot reproduce faithfully (plus one deliberate non-fix, noted last):
+direct-eval `arguments` / PutValue ordering / `with` proxy cases, the
+`Error.prototype.stack` accessor (V8 keeps an own `stack` on instances),
+`Function.prototype.arguments`/`caller` poison-pill identity (a `%ThrowTypeError%`
+swap was tried and regresses `built-ins/Function/15.3.5.4_2-*gs`), 34 `intl402` files,
+a few `staging/sm` and small builtin-ordering cases, and (the deliberate non-fix)
+strict-mode `CallExpression` assignment targets: V8 throws at runtime, and the early
+SyntaxError would need an oxc pre-parse of every plain JS entry, which Amber does not pay for. `src/engine_shims.rs` does not implement the legacy-regexp
+`[[LegacyFeaturesEnabled]]` invalidation, and approximates it in
+`RegExp.prototype.compile` with the instance's `[[Prototype]]`.
 
 
 ## Scorecard / gate
