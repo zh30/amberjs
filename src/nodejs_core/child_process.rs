@@ -32,6 +32,9 @@ thread_local! {
 
 /// True while an async child is running, its result awaits delivery, or fork IPC is live.
 pub fn has_pending_child_process_work() -> bool {
+    if crate::napi::has_pending_napi_work() {
+        return true;
+    }
     if ASYNC_IN_FLIGHT.load(Ordering::SeqCst) > 0 {
         return true;
     }
@@ -53,6 +56,7 @@ pub fn pump_pending_child_process_jobs(scope: &mut v8::PinScope) -> usize {
         }
     }
     let mut n = batch.len();
+    n += crate::napi::pump_pending_napi_jobs(scope);
     for (job_id, output) in batch {
         let callback = ASYNC_CALLBACKS.with(|map| map.borrow_mut().remove(&job_id));
         if let Some(callback_global) = callback {
