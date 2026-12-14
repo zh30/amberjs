@@ -65,6 +65,17 @@ async function againstHttpsServer() {
   assert.strictEqual(JSON.parse(post.text).body, 'payload-é');
   assert.strictEqual(JSON.parse(post.text).ct, 'text/plain');
 
+  const large = 'abcdefghij'.repeat(30000);
+  const chunkedUpload = await new Promise((resolve, reject) => {
+    const req = https.request({ ...base, path: '/upload', method: 'POST' }, (res) => collect(res).then(resolve, reject));
+    req.on('error', reject);
+    req.write(large.slice(0, 1000));
+    req.write(large.slice(1000));
+    req.end();
+  });
+  assert.strictEqual(JSON.parse(chunkedUpload).body.length, large.length);
+  assert.strictEqual(JSON.parse(chunkedUpload).body, large);
+
   const missing = await request({ ...base, path: '/missing' });
   assert.strictEqual(missing.res.statusCode, 404);
   assert.strictEqual(missing.text, 'nope');
