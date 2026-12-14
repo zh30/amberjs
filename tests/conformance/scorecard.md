@@ -1,6 +1,6 @@
 # Amber Node conformance scorecard
 
-Generated: 2026-09-24T09:49Z
+Generated: 2026-12-14T04:28Z
 
 | Fixture | Result | Notes |
 |---------|--------|-------|
@@ -31,9 +31,12 @@ Generated: 2026-09-24T09:49Z
 | fs_read_denied.js | PASS |
 | hono_smoke.js | PASS |
 | http2_basics.js | PASS |
+| http2_h2c_compat.js | PASS |
+| http2_tls_alpn.js | PASS |
 | http_listen.js | PASS |
 | http_listen_options.js | PASS |
 | http_post_body.js | PASS |
+| https_client_server.js | PASS |
 | net_listen_denied.js | PASS |
 | os_basics.js | PASS |
 | path_advanced.js | PASS |
@@ -52,6 +55,9 @@ Generated: 2026-09-24T09:49Z
 | string_decoder_basics.js | PASS |
 | timers_order.js | PASS |
 | timers_setimmediate.js | PASS |
+| tls_cert_verification.js | PASS |
+| tls_client_server.js | PASS |
+| tls_mutual_auth.js | PASS |
 | tty_methods.js | PASS |
 | url_basics.js | PASS |
 | util_basics.js | PASS |
@@ -61,6 +67,6 @@ Generated: 2026-09-24T09:49Z
 | worker_threads_basics.js | PASS |
 | zlib_sync.js | PASS |
 
-**Pass rate: 56/56 (100%)**
+**Pass rate: 62/62 (100%)**
 
 **CI gate: PASS (>= 55 PASS, 0 FAIL, 0 SKIP)**

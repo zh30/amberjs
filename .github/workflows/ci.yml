@@ -299,6 +299,15 @@ jobs:
       - name: web SW fetch Stable contract
         run: timeout 60 cargo test --test service_worker_fetch_intercept_tests -- --test-threads=1
 
+      - name: node tls Stable contract
+        run: cargo test --test tls_connect_contract_tests --test tls_server_contract_tests -- --test-threads=1
+
+      - name: node https Stable contract
+        run: cargo test --test https_client_contract_tests --test https_server_contract_tests -- --test-threads=1
+
+      - name: node http2 Stable contract
+        run: cargo test --test http2_contract_tests --test tls_http2_conformance_fixtures_tests -- --test-threads=1
+
       - name: TypeScript Stable contract
         run: cargo test --test typescript_contract_tests -- --test-threads=1
 
