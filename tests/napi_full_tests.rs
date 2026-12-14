@@ -205,15 +205,32 @@ fn napi_fatal_error_aborts_with_message() {
 #[test]
 #[serial]
 fn amber_dynsym_exports_every_implemented_napi_symbol() {
+    // GNU nm has `-D --defined-only`; Mach-O nm exports external defined
+    // symbols with `-gU` and prefixes every C symbol with `_`.
+    let nm_args: &[&str] = if cfg!(target_os = "macos") {
+        &["-gU"]
+    } else {
+        &["-D", "--defined-only"]
+    };
     let output = Command::new("nm")
-        .args(["-D", "--defined-only", amber()])
+        .args(nm_args)
+        .arg(amber())
         .output()
-        .expect("nm -D");
-    assert!(output.status.success());
+        .expect("nm");
+    assert!(
+        output.status.success(),
+        "nm failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let table = String::from_utf8_lossy(&output.stdout);
     let exported: std::collections::HashSet<&str> = table
         .lines()
         .filter_map(|l| l.split_whitespace().last())
+        .map(|n| {
+            n.strip_prefix('_')
+                .filter(|_| cfg!(target_os = "macos"))
+                .unwrap_or(n)
+        })
         .collect();
     let names = amberjs::napi::exported_symbol_names();
     assert!(
