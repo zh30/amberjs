@@ -3,7 +3,10 @@
 pub mod os_enforce;
 pub mod virtual_fs;
 
-pub use os_enforce::{apply_os_sandbox, os_fs_enforced, OsSandboxRequest, OsSandboxStatus};
+pub use os_enforce::{
+    apply_os_sandbox, os_fs_enforced, tcp_ports_from_targets, LandlockNetSummary, OsSandboxRequest,
+    OsSandboxStatus,
+};
 
 pub use virtual_fs::{
     disable, enable, export_snapshot, is_cow_enabled, is_enabled, list_virtual_files, reset,

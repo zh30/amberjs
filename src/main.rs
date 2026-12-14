@@ -24,6 +24,24 @@ struct Cli {
     command: Option<Command>,
 }
 
+#[derive(clap::ValueEnum, Clone, Copy, Debug, Eq, PartialEq)]
+enum SandboxLevel {
+    /// Permission broker deny-all plus best-effort Landlock FS (default for bare `--sandbox`).
+    On,
+    /// Fail-closed: Landlock FS + TCP net enforcement required.
+    Strict,
+}
+
+impl PermissionCliOptions {
+    fn sandbox_on(&self) -> bool {
+        self.sandbox.is_some()
+    }
+
+    fn sandbox_strict(&self) -> bool {
+        self.sandbox == Some(SandboxLevel::Strict)
+    }
+}
+
 #[derive(Args, Clone, Debug, Default)]
 struct PermissionCliOptions {
     /// Load JavaScript permission policy from a JSON file
@@ -45,9 +63,19 @@ struct PermissionCliOptions {
     /// Deny JavaScript child process execution unless explicitly allowed
     #[arg(long = "deny-run")]
     deny_run: bool,
-    /// Deny all JavaScript I/O, then overlay --allow-* / --permission-policy
-    #[arg(long = "sandbox")]
-    sandbox: bool,
+    /// Deny all JavaScript I/O, then overlay --allow-* / --permission-policy.
+    /// `--sandbox=strict` additionally requires the Linux Landlock OS layer
+    /// (filesystem + TCP bind/connect by port, ABI >= 4) and exits with an
+    /// error instead of falling back to broker-only isolation.
+    #[arg(
+        long = "sandbox",
+        value_name = "MODE",
+        value_enum,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "on"
+    )]
+    sandbox: Option<SandboxLevel>,
     /// Append ResourceBroker decisions as JSONL (kind/action/resource/decision only)
     #[arg(long = "audit-log", value_name = "PATH")]
     audit_log: Option<PathBuf>,
@@ -563,25 +591,89 @@ fn allow_sandbox_entry_file(sandbox: bool, file: &Path) -> Result<()> {
 /// Layer Linux Landlock FS isolation under `--sandbox` after broker allows are set.
 /// No-op unless `options.sandbox` is set (session/MCP without `--sandbox` stay unrestricted).
 fn finalize_os_sandbox(options: &PermissionCliOptions, extra_read: &[&Path]) -> Result<()> {
+    if !options.sandbox_on() {
+        return Ok(());
+    }
+    let rules = effective_os_sandbox_rules(options)?;
     let request = amberjs::sandbox::OsSandboxRequest {
-        sandbox: options.sandbox,
-        allow_read: options.allow_read.clone(),
-        allow_write: options.allow_write.clone(),
+        sandbox: true,
+        strict: options.sandbox_strict(),
+        allow_read: rules.allow_read,
+        allow_write: rules.allow_write,
+        allow_net: rules.allow_net,
+        allow_listen: rules.allow_listen,
         extra_read: extra_read.iter().map(|p| p.to_path_buf()).collect(),
         audit_log: options.audit_log.clone(),
     };
     match amberjs::sandbox::apply_os_sandbox(&request)? {
-        amberjs::sandbox::OsSandboxStatus::LandlockFs { abi, rule_count } => {
-            eprintln!(
+        amberjs::sandbox::OsSandboxStatus::LandlockFs {
+            abi,
+            rule_count,
+            net,
+        } => match net {
+            Some(net) => eprintln!(
+                "amber: OS sandbox: Landlock FS enforced (ABI {abi}, {rule_count} rules); \
+                 TCP enforced (connect ports {:?}, bind ports {:?})",
+                net.connect_ports, net.bind_ports
+            ),
+            None => eprintln!(
                 "amber: OS sandbox: Landlock FS enforced (ABI {abi}, {rule_count} path rules)"
-            );
-        }
-        amberjs::sandbox::OsSandboxStatus::BrokerOnly { reason } if options.sandbox => {
+            ),
+        },
+        amberjs::sandbox::OsSandboxStatus::BrokerOnly { reason } => {
             eprintln!("amber: OS sandbox: broker-only ({reason})");
         }
-        _ => {}
+        amberjs::sandbox::OsSandboxStatus::NotRequested => {}
     }
     Ok(())
+}
+
+/// CLI flags merged with `--permission-policy` allows, as the broker sees them.
+struct EffectiveOsSandboxRules {
+    allow_read: Vec<PathBuf>,
+    allow_write: Vec<PathBuf>,
+    allow_net: Vec<String>,
+    allow_listen: Vec<String>,
+}
+
+fn effective_os_sandbox_rules(options: &PermissionCliOptions) -> Result<EffectiveOsSandboxRules> {
+    let mut rules = EffectiveOsSandboxRules {
+        allow_read: options.allow_read.clone(),
+        allow_write: options.allow_write.clone(),
+        allow_net: options.allow_net.clone(),
+        allow_listen: options.allow_listen.clone(),
+    };
+    let mut deny_net = options.deny_net;
+    if let Some(policy_path) = &options.policy {
+        let contents = std::fs::read_to_string(policy_path).map_err(|e| {
+            anyhow!(
+                "Failed to read permission policy {}: {}",
+                policy_path.display(),
+                e
+            )
+        })?;
+        let policy = parse_permission_policy(policy_path, &contents)?;
+        let base_dir = policy_path.parent().unwrap_or_else(|| Path::new("."));
+        let p = policy.permissions;
+        deny_net |= p.deny_net;
+        rules.allow_read.extend(
+            p.allow_read
+                .iter()
+                .map(|x| resolve_policy_path(base_dir, x)),
+        );
+        rules.allow_write.extend(
+            p.allow_write
+                .iter()
+                .map(|x| resolve_policy_path(base_dir, x)),
+        );
+        rules.allow_net.extend(p.allow_net);
+        rules.allow_listen.extend(p.allow_listen);
+    }
+    if deny_net {
+        rules.allow_net.clear();
+        rules.allow_listen.clear();
+    }
+    Ok(rules)
 }
 
 fn allow_sandbox_export_manifest(sandbox: bool, file: &Path) -> Result<()> {
@@ -614,7 +706,7 @@ fn agent_sandbox_read_paths(file: &Path) -> Vec<PathBuf> {
 }
 
 fn finalize_agent_os_sandbox(options: &PermissionCliOptions, file: &Path) -> Result<()> {
-    allow_sandbox_export_manifest(options.sandbox, file)?;
+    allow_sandbox_export_manifest(options.sandbox_on(), file)?;
     let paths = agent_sandbox_read_paths(file);
     let refs: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
     finalize_os_sandbox(options, &refs)
@@ -634,7 +726,7 @@ fn export_tools_cli_fail(err: impl std::fmt::Display) -> ! {
 /// inspector, watch files, or run a package.json script.
 fn run_export_tools_command(options: &PermissionCliOptions, file: &Path) -> Result<()> {
     apply_permission_cli_options(options)?;
-    allow_sandbox_entry_file(options.sandbox, file)?;
+    allow_sandbox_entry_file(options.sandbox_on(), file)?;
     finalize_agent_os_sandbox(options, file)?;
     // Metadata only. A missing path or a directory must not touch the broker,
     // and a real file must be allowed before load_export_tools reads it.
@@ -663,7 +755,7 @@ fn apply_permission_cli_options(options: &PermissionCliOptions) -> Result<()> {
         .map_err(|_| anyhow!("resource broker lock poisoned"))?;
     *broker = ResourceBroker::default();
     amberjs::permissions::reset_runtime_permission_state();
-    amberjs::permissions::set_sandbox_strict_env(options.sandbox);
+    amberjs::permissions::set_sandbox_strict_env(options.sandbox_on());
     if let Some(audit_log) = &options.audit_log {
         amberjs::permissions::set_audit_log_path(Some(audit_log.clone()))
             .map_err(|e| anyhow!(e))?;
@@ -687,7 +779,7 @@ fn apply_permission_cli_options(options: &PermissionCliOptions) -> Result<()> {
         amberjs::sandbox::virtual_fs::disable();
     }
 
-    if options.sandbox {
+    if options.sandbox_on() {
         broker.deny_all();
     }
 
@@ -4314,7 +4406,7 @@ fn main() -> Result<()> {
             }
 
             apply_permission_cli_options(&permissions)?;
-            allow_sandbox_entry_file(permissions.sandbox, &file)?;
+            allow_sandbox_entry_file(permissions.sandbox_on(), &file)?;
             finalize_os_sandbox(&permissions, &[&file])?;
 
             // Combine preloads and require (they are equivalent)
@@ -5855,7 +5947,7 @@ fn main() -> Result<()> {
             isolate_per_call,
         }) => {
             apply_permission_cli_options(&permissions)?;
-            allow_sandbox_entry_file(permissions.sandbox, &file)?;
+            allow_sandbox_entry_file(permissions.sandbox_on(), &file)?;
             // Under --sandbox only: allow entry + sibling tools.json for broker + Landlock.
             finalize_agent_os_sandbox(&permissions, &file)?;
             check_file_read_permission(&file)?;
@@ -5876,7 +5968,7 @@ fn main() -> Result<()> {
             apply_permission_cli_options(&permissions)?;
 
             if let Some(target_file) = file {
-                allow_sandbox_entry_file(permissions.sandbox, &target_file)?;
+                allow_sandbox_entry_file(permissions.sandbox_on(), &target_file)?;
                 finalize_agent_os_sandbox(&permissions, &target_file)?;
                 check_file_read_permission(&target_file)?;
 
