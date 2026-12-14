@@ -871,14 +871,23 @@
   // `listen(cb)`, `on('request')` and `close(cb)` behave like `http.createServer`.
   const nativeCreateServer = https.createServer;
   if (typeof nativeCreateServer === 'function' && !nativeCreateServer._amberWrapped) {
+    const markEncrypted = (listener) =>
+      function (req) {
+        const socket = req && req.socket;
+        if (socket && !socket.encrypted) socket.encrypted = true;
+        return listener.apply(this, arguments);
+      };
     const wrapped = function createServer(options, requestListener) {
-      const server = nativeCreateServer.apply(https, arguments);
+      const args = Array.prototype.slice.call(arguments);
+      const handlerIndex = typeof options === 'function' ? 0 : 1;
+      const listener = args[handlerIndex];
+      if (typeof listener === 'function') args[handlerIndex] = markEncrypted(listener);
+      const server = nativeCreateServer.apply(https, args);
       if (http && typeof http.Server === 'function') {
         Object.setPrototypeOf(server, http.Server.prototype);
         server._events = Object.create(null);
         server._eventsCount = 0;
-        const listener = typeof options === 'function' ? options : requestListener;
-        if (typeof listener === 'function') server.on('request', listener);
+        if (typeof listener === 'function') server.on('request', args[handlerIndex]);
       }
       return server;
     };
