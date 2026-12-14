@@ -11,11 +11,15 @@ import sys
 from pathlib import Path
 
 
-ASSETS = (
-    "aarch64-apple-darwin",
-    "x86_64-apple-darwin",
+REQUIRED_ASSETS = (
     "aarch64-unknown-linux-gnu",
     "x86_64-unknown-linux-gnu",
+)
+# macOS CI temporarily disabled (runner quota): these archives are patched when
+# present and otherwise the formula's macOS entries are left untouched.
+OPTIONAL_ASSETS = (
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
 )
 
 
@@ -30,11 +34,15 @@ def sha256_file(path: Path) -> str:
     return value
 
 
-def find_archive(release_dir: Path, version: str, target: str) -> Path:
+def find_archive(
+    release_dir: Path, version: str, target: str, required: bool = True
+) -> Path | None:
     name = f"amber-v{version}-{target}.tar.gz"
     matches = list(release_dir.rglob(name))
     if not matches:
-        raise SystemExit(f"missing archive {name} under {release_dir}")
+        if required:
+            raise SystemExit(f"missing archive {name} under {release_dir}")
+        return None
     return matches[0]
 
 
@@ -65,9 +73,12 @@ def main() -> int:
     release_dir = Path(args.release_dir)
     formula = Path(args.formula)
     hashes = {}
-    for target in ASSETS:
-        archive = find_archive(release_dir, version, target)
-        hashes[target] = sha256_file(archive)
+    for target in REQUIRED_ASSETS + OPTIONAL_ASSETS:
+        archive = find_archive(
+            release_dir, version, target, required=target in REQUIRED_ASSETS
+        )
+        if archive is not None:
+            hashes[target] = sha256_file(archive)
 
     text = update_formula(formula, version, hashes)
     if args.write:

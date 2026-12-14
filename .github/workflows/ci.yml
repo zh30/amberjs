@@ -321,7 +321,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # macOS CI temporarily disabled: runner quota. Re-enable by restoring the
+        # macOS runner in this list (the main ruleset still requires its check).
+        os: [ubuntu-latest]  # was: [ubuntu-latest, macos-latest]
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -352,6 +354,7 @@ jobs:
       - name: SEA compile smoke
         run: bash scripts/sea_compile_smoke.sh ./target/release/amber
 
+      # macOS CI temporarily disabled: runner quota; this step only runs when the macOS runner is back in the matrix.
       - name: Library tests on macOS
         if: runner.os == 'macOS'
         run: cargo test --lib --tests -- --test-threads=1

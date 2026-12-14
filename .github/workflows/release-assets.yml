@@ -1,5 +1,8 @@
 name: Release Assets
 
+# macOS CI temporarily disabled: runner quota (the macOS matrix entries below are commented out; Linux
+# gnu x64/arm64 and Windows x64 archives are still built and required).
+#
 # Speed notes (v1.16.0 wall clock was ~21 min when runners were free, ~40 min when
 # macos-latest queued). The long pole is `cargo build --release` with fat LTO +
 # codegen-units=1 (~16 min on Windows / macOS Intel), then ~2 min uploading a
@@ -61,14 +64,15 @@ jobs:
             target: aarch64-unknown-linux-gnu
             archive: tar.gz
             bin: amber
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            archive: tar.gz
-            bin: amber
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            archive: tar.gz
-            bin: amber
+          # macOS CI temporarily disabled: runner quota. Uncomment to restore the macOS archives.
+          # - os: macos-latest
+          #   target: aarch64-apple-darwin
+          #   archive: tar.gz
+          #   bin: amber
+          # - os: macos-latest
+          #   target: x86_64-apple-darwin
+          #   archive: tar.gz
+          #   bin: amber
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             archive: zip
@@ -280,8 +284,9 @@ jobs:
           }
           require_one 'amber-*-x86_64-unknown-linux-gnu.tar.gz' linux_x64_archive
           require_one 'amber-*-aarch64-unknown-linux-gnu.tar.gz' linux_arm64_archive
-          require_one 'amber-*-aarch64-apple-darwin.tar.gz' macos_arm64_archive
-          require_one 'amber-*-x86_64-apple-darwin.tar.gz' macos_x64_archive
+          # macOS CI temporarily disabled: runner quota: macOS archives are not built, so they are not required.
+          # require_one 'amber-*-aarch64-apple-darwin.tar.gz' macos_arm64_archive
+          # require_one 'amber-*-x86_64-apple-darwin.tar.gz' macos_x64_archive
           require_one 'amber-*-x86_64-pc-windows-msvc.zip' windows_zip
           if ! find release -type f -name 'amber-*-x86_64-pc-windows-msvc.zip' -print0 | xargs -0 unzip -l | grep -q 'amber.exe'; then
             echo "::error::Windows zip does not contain amber.exe"
