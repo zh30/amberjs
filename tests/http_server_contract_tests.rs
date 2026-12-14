@@ -485,3 +485,26 @@ fn listen_permission_denial_fails_closed() {
         "denied listen must throw, got: {out}"
     );
 }
+
+#[test]
+#[serial]
+fn server_response_supports_implicit_header_for_inject_libraries() {
+    // light-my-request >= 6.8.2 (fastify `app.inject`) calls `_implicitHeader()`
+    // when `_header` is unset before skipping its null socket.
+    let mut runtime = MinimalRuntime::new().expect("runtime");
+    let out = runtime
+        .execute_code(
+            r#"
+            const http = require('http');
+            const res = new http.ServerResponse({ method: 'GET' });
+            res.statusCode = 201;
+            const before = res._header;
+            res._implicitHeader();
+            [typeof res._implicitHeader, before === undefined || before === null || before === '', /^HTTP\/1\.1 201 /.test(res._header)].join('|');
+            "#,
+        )
+        .expect("exec")
+        .trim()
+        .to_string();
+    assert_eq!(out, "function|true|true");
+}

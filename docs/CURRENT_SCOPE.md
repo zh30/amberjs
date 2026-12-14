@@ -304,7 +304,7 @@ v1.16.0 notes:
 - Wasm Engine 2.0: zero-copy `WebAssembly.Memory` / `ArrayBuffer` via V8 backing stores, mmap module load, `require('amber:wasm')`.
 - At the v1.16.0 tag, `amber bundle` (oxc), `amber compile` (SEA trailer `AMBER_STANDALONE`), and `amber install` were **Preview**. Bundle and compile are **Stable** as of G1 and G2. Install is **Stable** as of G3 (direct `package.json` dependencies plus lockfile `dependencies` pins; not npm/yarn/pnpm).
 - URL / `fetch` / `ReadableStream` hot paths rewritten; suite 2.0 numbers are in `benchmarks/`.
-- Node.js Conformance scorecard is **56/56 PASS** (`tests/conformance/scorecard.md`); CI gate remains **PASS ≥ 55**, 0 FAIL, 0 SKIP.
+- Node.js Conformance scorecard is **62/62 PASS** (`tests/conformance/scorecard.md`); CI gate remains **PASS ≥ 55**, 0 FAIL, 0 SKIP.
 
 Optimization sprint notes (2026-09-10 v1.9.1):
 
@@ -319,7 +319,7 @@ Optimization sprint notes (2026-09-10 v1.9.1):
 v1.9.0 notes (kept for history):
 
 - Native Agentic AI Engine 1.0 (`amber:ai` promoted to **Stable**): Zero-copy `Tensor` (TypedArray-backed, matmul, dot, norm, softmax, cosineSimilarity), local streaming `LLM` (`load`, `generate`, `generateStream`, `embed`), and `AgentPipeline` with deterministic execution.
-- Node conformance fixtures live in `tests/conformance/`. The CI job `Format, Lint, Test, Package` fails closed unless PASS ≥ 55 with 0 FAIL and 0 SKIP (`tests/conformance/scorecard.md` is currently **56/56**). Adding fixtures that still all pass stays green.
+- Node conformance fixtures live in `tests/conformance/`. The CI job `Format, Lint, Test, Package` fails closed unless PASS ≥ 55 with 0 FAIL and 0 SKIP (`tests/conformance/scorecard.md` is currently **62/62**). Adding fixtures that still all pass stays green.
 - V8 Startup Snapshot 2.0 with zero-copy `mmap` backing: instant cold start with copy-on-write memory mapping across isolate processes.
 - Native Test Runner 2.0 (`amber test` **Stable**): zero-argument discovery excluding `manual`, `node_modules`, and `__snapshots__`; built-in `--watch` mode.
 - Agent Deterministic Sandbox & Virtual Time 1.0 (Deterministic Replay): `--seed <u64>` (deterministic PRNG for `Math.random()`, `crypto.getRandomValues()`, `crypto.randomBytes()`) and `--freeze-time <spec>` (virtual deterministic clock for `Date.now()`, `new Date()`, `performance.now()`).
@@ -335,7 +335,7 @@ Use these files and checks as the current fact sources:
 
 - `Cargo.toml`: package version, enabled binary targets, Cargo features, and dependencies.
 - `tests/test262/`: ECMAScript north-star harness (separate from Node `tests/conformance/`). Engine FAIL allowlist stays **OFF by default**. **Option B** (approved 2026-10-29): full-suite / scorecard evidence only via `AMBER_TEST262_ENGINE_ALLOWLIST=1` (or `--engine-allowlist`); CI smoke must not set the env. Measured with the allowlist on: FAIL 0, ENGINE_ALLOW **382** (down from 437), unexpected SKIP 0; with it off the same run reports FAIL 382. The list is now exact files (279), not directory prefixes. The 55 removed modes were Amber-side: legacy `RegExp.$1`-style accessors now enforce the `%RegExp%` receiver (`src/engine_shims.rs`), Amber host polyfills print as `NativeFunction`, and V8's `--js-nonextensible-applies-to-private` is enabled. What remains is V8/ICU behavior (direct-eval `arguments` and PutValue order, `with` proxies, `Error.prototype.stack` own-property model, Function poison-pill identity, 34 `intl402` files, a few `staging/sm` cases) plus strict-mode `CallExpression` assignment targets, which would need a pre-parse of plain JS that Amber does not do. Not claimed: the legacy-regexp `[[LegacyFeaturesEnabled]]` invalidation, and `RegExp.prototype.compile` approximates it with the instance's `[[Prototype]]`. See `tests/test262/README.md`.
-- `tests/conformance/scorecard.md`: Node/Web smoke scorecard (currently **56/56 PASS**). CI fails closed on PASS < 55, any FAIL, or any SKIP.
+- `tests/conformance/scorecard.md`: Node/Web smoke scorecard (currently **62/62 PASS**). CI fails closed on PASS < 55, any FAIL, or any SKIP.
 - `src/lib.rs`: the default library module surface and feature-gated modules.
 - `src/main.rs`: the active `amber` CLI entrypoint.
 - Executable tests and smoke commands run in the current checkout.

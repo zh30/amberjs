@@ -34,7 +34,7 @@ Amber 为每项能力打上标签。标签来自 [`docs/CURRENT_SCOPE.md`](https
 
 ## 一致性记分卡
 
-`tests/conformance/` 中是 Node 风格的测试夹具，每次 CI 构建都会运行。当前记分卡为 **56/56 PASS**；如果通过数少于 55，或有任何夹具失败或跳过，CI 就会失败。
+`tests/conformance/` 中是 Node 风格的测试夹具，每次 CI 构建都会运行。当前记分卡为 **62/62 PASS**；如果通过数少于 55，或有任何夹具失败或跳过，CI 就会失败。
 
 ```bash
 cargo build

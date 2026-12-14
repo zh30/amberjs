@@ -81,4 +81,4 @@ These fail or reject instead of pretending to work:
 
 ## Conformance
 
-The Node conformance scorecard in `tests/conformance/` is 56/56 on main. See [Stability levels](/docs/stability) for what that number does and does not mean.
+The Node conformance scorecard in `tests/conformance/` is 62/62 on main. See [Stability levels](/docs/stability) for what that number does and does not mean.

@@ -1109,7 +1109,13 @@ pub fn setup_http_api(
             if (code === 204 || code === 304 || (code >= 100 && code <= 199)) {
                 this._hasBody = false;
             }
+            // Node keeps the serialized head in `_header` once headers are
+            // committed; light-my-request >= 6.8.2 gates `_implicitHeader()` on it.
+            this._header = 'HTTP/1.1 ' + this.statusCode + ' ' + (this.statusMessage || '') + '\r\n\r\n';
             return this;
+        };
+        ServerResponse.prototype._implicitHeader = function() {
+            this.writeHead(this.statusCode);
         };
         ServerResponse.prototype.getHeaderNames = function() {
             return this.headers ? Object.keys(this.headers) : [];
