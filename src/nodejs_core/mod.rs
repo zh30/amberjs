@@ -25,6 +25,7 @@ pub mod perf_hooks;
 pub mod performance; // v0.3.275: Performance API (performance.now, performance.mark, etc.)
 pub mod process; // v0.3.237: process 对象和未捕获异常处理器
 pub mod querystring;
+pub mod secure; // rustls/h2 engine behind tls, https client and http2
 pub mod readline;
 pub mod require; // v0.3.54: CommonJS module loader extracted to独立模块
 pub mod stream;

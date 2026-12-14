@@ -99,6 +99,7 @@ dependencies = [
  "base64 0.23.1",
  "bincode",
  "blake3",
+ "bytes",
  "candle-core",
  "candle-nn",
  "candle-transformers",
@@ -116,7 +117,9 @@ dependencies = [
  "futures-util",
  "getrandom 0.2.16",
  "git2",
+ "h2",
  "hex",
+ "http 1.4.0",
  "if-addrs",
  "jsonwebtoken",
  "k8s-openapi",
@@ -2495,6 +2498,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "86848f4fd157d91041a62c78046fb7b248bcc2dce78376d436a1756e9a038577"
 dependencies = [
  "crc32fast",
+]
+
+[[package]]
+name = "h2"
+version = "0.4.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b634322c4924093fe6a6e05ecbe5717cd3c6014934455f4ae8e5cf14ba3264a8"
+dependencies = [
+ "atomic-waker",
+ "bytes",
+ "fnv",
+ "futures-core",
+ "futures-sink",
+ "http 1.4.0",
+ "indexmap 2.14.2",
+ "slab",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]

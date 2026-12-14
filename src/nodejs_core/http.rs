@@ -1503,11 +1503,10 @@ fn tls_config_from_server_object(
     if cert.is_empty() || key.is_empty() {
         return None;
     }
-    match load_tls_material(&cert, &key) {
-        Ok(cert_material) => Some(create_tls_server_config(
-            &cert_material,
-            &HttpsServerConfig::default(),
-        )),
+    match load_tls_material(&cert, &key)
+        .and_then(|material| try_create_tls_server_config_http11(&material))
+    {
+        Ok(config) => Some(config),
         Err(error) => {
             eprintln!("[Amber] Failed to load TLS certificate: {error}");
             None
