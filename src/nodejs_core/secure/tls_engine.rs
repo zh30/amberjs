@@ -70,6 +70,8 @@ pub struct TlsOptions {
     pub contexts: Vec<SniContext>,
     pub connect_timeout_ms: Option<u64>,
     pub handshake_timeout_ms: Option<u64>,
+    /// Hostname verification is performed by a user `checkServerIdentity` after the handshake.
+    pub defer_identity: bool,
 }
 
 impl TlsOptions {
@@ -261,7 +263,9 @@ fn is_self_signed(der: &[u8]) -> bool {
 fn map_cert_error(err: &rustls::Error, leaf: Option<&[u8]>) -> VerifyError {
     let (code, message) = match err {
         rustls::Error::InvalidCertificate(ce) => match ce {
-            CertificateError::UnknownIssuer => {
+            ce if matches!(ce, CertificateError::UnknownIssuer)
+                || matches!(ce, CertificateError::Other(o) if format!("{o:?}").contains("CaUsedAsEndEntity")) =>
+            {
                 if leaf.map(is_self_signed).unwrap_or(false) {
                     ("DEPTH_ZERO_SELF_SIGNED_CERT", "self-signed certificate".to_string())
                 } else {
@@ -391,6 +395,7 @@ struct RecordingServerVerifier {
     inner: Arc<WebPkiServerVerifier>,
     trusted: Vec<Vec<u8>>,
     reject: bool,
+    defer_identity: bool,
     result: Arc<Mutex<Option<VerifyError>>>,
 }
 
@@ -413,6 +418,9 @@ impl ServerCertVerifier for RecordingServerVerifier {
         };
         match outcome {
             Ok(ok) => Ok(ok),
+            Err(rustls::Error::InvalidCertificate(
+                CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
+            )) if self.defer_identity => Ok(ServerCertVerified::assertion()),
             Err(e) => {
                 let mapped = map_cert_error(&e, Some(end_entity.as_ref()));
                 *self.result.lock().unwrap_or_else(|p| p.into_inner()) = Some(mapped);
@@ -541,6 +549,7 @@ pub fn build_client(opts: &TlsOptions) -> Result<ClientTls, TlsErr> {
         inner,
         trusted,
         reject: opts.reject(),
+        defer_identity: opts.defer_identity,
         result: verify_error.clone(),
     });
     let versions = protocol_versions(opts)?;
@@ -1241,8 +1250,8 @@ pub(crate) async fn server_handshake(
             None => (
                 false,
                 Some(VerifyError {
-                    code: "ERR_TLS_CLIENT_CERT_MISSING".into(),
-                    message: "client did not present a certificate".into(),
+                    code: "UNABLE_TO_GET_ISSUER_CERT".into(),
+                    message: "unable to get issuer certificate".into(),
                 }),
             ),
             Some(leaf) => {

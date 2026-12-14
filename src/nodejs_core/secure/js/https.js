@@ -649,19 +649,20 @@
       }
       if (this.destroyed) return false;
       const buf = I.toBuffer(chunk, enc);
+      let head = null;
       if (!this._headSent) {
         this._headSent = true;
-        this._emit(this._buildHead(undefined));
+        head = this._buildHead(undefined);
       }
       if (buf.length === 0) {
+        if (head) this._emit(head);
         if (typeof cb === 'function') process.nextTick(cb);
         return true;
       }
-      if (this._chunked) {
-        this._emit(Buffer.concat([Buffer.from(buf.length.toString(16) + '\r\n', 'latin1'), buf, Buffer.from('\r\n')]), cb);
-      } else {
-        this._emit(buf, cb);
-      }
+      const body = this._chunked
+        ? Buffer.concat([Buffer.from(buf.length.toString(16) + '\r\n', 'latin1'), buf, Buffer.from('\r\n')])
+        : buf;
+      this._emit(head ? Buffer.concat([head, body]) : body, cb);
       return true;
     }
     end(chunk, enc, cb) {
@@ -677,8 +678,8 @@
       if (chunk !== undefined && chunk !== null) buf = I.toBuffer(chunk, enc);
       if (!this._headSent) {
         this._headSent = true;
-        this._emit(this._buildHead(buf ? buf.length : 0));
-        if (buf && buf.length) this._emit(buf);
+        const head = this._buildHead(buf ? buf.length : 0);
+        this._emit(buf && buf.length ? Buffer.concat([head, buf]) : head);
       } else if (buf && buf.length) {
         this.write(buf);
       }

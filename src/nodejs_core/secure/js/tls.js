@@ -442,9 +442,6 @@
   }
   function tlsPayload(raw, isServer) {
     const opts = mergeSecureContext(raw);
-    if (typeof opts.checkServerIdentity === 'function' && !isServer && opts.checkServerIdentity !== checkServerIdentity) {
-      throw unavailable('a custom `checkServerIdentity` callback');
-    }
     if (typeof opts.SNICallback === 'function') throw unavailable('`SNICallback` (use server.addContext)');
     if (typeof opts.ALPNCallback === 'function') throw unavailable('`ALPNCallback` (use ALPNProtocols)');
     if (opts.socket) throw unavailable('the `socket` option (TLS over an existing net.Socket)');
@@ -458,6 +455,9 @@
       alpn: alpnList(opts.ALPNProtocols),
       requestCert: !!opts.requestCert,
     };
+    if (!isServer && typeof opts.checkServerIdentity === 'function' && opts.checkServerIdentity !== checkServerIdentity) {
+      out.deferIdentity = true;
+    }
     const pass = passphraseOf(opts);
     if (pass !== undefined) out.passphrase = pass;
     if (opts.minVersion) out.minVersion = String(opts.minVersion);
@@ -659,6 +659,24 @@
         case 'secure': {
           const info = JSON.parse(ev.s);
           applyInfo(this, info, ev.b);
+          if (this._identityFn && this.authorized) {
+            let verr;
+            try {
+              verr = this._identityFn(this._identityHost, this.getPeerCertificate(true));
+            } catch (e) {
+              verr = e;
+            }
+            if (verr) {
+              this.authorized = false;
+              this.authorizationError = verr.code || verr.message;
+              this._authMessage = verr.message;
+              if (this._rejectUnauthorized) {
+                this.connecting = false;
+                this.destroy(verr);
+                break;
+              }
+            }
+          }
           this.connecting = false;
           this.pending = false;
           this._touch();
@@ -783,6 +801,11 @@
       localCertPem: payload.cert[0],
     });
     sock._connectOpts = { host, port };
+    if (payload.deferIdentity) {
+      sock._identityFn = opts.checkServerIdentity;
+      sock._identityHost = sni || host;
+      sock._rejectUnauthorized = payload.rejectUnauthorized;
+    }
     if (typeof cb === 'function') sock.once('secureConnect', cb);
     if (opts.timeout) sock.setTimeout(opts.timeout);
     let id;

@@ -1312,8 +1312,8 @@ pub fn setup_http_api(
             const res = new FastServerResponse(req, connId);
             if (typeof globalThis._httpServerRequestHandler === 'function') {
                 globalThis._httpServerRequestHandler(req, res);
-                if (body && typeof req.emit === 'function') {
-                    req.emit('data', body);
+                if (typeof req.emit === 'function') {
+                    if (body) req.emit('data', body);
                     req.emit('end');
                 }
                 return res;
@@ -1755,6 +1755,22 @@ fn http_server_close_callback(
 
     // 打印关闭信息
     eprintln!("[Amber] HTTP Server closed");
+
+    // Node: `close(cb)` registers `cb` for 'close', which fires asynchronously.
+    let finish_src = "(function (srv, cb) { process.nextTick(function () { \
+        if (typeof cb === 'function' && typeof srv.once === 'function') srv.once('close', cb); \
+        if (typeof srv.emit === 'function') srv.emit('close'); \
+        else if (typeof cb === 'function') cb.call(srv); }); })";
+    if let Some(src) = v8::String::new(scope, finish_src) {
+        if let Some(script) = v8::Script::compile(scope, src, None) {
+            if let Some(func_val) = script.run(scope) {
+                if let Ok(func) = v8::Local::<v8::Function>::try_from(func_val) {
+                    let recv = v8::undefined(scope);
+                    let _ = func.call(scope, recv.into(), &[this.into(), args.get(0)]);
+                }
+            }
+        }
+    }
 
     retval.set(this.into());
 }
@@ -4351,13 +4367,16 @@ pub fn extract_http_response_from_res_fast<'a>(
         }
     }
 
-    if !response_headers.contains_key("Content-Type") {
+    let has_header = |headers: &HashMap<String, String>, name: &str| {
+        headers.keys().any(|k| k.eq_ignore_ascii_case(name))
+    };
+    if !has_header(&response_headers, "Content-Type") {
         response_headers.insert(
             "Content-Type".to_string(),
             "text/plain; charset=utf-8".to_string(),
         );
     }
-    if !response_headers.contains_key("Content-Length") {
+    if !has_header(&response_headers, "Content-Length") {
         response_headers.insert("Content-Length".to_string(), body_bytes.len().to_string());
     }
 

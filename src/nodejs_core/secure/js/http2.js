@@ -159,8 +159,13 @@
       if (v === undefined) continue;
       if (typeof v === 'boolean') v = v ? 1 : 0;
       const b = Buffer.alloc(6);
-      b.writeUInt16BE(id, 0);
-      b.writeUInt32BE(v >>> 0, 2);
+      const u = v >>> 0;
+      b[0] = (id >>> 8) & 0xff;
+      b[1] = id & 0xff;
+      b[2] = (u >>> 24) & 0xff;
+      b[3] = (u >>> 16) & 0xff;
+      b[4] = (u >>> 8) & 0xff;
+      b[5] = u & 0xff;
       parts.push(b);
     }
     return Buffer.concat(parts);
@@ -173,8 +178,8 @@
     const b = Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength);
     const out = {};
     for (let i = 0; i < b.length; i += 6) {
-      const id = b.readUInt16BE(i);
-      const v = b.readUInt32BE(i + 2);
+      const id = (b[i] << 8) | b[i + 1];
+      const v = ((b[i + 2] << 24) | (b[i + 3] << 16) | (b[i + 4] << 8) | b[i + 5]) >>> 0;
       switch (id) {
         case 1: out.headerTableSize = v; break;
         case 2: out.enablePush = v !== 0; break;
@@ -429,12 +434,12 @@
       this.rstCode = code;
       if (this._timeoutTimer) clearTimeout(this._timeoutTimer);
       unregister(this._sid);
-      const ownRst = this._rstSent && this._peerRst === undefined;
       let err = this._nativeError;
-      if (!err && code !== 0 && !ownRst) {
+      if (!err && code !== 0 && code !== 8) {
         const name = ERROR_NAMES[code] || String(code);
         err = mkErr('ERR_HTTP2_STREAM_ERROR', `Stream closed with error code ${name}`);
       }
+      if (!this._rEnded && !err) this._pushEnd();
       if (!this._rEnded) {
         this.aborted = true;
         this.readable = false;
