@@ -51,7 +51,7 @@ Do **not** treat these as Stable under this contract (even when a property exist
 - V8 `HeapStatistics` / Node heap-parity `heapUsed` / `heapTotal`
 - `on` / `off` / `removeListener` / `setMaxListeners` / `getMaxListeners` (**never** Stable: `on`/`off` do not register uncaught handlers — do not graduate as Limits fiction)
 - `exit` / `exitCode` / `abort` / `kill` / `chdir` / `umask` / `config`
-- `dlopen` (N-API hello loader stays Experimental)
+- `dlopen` (N-API host stays Experimental; see CURRENT_SCOPE)
 - Matching Node EventEmitter `process` or libuv process semantics beyond `nextTick`, the `write` carve, the `hrtime` carve, and the `memoryUsage` carve
 
 ## Reachability
