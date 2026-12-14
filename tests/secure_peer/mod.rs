@@ -303,7 +303,8 @@ pub fn read_http_request<R: std::io::Read>(stream: &mut R) -> Option<(String, Ve
         .lines()
         .find_map(|l| {
             let (k, v) = l.split_once(':')?;
-            k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok())?
+            k.eq_ignore_ascii_case("content-length")
+                .then(|| v.trim().parse::<usize>().ok())?
         })
         .unwrap_or(0);
     let chunked = head
@@ -317,7 +318,8 @@ pub fn read_http_request<R: std::io::Read>(stream: &mut R) -> Option<(String, Ve
                 stream.read_exact(&mut byte).ok()?;
                 size_line.push(byte[0]);
             }
-            let size = usize::from_str_radix(String::from_utf8_lossy(&size_line).trim(), 16).ok()?;
+            let size =
+                usize::from_str_radix(String::from_utf8_lossy(&size_line).trim(), 16).ok()?;
             let mut chunk = vec![0u8; size + 2];
             stream.read_exact(&mut chunk).ok()?;
             if size == 0 {
@@ -333,7 +335,11 @@ pub fn read_http_request<R: std::io::Read>(stream: &mut R) -> Option<(String, Ve
 }
 
 /// Performs a TLS HTTP/1.1 request against `port` with `Connection: close`; returns the raw response.
-pub fn https_raw(port: u16, config: Arc<rustls::ClientConfig>, request: &[u8]) -> std::io::Result<Vec<u8>> {
+pub fn https_raw(
+    port: u16,
+    config: Arc<rustls::ClientConfig>,
+    request: &[u8],
+) -> std::io::Result<Vec<u8>> {
     use std::io::{Read, Write};
     let tcp = std::net::TcpStream::connect(("127.0.0.1", port))?;
     tcp.set_read_timeout(Some(Duration::from_secs(20)))?;

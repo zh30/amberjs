@@ -72,7 +72,10 @@ fn connect_with_ca_authorizes_and_negotiates_alpn() {
     assert_eq!(r["cn"], "localhost");
     assert_eq!(r["encrypted"], true);
     assert_eq!(r["buf"], "hello-from-rust\ngot:ping\n");
-    assert!(matches!(r["protocol"].as_str(), Some("TLSv1.3" | "TLSv1.2")));
+    assert!(matches!(
+        r["protocol"].as_str(),
+        Some("TLSv1.3" | "TLSv1.2")
+    ));
 }
 
 #[test]
@@ -80,10 +83,17 @@ fn connect_alpn_server_preference_and_no_alpn() {
     let config = server_config("server.pem", "server.key", &["h2", "http/1.1"], None, None);
     let port = spawn_tls_server(config, greeter);
     let out = run_amber(
-        &client_script(port, "{ ca: read('ca.pem'), ALPNProtocols: ['http/1.1', 'h2'] }"),
+        &client_script(
+            port,
+            "{ ca: read('ca.pem'), ALPNProtocols: ['http/1.1', 'h2'] }",
+        ),
         T,
     );
-    assert_eq!(result(&out)["alpn"], "h2", "rustls picks by server preference");
+    assert_eq!(
+        result(&out)["alpn"],
+        "h2",
+        "rustls picks by server preference"
+    );
 
     let out = run_amber(&client_script(port, "{ ca: read('ca.pem') }"), T);
     assert_eq!(result(&out)["alpn"], false);
@@ -131,14 +141,45 @@ fn connect_negotiates_tls12_and_honors_min_version() {
 #[test]
 fn connect_reports_node_certificate_error_codes() {
     let cases: [(&str, &str, &str, &str); 5] = [
-        ("server", "{}", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "default roots do not trust the test CA"),
-        ("selfsigned", "{}", "DEPTH_ZERO_SELF_SIGNED_CERT", "self-signed leaf"),
-        ("expired", "{ ca: read('ca.pem') }", "CERT_HAS_EXPIRED", "expired leaf"),
-        ("other", "{ ca: read('ca.pem') }", "ERR_TLS_CERT_ALTNAME_INVALID", "hostname mismatch"),
-        ("server", "{ ca: read('rogue-ca.pem') }", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "wrong CA"),
+        (
+            "server",
+            "{}",
+            "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+            "default roots do not trust the test CA",
+        ),
+        (
+            "selfsigned",
+            "{}",
+            "DEPTH_ZERO_SELF_SIGNED_CERT",
+            "self-signed leaf",
+        ),
+        (
+            "expired",
+            "{ ca: read('ca.pem') }",
+            "CERT_HAS_EXPIRED",
+            "expired leaf",
+        ),
+        (
+            "other",
+            "{ ca: read('ca.pem') }",
+            "ERR_TLS_CERT_ALTNAME_INVALID",
+            "hostname mismatch",
+        ),
+        (
+            "server",
+            "{ ca: read('rogue-ca.pem') }",
+            "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+            "wrong CA",
+        ),
     ];
     for (cert, options, code, why) in cases {
-        let config = server_config(&format!("{cert}.pem"), &format!("{cert}.key"), &[], None, None);
+        let config = server_config(
+            &format!("{cert}.pem"),
+            &format!("{cert}.key"),
+            &[],
+            None,
+            None,
+        );
         let port = spawn_tls_server(config, greeter);
         let out = run_amber(&client_script(port, options), T);
         assert_eq!(out.line("ERROR "), code, "{why}: {}", out.stdout);
@@ -178,11 +219,16 @@ fn connect_presents_client_certificate_for_mutual_tls() {
         let _ = stream.flush();
     });
     let out = run_amber(
-        &client_script(port, "{ ca: read('ca.pem'), key: read('client.key'), cert: read('client.pem') }"),
+        &client_script(
+            port,
+            "{ ca: read('ca.pem'), key: read('client.key'), cert: read('client.pem') }",
+        ),
         T,
     );
     assert_eq!(result(&out)["buf"], "hi", "{}", out.stdout);
-    let presented = rx.recv_timeout(Duration::from_secs(5)).expect("server saw client cert");
+    let presented = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("server saw client cert");
     assert_eq!(presented, load_certs("client.pem")[0].as_ref().to_vec());
 
     let out = run_amber(&client_script(port, "{ ca: read('ca.pem') }"), T);
@@ -219,6 +265,9 @@ s.on('secureConnect', () => {{
         ),
         T,
     );
-    assert_eq!(out.line("SYNC "), "connecting=true authorized=false encrypted=true");
+    assert_eq!(
+        out.line("SYNC "),
+        "connecting=true authorized=false encrypted=true"
+    );
     assert_eq!(out.line("EVENT "), "authorized=true connecting=false");
 }

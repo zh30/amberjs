@@ -10,14 +10,23 @@ use std::time::Duration;
 const T: Duration = Duration::from_secs(40);
 
 fn http_server(cert: &str) -> u16 {
-    let config = server_config(&format!("{cert}.pem"), &format!("{cert}.key"), &["http/1.1"], None, None);
+    let config = server_config(
+        &format!("{cert}.pem"),
+        &format!("{cert}.key"),
+        &["http/1.1"],
+        None,
+        None,
+    );
     spawn_tls_server(config, |stream| {
         while let Some((head, body)) = read_http_request(stream) {
             let first = head.lines().next().unwrap_or("").to_string();
             let path = first.split_whitespace().nth(1).unwrap_or("/").to_string();
             let host = head
                 .lines()
-                .find_map(|l| l.strip_prefix("Host: ").or_else(|| l.strip_prefix("host: ")))
+                .find_map(|l| {
+                    l.strip_prefix("Host: ")
+                        .or_else(|| l.strip_prefix("host: "))
+                })
                 .unwrap_or("")
                 .to_string();
             if path == "/chunked" {
@@ -167,7 +176,11 @@ https.get('https://localhost:{port}/via-url', {{ ca: fs.readFileSync('__FIXTURES
 fn certificate_failures_surface_node_error_codes() {
     let cases = [
         ("selfsigned", "{}", "DEPTH_ZERO_SELF_SIGNED_CERT"),
-        ("server", "{ ca: undefined }", "UNABLE_TO_VERIFY_LEAF_SIGNATURE"),
+        (
+            "server",
+            "{ ca: undefined }",
+            "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+        ),
         ("expired", "{}", "CERT_HAS_EXPIRED"),
         ("other", "{}", "ERR_TLS_CERT_ALTNAME_INVALID"),
     ];
@@ -216,4 +229,44 @@ http.get('https://localhost:{port}/via-http', {{ ca: fs.readFileSync('__FIXTURES
         T,
     );
     assert_eq!(out.line("RESULT "), "200");
+}
+
+#[test]
+fn keep_alive_agent_reuses_one_tls_connection() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let counter = accepted.clone();
+    let config = server_config("server.pem", "server.key", &["http/1.1"], None, None);
+    let port = spawn_tls_server(config, move |stream| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        while let Some((_, _)) = read_http_request(stream) {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            let _ = stream.flush();
+        }
+    });
+    let out = run_amber(
+        &format!(
+            r#"
+const https = require('https');
+const fs = require('fs');
+const agent = new https.Agent({{ keepAlive: true, ca: fs.readFileSync('__FIXTURES__/ca.pem') }});
+const get = () => new Promise((resolve, reject) => {{
+  https.get({{ host: 'localhost', port: {port}, path: '/', agent }}, (res) => {{
+    let d = '';
+    res.on('data', (c) => (d += c));
+    res.on('end', () => resolve(d));
+  }}).on('error', reject);
+}});
+get().then(() => get()).then((d) => {{ console.log('RESULT ' + d); agent.destroy(); }}).catch((e) => console.log('ERROR ' + e.code));
+"#
+        ),
+        T,
+    );
+    assert_eq!(out.line("RESULT "), "ok", "{}", out.stdout);
+    assert_eq!(
+        accepted.load(Ordering::SeqCst),
+        1,
+        "second request must reuse the TLS connection"
+    );
 }

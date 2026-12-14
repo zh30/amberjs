@@ -5,7 +5,6 @@ mod secure_peer;
 
 use secure_peer::*;
 use std::path::Path;
-use std::time::Duration;
 
 fn run_fixture(name: &str) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -44,7 +43,16 @@ fixture_test!(http2_h2c_compat, "http2_h2c_compat.js");
 
 #[test]
 fn fixture_certificates_are_present() {
-    for name in ["ca.pem", "server.pem", "server.key", "client.pem", "client.key"] {
-        assert!(fixture(name).exists(), "{name} missing; run tests/conformance/fixtures/tls/generate.sh");
+    for name in [
+        "ca.pem",
+        "server.pem",
+        "server.key",
+        "client.pem",
+        "client.key",
+    ] {
+        assert!(
+            fixture(name).exists(),
+            "{name} missing; run tests/conformance/fixtures/tls/generate.sh"
+        );
     }
 }

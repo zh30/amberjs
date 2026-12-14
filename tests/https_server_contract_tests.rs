@@ -53,7 +53,10 @@ fn server_answers_get_over_verified_tls_with_http11_alpn() {
     .expect("response");
     let (head, body) = split(&resp);
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
-    assert!(head.to_ascii_lowercase().contains("x-amber-peer: yes"), "{head}");
+    assert!(
+        head.to_ascii_lowercase().contains("x-amber-peer: yes"),
+        "{head}"
+    );
     let v = json_body(&body);
     assert_eq!(v["method"], "GET");
     assert_eq!(v["url"], "/hello?x=1");
@@ -113,7 +116,10 @@ fn server_sends_redirects_and_headers() {
     .expect("response");
     let (head, _) = split(&resp);
     assert!(head.starts_with("HTTP/1.1 302"), "{head}");
-    assert!(head.to_ascii_lowercase().contains("location: /target"), "{head}");
+    assert!(
+        head.to_ascii_lowercase().contains("location: /target"),
+        "{head}"
+    );
 }
 
 #[test]
@@ -140,7 +146,11 @@ server.listen(0, '127.0.0.1', () => {
 "#,
         W,
     );
-    assert!(out.stdout.contains("EVENT listening true"), "{}", out.stdout);
+    assert!(
+        out.stdout.contains("EVENT listening true"),
+        "{}",
+        out.stdout
+    );
     assert!(out.stdout.contains("EVENT callback"), "{}", out.stdout);
     assert!(out.stdout.contains("EVENT close"), "{}", out.stdout);
 }

@@ -61,7 +61,7 @@ async fn do_request<S>(
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let (mut send, conn) = h2::client::handshake(io).await?;
+    let (send, conn) = h2::client::handshake(io).await?;
     tokio::spawn(async move {
         let _ = conn.await;
     });
@@ -88,7 +88,10 @@ where
     })
 }
 
-async fn tls_io(port: u16, alpn: &[&str]) -> (tokio_rustls::client::TlsStream<TcpStream>, Option<Vec<u8>>) {
+async fn tls_io(
+    port: u16,
+    alpn: &[&str],
+) -> (tokio_rustls::client::TlsStream<TcpStream>, Option<Vec<u8>>) {
     let connector = tokio_rustls::TlsConnector::from(client_config("ca.pem", alpn, None, None));
     let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let tls = connector
@@ -110,13 +113,19 @@ fn request(method: &str, uri: &str, extra: &[(&str, &str)]) -> http::Request<()>
 #[tokio::test]
 async fn rust_client_reaches_amber_secure_server_via_alpn_h2() {
     let script = tls_server_script();
-    let mut p = tokio::task::spawn_blocking(move || AmberProcess::spawn(&script)).await.unwrap();
+    let mut p = tokio::task::spawn_blocking(move || AmberProcess::spawn(&script))
+        .await
+        .unwrap();
     let port = p.port();
     let (io, alpn) = tls_io(port, &["h2"]).await;
     assert_eq!(alpn.as_deref(), Some(&b"h2"[..]));
     let reply = do_request(
         io,
-        request("POST", &format!("https://localhost:{port}/echo"), &[("x-custom", "abc")]),
+        request(
+            "POST",
+            &format!("https://localhost:{port}/echo"),
+            &[("x-custom", "abc")],
+        ),
         Some(b"hello http2".to_vec()),
     )
     .await
@@ -130,8 +139,7 @@ async fn rust_client_reaches_amber_secure_server_via_alpn_h2() {
     assert_eq!(v["body"], "hello http2");
     assert_eq!(v["custom"], "abc");
     assert_eq!(reply.trailers.expect("trailers")["x-trailer"], "done");
-    let session: serde_json::Value =
-        serde_json::from_str(&p.wait_for("SESSION ", W)).unwrap();
+    let session: serde_json::Value = serde_json::from_str(&p.wait_for("SESSION ", W)).unwrap();
     assert_eq!(session["alpn"], "h2");
     assert_eq!(session["encrypted"], true);
 }
@@ -139,7 +147,9 @@ async fn rust_client_reaches_amber_secure_server_via_alpn_h2() {
 #[tokio::test]
 async fn amber_secure_server_streams_large_bodies_with_flow_control() {
     let script = tls_server_script();
-    let mut p = tokio::task::spawn_blocking(move || AmberProcess::spawn(&script)).await.unwrap();
+    let mut p = tokio::task::spawn_blocking(move || AmberProcess::spawn(&script))
+        .await
+        .unwrap();
     let port = p.port();
     let (io, _) = tls_io(port, &["h2"]).await;
     let payload = "abcdefghij".repeat(40_000);
@@ -157,29 +167,46 @@ async fn amber_secure_server_streams_large_bodies_with_flow_control() {
 #[tokio::test]
 async fn amber_server_status_multi_value_headers_and_stream_reset() {
     let script = tls_server_script();
-    let mut p = tokio::task::spawn_blocking(move || AmberProcess::spawn(&script)).await.unwrap();
+    let mut p = tokio::task::spawn_blocking(move || AmberProcess::spawn(&script))
+        .await
+        .unwrap();
     let port = p.port();
 
     let (io, _) = tls_io(port, &["h2"]).await;
-    let reply = do_request(io, request("GET", &format!("https://localhost:{port}/status"), &[]), None)
-        .await
-        .expect("reply");
+    let reply = do_request(
+        io,
+        request("GET", &format!("https://localhost:{port}/status"), &[]),
+        None,
+    )
+    .await
+    .expect("reply");
     assert_eq!(reply.status, 418);
-    let cookies: Vec<_> = reply.headers.get_all("set-cookie").iter().map(|v| v.to_str().unwrap().to_string()).collect();
+    let cookies: Vec<_> = reply
+        .headers
+        .get_all("set-cookie")
+        .iter()
+        .map(|v| v.to_str().unwrap().to_string())
+        .collect();
     assert_eq!(cookies, vec!["a=1", "b=2"]);
 
     let (io, _) = tls_io(port, &["h2"]).await;
-    let err = do_request(io, request("GET", &format!("https://localhost:{port}/reset"), &[]), None)
-        .await
-        .err()
-        .expect("reset stream must surface as an error");
+    let err = do_request(
+        io,
+        request("GET", &format!("https://localhost:{port}/reset"), &[]),
+        None,
+    )
+    .await
+    .err()
+    .expect("reset stream must surface as an error");
     assert_eq!(err.reason(), Some(h2::Reason::REFUSED_STREAM), "{err:?}");
 }
 
 #[tokio::test]
 async fn rust_client_reaches_amber_h2c_server_with_prior_knowledge() {
     let script = h2c_server_script();
-    let mut p = tokio::task::spawn_blocking(move || AmberProcess::spawn(&script)).await.unwrap();
+    let mut p = tokio::task::spawn_blocking(move || AmberProcess::spawn(&script))
+        .await
+        .unwrap();
     let port = p.port();
     let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let reply = do_request(
@@ -199,7 +226,9 @@ async fn rust_client_reaches_amber_h2c_server_with_prior_knowledge() {
 #[tokio::test]
 async fn amber_secure_server_multiplexes_concurrent_streams() {
     let script = tls_server_script();
-    let mut p = tokio::task::spawn_blocking(move || AmberProcess::spawn(&script)).await.unwrap();
+    let mut p = tokio::task::spawn_blocking(move || AmberProcess::spawn(&script))
+        .await
+        .unwrap();
     let port = p.port();
     let (io, _) = tls_io(port, &["h2"]).await;
     let (send, conn) = h2::client::handshake(io).await.unwrap();
@@ -210,7 +239,10 @@ async fn amber_secure_server_multiplexes_concurrent_streams() {
     for i in 0..8 {
         let mut send = send.clone().ready().await.unwrap();
         let (resp, _) = send
-            .send_request(request("GET", &format!("https://localhost:{port}/n{i}"), &[]), true)
+            .send_request(
+                request("GET", &format!("https://localhost:{port}/n{i}"), &[]),
+                true,
+            )
             .unwrap();
         handles.push(tokio::spawn(async move {
             let resp = resp.await.unwrap();
@@ -241,11 +273,15 @@ async fn rust_h2_server(port_tx: std::sync::mpsc::Sender<u16>, tls: bool) {
         None,
     ));
     loop {
-        let Ok((tcp, _)) = listener.accept().await else { return };
+        let Ok((tcp, _)) = listener.accept().await else {
+            return;
+        };
         let acceptor = acceptor.clone();
         tokio::spawn(async move {
             if tls {
-                let Ok(io) = acceptor.accept(tcp).await else { return };
+                let Ok(io) = acceptor.accept(tcp).await else {
+                    return;
+                };
                 serve_h2(io).await;
             } else {
                 serve_h2(tcp).await;
@@ -258,7 +294,9 @@ async fn serve_h2<S>(io: S)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let Ok(mut conn) = h2::server::handshake(io).await else { return };
+    let Ok(mut conn) = h2::server::handshake(io).await else {
+        return;
+    };
     while let Some(Ok((req, mut respond))) = conn.accept().await {
         tokio::spawn(async move {
             let (parts, mut body) = req.into_parts();
@@ -329,7 +367,8 @@ fn amber_client_reaches_rust_tls_h2_server() {
         .replace("__URL__", &format!("https://localhost:{port}"))
         .replace("__OPTS__", "{ ca: fs.readFileSync('__FIXTURES__/ca.pem') }");
     let out = run_amber(&script, W);
-    let r: serde_json::Value = serde_json::from_str(&out.line("RESULT ")).unwrap_or_else(|_| panic!("{}", out.stdout));
+    let r: serde_json::Value =
+        serde_json::from_str(&out.line("RESULT ")).unwrap_or_else(|_| panic!("{}", out.stdout));
     assert_eq!(r["status"], 201);
     assert_eq!(r["rust"], "yes");
     assert_eq!(r["trailer"], "t");
@@ -348,7 +387,8 @@ fn amber_client_reaches_rust_h2c_server() {
         .replace("__URL__", &format!("http://127.0.0.1:{port}"))
         .replace("__OPTS__", "{}");
     let out = run_amber(&script, W);
-    let r: serde_json::Value = serde_json::from_str(&out.line("RESULT ")).unwrap_or_else(|_| panic!("{}", out.stdout));
+    let r: serde_json::Value =
+        serde_json::from_str(&out.line("RESULT ")).unwrap_or_else(|_| panic!("{}", out.stdout));
     assert_eq!(r["status"], 201);
     assert_eq!(r["encrypted"], false);
     assert_eq!(r["data"]["bodyLen"], 100_000);
@@ -361,5 +401,10 @@ fn amber_client_rejects_untrusted_rust_h2_server() {
         .replace("__URL__", &format!("https://localhost:{port}"))
         .replace("__OPTS__", "{}");
     let out = run_amber(&script, W);
-    assert_eq!(out.line("ERROR "), "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "{}", out.stdout);
+    assert_eq!(
+        out.line("ERROR "),
+        "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+        "{}",
+        out.stdout
+    );
 }

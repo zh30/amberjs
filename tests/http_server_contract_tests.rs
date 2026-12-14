@@ -290,7 +290,7 @@ fn request_method_path_headers_body_and_buffered_response() {
         "POST /api/echo?x=1 HTTP/1.1\r\n",
         "Host: localhost\r\n",
         "Content-Type: application/json\r\n",
-        "Content-Length: 11\r\n",
+        "Content-Length: 10\r\n",
         "Connection: close\r\n",
         "\r\n",
         "{\"a\":true}"

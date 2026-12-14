@@ -71,12 +71,14 @@ fn server_handshake_echo_sni_and_alpn() {
     let got = exchange(port, cfg, "localhost").expect("exchange");
     assert_eq!(got.reply, "echo:hello");
     assert_eq!(got.alpn.as_deref(), Some(&b"http/1.1"[..]));
-    let conn: serde_json::Value =
-        serde_json::from_str(&p.wait_for("CONN ", W)).expect("conn json");
+    let conn: serde_json::Value = serde_json::from_str(&p.wait_for("CONN ", W)).expect("conn json");
     assert_eq!(conn["alpn"], "http/1.1");
     assert_eq!(conn["servername"], "localhost");
     assert_eq!(conn["encrypted"], true);
-    assert_eq!(conn["authorized"], false, "no client certificate was requested");
+    assert_eq!(
+        conn["authorized"], false,
+        "no client certificate was requested"
+    );
 }
 
 #[test]
@@ -138,8 +140,16 @@ fn server_request_cert_rejects_missing_and_untrusted_client_certificates() {
     let code = p.wait_for("CLIENTERR ", W);
     assert_eq!(code, "ERR_SSL_PEER_DID_NOT_RETURN_A_CERTIFICATE");
 
-    let rogue = client_config("ca.pem", &[], Some(("rogue-client.pem", "rogue-client.key")), None);
-    assert!(exchange(port, rogue, "localhost").is_err(), "rogue client cert");
+    let rogue = client_config(
+        "ca.pem",
+        &[],
+        Some(("rogue-client.pem", "rogue-client.key")),
+        None,
+    );
+    assert!(
+        exchange(port, rogue, "localhost").is_err(),
+        "rogue client cert"
+    );
     let code = p.wait_for("CLIENTERR ", W);
     assert_eq!(code, "UNABLE_TO_VERIFY_LEAF_SIGNATURE");
 }
@@ -173,6 +183,16 @@ for (const opt of ['SNICallback', 'ALPNCallback']) {
 "#,
         Duration::from_secs(20),
     );
-    assert!(out.stdout.contains("THROW SNICallback ERR_FEATURE_UNAVAILABLE_ON_PLATFORM"), "{}", out.stdout);
-    assert!(out.stdout.contains("THROW ALPNCallback ERR_FEATURE_UNAVAILABLE_ON_PLATFORM"), "{}", out.stdout);
+    assert!(
+        out.stdout
+            .contains("THROW SNICallback ERR_FEATURE_UNAVAILABLE_ON_PLATFORM"),
+        "{}",
+        out.stdout
+    );
+    assert!(
+        out.stdout
+            .contains("THROW ALPNCallback ERR_FEATURE_UNAVAILABLE_ON_PLATFORM"),
+        "{}",
+        out.stdout
+    );
 }

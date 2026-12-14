@@ -115,12 +115,19 @@ pub fn expand_pfx(opts: &mut TlsOptions) -> Result<(), TlsErr> {
     for b64 in std::mem::take(&mut opts.pfx) {
         let der = base64::engine::general_purpose::STANDARD
             .decode(b64.trim())
-            .map_err(|e| TlsErr::new("ERR_OSSL_PKCS12_ERROR", format!("invalid pfx base64: {e}")))?;
+            .map_err(|e| {
+                TlsErr::new("ERR_OSSL_PKCS12_ERROR", format!("invalid pfx base64: {e}"))
+            })?;
         let p12 = openssl::pkcs12::Pkcs12::from_der(&der)
             .map_err(|e| TlsErr::new("ERR_OSSL_PKCS12_ERROR", format!("invalid pfx: {e}")))?;
         let parsed = p12
             .parse2(opts.passphrase.as_deref().unwrap_or(""))
-            .map_err(|e| TlsErr::new("ERR_OSSL_PKCS12_MAC_VERIFY_FAILURE", format!("mac verify failure: {e}")))?;
+            .map_err(|e| {
+                TlsErr::new(
+                    "ERR_OSSL_PKCS12_MAC_VERIFY_FAILURE",
+                    format!("mac verify failure: {e}"),
+                )
+            })?;
         let mut chain_pem = String::new();
         if let Some(leaf) = &parsed.cert {
             chain_pem.push_str(&String::from_utf8_lossy(&leaf.to_pem().unwrap_or_default()));
@@ -153,7 +160,12 @@ fn parse_certs(pems: &[String]) -> Result<Vec<CertificateDer<'static>>, TlsErr> 
     for pem in pems {
         let mut reader = std::io::Cursor::new(pem.as_bytes());
         for cert in rustls_pemfile::certs(&mut reader) {
-            out.push(cert.map_err(|e| TlsErr::new("ERR_OSSL_PEM_BAD_BASE64_DECODE", format!("invalid certificate PEM: {e}")))?);
+            out.push(cert.map_err(|e| {
+                TlsErr::new(
+                    "ERR_OSSL_PEM_BAD_BASE64_DECODE",
+                    format!("invalid certificate PEM: {e}"),
+                )
+            })?);
         }
     }
     Ok(out)
@@ -163,10 +175,16 @@ fn parse_key(pems: &[String], passphrase: Option<&str>) -> Result<PrivateKeyDer<
     for pem in pems {
         if pem.contains("ENCRYPTED") {
             let pass = passphrase.ok_or_else(|| {
-                TlsErr::new("ERR_MISSING_PASSPHRASE", "Private key is encrypted: passphrase required")
+                TlsErr::new(
+                    "ERR_MISSING_PASSPHRASE",
+                    "Private key is encrypted: passphrase required",
+                )
             })?;
-            let pkey = openssl::pkey::PKey::private_key_from_pem_passphrase(pem.as_bytes(), pass.as_bytes())
-                .map_err(|e| TlsErr::new("ERR_OSSL_BAD_DECRYPT", format!("bad decrypt: {e}")))?;
+            let pkey = openssl::pkey::PKey::private_key_from_pem_passphrase(
+                pem.as_bytes(),
+                pass.as_bytes(),
+            )
+            .map_err(|e| TlsErr::new("ERR_OSSL_BAD_DECRYPT", format!("bad decrypt: {e}")))?;
             let der = pkey
                 .private_key_to_pkcs8()
                 .map_err(|e| TlsErr::new("ERR_OSSL_PEM_BAD_PRIVATE_KEY", e.to_string()))?;
@@ -176,14 +194,25 @@ fn parse_key(pems: &[String], passphrase: Option<&str>) -> Result<PrivateKeyDer<
         match rustls_pemfile::private_key(&mut reader) {
             Ok(Some(key)) => return Ok(key),
             Ok(None) => continue,
-            Err(e) => return Err(TlsErr::new("ERR_OSSL_PEM_BAD_PRIVATE_KEY", format!("invalid key PEM: {e}"))),
+            Err(e) => {
+                return Err(TlsErr::new(
+                    "ERR_OSSL_PEM_BAD_PRIVATE_KEY",
+                    format!("invalid key PEM: {e}"),
+                ))
+            }
         }
     }
-    Err(TlsErr::new("ERR_OSSL_PEM_NO_START_LINE", "no private key found in `key` option"))
+    Err(TlsErr::new(
+        "ERR_OSSL_PEM_NO_START_LINE",
+        "no private key found in `key` option",
+    ))
 }
 
 fn trusted_ders(ca: &[String]) -> Result<Vec<Vec<u8>>, TlsErr> {
-    Ok(parse_certs(ca)?.into_iter().map(|c| c.as_ref().to_vec()).collect())
+    Ok(parse_certs(ca)?
+        .into_iter()
+        .map(|c| c.as_ref().to_vec())
+        .collect())
 }
 
 fn root_store(ca: &[String]) -> Result<Arc<RootCertStore>, TlsErr> {
@@ -193,12 +222,18 @@ fn root_store(ca: &[String]) -> Result<Arc<RootCertStore>, TlsErr> {
     let mut roots = RootCertStore::empty();
     let certs = parse_certs(ca)?;
     if certs.is_empty() {
-        return Err(TlsErr::new("ERR_OSSL_PEM_NO_START_LINE", "no certificate found in `ca` option"));
+        return Err(TlsErr::new(
+            "ERR_OSSL_PEM_NO_START_LINE",
+            "no certificate found in `ca` option",
+        ));
     }
     for cert in certs {
-        roots
-            .add(cert)
-            .map_err(|e| TlsErr::new("ERR_OSSL_X509_BAD_CA", format!("invalid CA certificate: {e}")))?;
+        roots.add(cert).map_err(|e| {
+            TlsErr::new(
+                "ERR_OSSL_X509_BAD_CA",
+                format!("invalid CA certificate: {e}"),
+            )
+        })?;
     }
     Ok(Arc::new(roots))
 }
@@ -212,13 +247,19 @@ fn protocol_versions(opts: &TlsOptions) -> Result<Vec<&'static SupportedProtocol
     let min = match opts.min_version.as_deref() {
         None => 2,
         Some(s) => rank(s).ok_or_else(|| {
-            TlsErr::new("ERR_TLS_INVALID_PROTOCOL_VERSION", format!("{s} is not a valid minVersion (TLSv1.2 or TLSv1.3)"))
+            TlsErr::new(
+                "ERR_TLS_INVALID_PROTOCOL_VERSION",
+                format!("{s} is not a valid minVersion (TLSv1.2 or TLSv1.3)"),
+            )
         })?,
     };
     let max = match opts.max_version.as_deref() {
         None => 3,
         Some(s) => rank(s).ok_or_else(|| {
-            TlsErr::new("ERR_TLS_INVALID_PROTOCOL_VERSION", format!("{s} is not a valid maxVersion (TLSv1.2 or TLSv1.3)"))
+            TlsErr::new(
+                "ERR_TLS_INVALID_PROTOCOL_VERSION",
+                format!("{s} is not a valid maxVersion (TLSv1.2 or TLSv1.3)"),
+            )
         })?,
     };
     let mut out = Vec::new();
@@ -267,7 +308,10 @@ fn map_cert_error(err: &rustls::Error, leaf: Option<&[u8]>) -> VerifyError {
                 || matches!(ce, CertificateError::Other(o) if format!("{o:?}").contains("CaUsedAsEndEntity")) =>
             {
                 if leaf.map(is_self_signed).unwrap_or(false) {
-                    ("DEPTH_ZERO_SELF_SIGNED_CERT", "self-signed certificate".to_string())
+                    (
+                        "DEPTH_ZERO_SELF_SIGNED_CERT",
+                        "self-signed certificate".to_string(),
+                    )
                 } else {
                     (
                         "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
@@ -278,13 +322,16 @@ fn map_cert_error(err: &rustls::Error, leaf: Option<&[u8]>) -> VerifyError {
             CertificateError::Expired | CertificateError::ExpiredContext { .. } => {
                 ("CERT_HAS_EXPIRED", "certificate has expired".to_string())
             }
-            CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => {
-                ("CERT_NOT_YET_VALID", "certificate is not yet valid".to_string())
-            }
-            CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => (
-                "ERR_TLS_CERT_ALTNAME_INVALID",
-                "Hostname/IP does not match certificate's altnames".to_string(),
+            CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => (
+                "CERT_NOT_YET_VALID",
+                "certificate is not yet valid".to_string(),
             ),
+            CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => {
+                (
+                    "ERR_TLS_CERT_ALTNAME_INVALID",
+                    "Hostname/IP does not match certificate's altnames".to_string(),
+                )
+            }
             CertificateError::Revoked => ("CERT_REVOKED", "certificate revoked".to_string()),
             CertificateError::BadSignature => (
                 "CERT_SIGNATURE_FAILURE",
@@ -317,7 +364,11 @@ fn trusted_leaf_verdict(
     }
     let cert = match openssl::x509::X509::from_der(leaf) {
         Ok(c) => c,
-        Err(_) => return Some(Err(rustls::Error::InvalidCertificate(CertificateError::BadEncoding))),
+        Err(_) => {
+            return Some(Err(rustls::Error::InvalidCertificate(
+                CertificateError::BadEncoding,
+            )))
+        }
     };
     let secs = now.as_secs() as i64;
     let now_t = match openssl::asn1::Asn1Time::from_unix(secs) {
@@ -325,14 +376,20 @@ fn trusted_leaf_verdict(
         Err(_) => return None,
     };
     if cert.not_after() < now_t.as_ref() {
-        return Some(Err(rustls::Error::InvalidCertificate(CertificateError::Expired)));
+        return Some(Err(rustls::Error::InvalidCertificate(
+            CertificateError::Expired,
+        )));
     }
     if cert.not_before() > now_t.as_ref() {
-        return Some(Err(rustls::Error::InvalidCertificate(CertificateError::NotValidYet)));
+        return Some(Err(rustls::Error::InvalidCertificate(
+            CertificateError::NotValidYet,
+        )));
     }
     if let Some(name) = name {
         if !cert_matches_name(&cert, name) {
-            return Some(Err(rustls::Error::InvalidCertificate(CertificateError::NotValidForName)));
+            return Some(Err(rustls::Error::InvalidCertificate(
+                CertificateError::NotValidForName,
+            )));
         }
     }
     Some(Ok(()))
@@ -362,7 +419,10 @@ fn cert_matches_name(cert: &openssl::x509::X509Ref, name: &ServerName<'_>) -> bo
                 std::net::IpAddr::V6(v6) => v6.octets().to_vec(),
             };
             cert.subject_alt_names()
-                .map(|sans| sans.iter().any(|g| g.ipaddress() == Some(octets.as_slice())))
+                .map(|sans| {
+                    sans.iter()
+                        .any(|g| g.ipaddress() == Some(octets.as_slice()))
+                })
                 .unwrap_or(false)
         }
         ServerName::DnsName(d) => {
@@ -408,13 +468,18 @@ impl ServerCertVerifier for RecordingServerVerifier {
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        let direct = trusted_leaf_verdict(end_entity.as_ref(), &self.trusted, Some(server_name), now);
+        let direct =
+            trusted_leaf_verdict(end_entity.as_ref(), &self.trusted, Some(server_name), now);
         let outcome = match direct {
             Some(Ok(())) => Ok(ServerCertVerified::assertion()),
             Some(Err(e)) => Err(e),
-            None => self
-                .inner
-                .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now),
+            None => self.inner.verify_server_cert(
+                end_entity,
+                intermediates,
+                server_name,
+                ocsp_response,
+                now,
+            ),
         };
         match outcome {
             Ok(ok) => Ok(ok),
@@ -486,7 +551,9 @@ impl ClientCertVerifier for RecordingClientVerifier {
         let outcome = match direct {
             Some(Ok(())) => Ok(ClientCertVerified::assertion()),
             Some(Err(e)) => Err(e),
-            None => self.inner.verify_client_cert(end_entity, intermediates, now),
+            None => self
+                .inner
+                .verify_client_cert(end_entity, intermediates, now),
         };
         match outcome {
             Ok(ok) => Ok(ok),
@@ -561,9 +628,9 @@ pub fn build_client(opts: &TlsOptions) -> Result<ClientTls, TlsErr> {
     let mut config = if !opts.cert.is_empty() && !opts.key.is_empty() {
         let chain = parse_certs(&opts.cert)?;
         let key = parse_key(&opts.key, opts.passphrase.as_deref())?;
-        builder
-            .with_client_auth_cert(chain, key)
-            .map_err(|e| TlsErr::new("ERR_TLS_CERT_KEY_MISMATCH", format!("client cert/key: {e}")))?
+        builder.with_client_auth_cert(chain, key).map_err(|e| {
+            TlsErr::new("ERR_TLS_CERT_KEY_MISMATCH", format!("client cert/key: {e}"))
+        })?
     } else {
         builder.with_no_client_auth()
     };
@@ -574,8 +641,12 @@ pub fn build_client(opts: &TlsOptions) -> Result<ClientTls, TlsErr> {
         .clone()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| opts.host.clone());
-    let server_name = ServerName::try_from(name.clone())
-        .map_err(|_| TlsErr::new("ERR_INVALID_ARG_VALUE", format!("invalid servername: {name}")))?;
+    let server_name = ServerName::try_from(name.clone()).map_err(|_| {
+        TlsErr::new(
+            "ERR_INVALID_ARG_VALUE",
+            format!("invalid servername: {name}"),
+        )
+    })?;
     Ok(ClientTls {
         config: Arc::new(config),
         verify_error,
@@ -612,10 +683,17 @@ impl ResolvesServerCert for SniResolver {
     }
 }
 
-fn certified_key(cert: &[String], key: &[String], pass: Option<&str>) -> Result<Arc<CertifiedKey>, TlsErr> {
+fn certified_key(
+    cert: &[String],
+    key: &[String],
+    pass: Option<&str>,
+) -> Result<Arc<CertifiedKey>, TlsErr> {
     let chain = parse_certs(cert)?;
     if chain.is_empty() {
-        return Err(TlsErr::new("ERR_OSSL_PEM_NO_START_LINE", "no certificate found in `cert` option"));
+        return Err(TlsErr::new(
+            "ERR_OSSL_PEM_NO_START_LINE",
+            "no certificate found in `cert` option",
+        ));
     }
     let key = parse_key(key, pass)?;
     let ck = CertifiedKey::from_der(chain, key, &PROVIDER)
@@ -638,11 +716,17 @@ pub fn build_server(opts: &TlsOptions) -> Result<ServerTls, TlsErr> {
     let versions = protocol_versions(opts)?;
     let mut inner = SniInner::default();
     if !opts.cert.is_empty() || !opts.key.is_empty() {
-        inner.default = Some(certified_key(&opts.cert, &opts.key, opts.passphrase.as_deref())?);
+        inner.default = Some(certified_key(
+            &opts.cert,
+            &opts.key,
+            opts.passphrase.as_deref(),
+        )?);
     }
     for ctx in &opts.contexts {
         let ck = certified_key(&ctx.cert, &ctx.key, ctx.passphrase.as_deref())?;
-        inner.by_name.insert(ctx.servername.to_ascii_lowercase(), ck);
+        inner
+            .by_name
+            .insert(ctx.servername.to_ascii_lowercase(), ck);
     }
     if inner.default.is_none() && inner.by_name.is_empty() {
         return Err(TlsErr::new(
@@ -701,7 +785,10 @@ fn alert_code(alert: &rustls::AlertDescription) -> String {
         A::ProtocolVersion => "ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION".into(),
         A::CertificateRequired => "ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED".into(),
         A::DecryptError => "ERR_SSL_TLSV1_ALERT_DECRYPT_ERROR".into(),
-        other => format!("ERR_SSL_ALERT_{}", format!("{other:?}").to_ascii_uppercase()),
+        other => format!(
+            "ERR_SSL_ALERT_{}",
+            format!("{other:?}").to_ascii_uppercase()
+        ),
     }
 }
 
@@ -994,8 +1081,12 @@ fn error_json(e: &TlsErr) -> String {
     serde_json::to_string(e).unwrap_or_default()
 }
 
-async fn run_io<S>(id: u64, stream: S, mut rx: mpsc::UnboundedReceiver<Cmd>, kill: watch::Sender<bool>)
-where
+async fn run_io<S>(
+    id: u64,
+    stream: S,
+    mut rx: mpsc::UnboundedReceiver<Cmd>,
+    kill: watch::Sender<bool>,
+) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
 {
     let (mut rd, mut wr) = tokio::io::split(stream);
@@ -1055,7 +1146,10 @@ where
     };
 
     tokio::join!(reader, writer);
-    SOCKETS.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+    SOCKETS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(&id);
     push(Event::new("close", id));
 }
 
@@ -1078,7 +1172,12 @@ pub(crate) async fn client_handshake(opts: &TlsOptions) -> Result<ClientConn, Tl
     let tcp = match tokio::time::timeout(timeout, TcpStream::connect((host.as_str(), port))).await {
         Ok(Ok(t)) => t,
         Ok(Err(e)) => return Err(classify_io_error(&e, None)),
-        Err(_) => return Err(TlsErr::new("ETIMEDOUT", format!("connect ETIMEDOUT {host}:{port}"))),
+        Err(_) => {
+            return Err(TlsErr::new(
+                "ETIMEDOUT",
+                format!("connect ETIMEDOUT {host}:{port}"),
+            ))
+        }
     };
     let _ = tcp.set_nodelay(true);
     let peer = tcp.peer_addr().ok();
@@ -1092,10 +1191,20 @@ pub(crate) async fn client_handshake(opts: &TlsOptions) -> Result<ClientConn, Tl
             .clone()
     };
     let hs_timeout = Duration::from_millis(opts.handshake_timeout_ms.unwrap_or(120_000));
-    let tls = match tokio::time::timeout(hs_timeout, connector.connect(client.server_name.clone(), tcp)).await {
+    let tls = match tokio::time::timeout(
+        hs_timeout,
+        connector.connect(client.server_name.clone(), tcp),
+    )
+    .await
+    {
         Ok(Ok(t)) => t,
         Ok(Err(e)) => return Err(classify_io_error(&e, recorded())),
-        Err(_) => return Err(TlsErr::new("ERR_TLS_HANDSHAKE_TIMEOUT", "TLS handshake timeout")),
+        Err(_) => {
+            return Err(TlsErr::new(
+                "ERR_TLS_HANDSHAKE_TIMEOUT",
+                "TLS handshake timeout",
+            ))
+        }
     };
     let verify = recorded();
     let servername = opts
@@ -1103,7 +1212,14 @@ pub(crate) async fn client_handshake(opts: &TlsOptions) -> Result<ClientConn, Tl
         .clone()
         .filter(|s| !s.is_empty())
         .or_else(|| Some(opts.host.clone()));
-    let summary = summarize(tls.get_ref().1, servername, peer, local, verify.is_none(), verify);
+    let summary = summarize(
+        tls.get_ref().1,
+        servername,
+        peer,
+        local,
+        verify.is_none(),
+        verify,
+    );
     Ok(ClientConn {
         stream: tls,
         info_json: summary.info_json,
@@ -1122,14 +1238,20 @@ pub fn connect(opts: TlsOptions) -> Result<u64, TlsErr> {
             _ = wait_true(&mut kill_rx) => None,
         };
         let Some(handshake) = handshake else {
-            SOCKETS.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+            SOCKETS
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&id);
             push(Event::new("close", id));
             return;
         };
         match handshake {
             Err(err) => {
                 push(Event::new("error", id).s(error_json(&err)));
-                SOCKETS.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+                SOCKETS
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&id);
                 push(Event::new("close", id).n(1));
             }
             Ok(conn) => {
@@ -1212,7 +1334,10 @@ pub fn listen(opts: ListenOptions) -> Result<ListenInfo, TlsErr> {
             }
         }
         drop(listener);
-        LISTENERS.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+        LISTENERS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&id);
         push(Event::new("serverclosed", id));
     });
     Ok(ListenInfo {
@@ -1241,7 +1366,12 @@ pub(crate) async fn server_handshake(
     let stream = match tokio::time::timeout(handshake_timeout, acceptor.accept(tcp)).await {
         Ok(Ok(s)) => s,
         Ok(Err(e)) => return Err(classify_io_error(&e, None)),
-        Err(_) => return Err(TlsErr::new("ERR_TLS_HANDSHAKE_TIMEOUT", "TLS handshake timeout")),
+        Err(_) => {
+            return Err(TlsErr::new(
+                "ERR_TLS_HANDSHAKE_TIMEOUT",
+                "TLS handshake timeout",
+            ))
+        }
     };
     let conn = stream.get_ref().1;
     let sni = conn.server_name().map(|s| s.to_string());
@@ -1333,7 +1463,10 @@ pub(crate) fn register_listener(id: u64, kill: watch::Sender<bool>, tls: ServerT
 }
 
 pub(crate) fn unregister_listener(id: u64) {
-    LISTENERS.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+    LISTENERS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(&id);
 }
 
 pub(crate) fn error_json_pub(e: &TlsErr) -> String {

@@ -62,7 +62,10 @@ pub fn next_id() -> u64 {
 }
 
 pub fn push(event: Event) {
-    QUEUE.lock().unwrap_or_else(|p| p.into_inner()).push_back(event);
+    QUEUE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .push_back(event);
 }
 
 fn drain(max: usize) -> Vec<Event> {
@@ -101,7 +104,13 @@ fn arg_string(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments, i:
 fn arg_u64(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments, i: i32) -> u64 {
     args.get(i)
         .number_value(scope)
-        .map(|n| if n.is_finite() && n > 0.0 { n as u64 } else { 0 })
+        .map(|n| {
+            if n.is_finite() && n > 0.0 {
+                n as u64
+            } else {
+                0
+            }
+        })
         .unwrap_or(0)
 }
 
@@ -228,7 +237,11 @@ fn has_pending_cb(
 
 // ---- TLS bindings -----------------------------------------------------------
 
-fn tls_connect_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+fn tls_connect_cb(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
     let json = arg_string(scope, &args, 0);
     let opts: tls_engine::TlsOptions = match serde_json::from_str(&json) {
         Ok(o) => o,
@@ -248,7 +261,11 @@ fn tls_connect_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments,
     }
 }
 
-fn tls_write_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+fn tls_write_cb(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
     let id = arg_u64(scope, &args, 0);
     let bytes = arg_bytes(scope, &args, 1);
     rv.set(v8::Boolean::new(scope, tls_engine::write(id, bytes)).into());
@@ -258,15 +275,29 @@ fn tls_end_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _rv
     tls_engine::end(arg_u64(scope, &args, 0));
 }
 
-fn tls_destroy_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _rv: v8::ReturnValue) {
+fn tls_destroy_cb(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    _rv: v8::ReturnValue,
+) {
     tls_engine::destroy(arg_u64(scope, &args, 0));
 }
 
-fn tls_listen_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+fn tls_listen_cb(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
     let json = arg_string(scope, &args, 0);
     let opts: tls_engine::ListenOptions = match serde_json::from_str(&json) {
         Ok(o) => o,
-        Err(e) => return throw_coded(scope, "ERR_INVALID_ARG_VALUE", &format!("listen options: {e}")),
+        Err(e) => {
+            return throw_coded(
+                scope,
+                "ERR_INVALID_ARG_VALUE",
+                &format!("listen options: {e}"),
+            )
+        }
     };
     if !check_net_permission(
         scope,
@@ -286,13 +317,21 @@ fn tls_listen_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, 
     }
 }
 
-fn server_close_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _rv: v8::ReturnValue) {
+fn server_close_cb(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    _rv: v8::ReturnValue,
+) {
     let id = arg_u64(scope, &args, 0);
     tls_engine::close_listener(id);
     h2_engine::close_plain_listener(id);
 }
 
-fn tls_add_context_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+fn tls_add_context_cb(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
     let id = arg_u64(scope, &args, 0);
     let json = arg_string(scope, &args, 1);
     match serde_json::from_str::<tls_engine::SniContext>(&json) {
@@ -304,7 +343,11 @@ fn tls_add_context_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArgume
     }
 }
 
-fn cert_info_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+fn cert_info_cb(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
     let pem = arg_string(scope, &args, 0);
     match tls_engine::cert_json_from_pem(&pem) {
         Some(v) => {
@@ -317,11 +360,21 @@ fn cert_info_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, m
 
 // ---- HTTP/2 bindings --------------------------------------------------------
 
-fn h2_listen_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+fn h2_listen_cb(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
     let json = arg_string(scope, &args, 0);
     let opts: h2_engine::H2ListenOptions = match serde_json::from_str(&json) {
         Ok(o) => o,
-        Err(e) => return throw_coded(scope, "ERR_INVALID_ARG_VALUE", &format!("http2 options: {e}")),
+        Err(e) => {
+            return throw_coded(
+                scope,
+                "ERR_INVALID_ARG_VALUE",
+                &format!("http2 options: {e}"),
+            )
+        }
     };
     if !check_net_permission(
         scope,
@@ -341,11 +394,21 @@ fn h2_listen_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, m
     }
 }
 
-fn h2_connect_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+fn h2_connect_cb(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
     let json = arg_string(scope, &args, 0);
     let opts: h2_engine::H2ConnectOptions = match serde_json::from_str(&json) {
         Ok(o) => o,
-        Err(e) => return throw_coded(scope, "ERR_INVALID_ARG_VALUE", &format!("http2 options: {e}")),
+        Err(e) => {
+            return throw_coded(
+                scope,
+                "ERR_INVALID_ARG_VALUE",
+                &format!("http2 options: {e}"),
+            )
+        }
     };
     if !check_net_permission(
         scope,
@@ -361,7 +424,11 @@ fn h2_connect_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, 
     }
 }
 
-fn h2_request_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+fn h2_request_cb(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
     let session = arg_u64(scope, &args, 0);
     let headers = arg_string(scope, &args, 1);
     let end = arg_bool(scope, &args, 2);
@@ -371,7 +438,11 @@ fn h2_request_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, 
     }
 }
 
-fn h2_respond_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+fn h2_respond_cb(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
     let stream = arg_u64(scope, &args, 0);
     let headers = arg_string(scope, &args, 1);
     let end = arg_bool(scope, &args, 2);
@@ -381,14 +452,22 @@ fn h2_respond_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, 
     }
 }
 
-fn h2_data_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+fn h2_data_cb(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
     let stream = arg_u64(scope, &args, 0);
     let bytes = arg_bytes(scope, &args, 1);
     let end = arg_bool(scope, &args, 2);
     rv.set(v8::Boolean::new(scope, h2_engine::send_data(stream, bytes, end)).into());
 }
 
-fn h2_trailers_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+fn h2_trailers_cb(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
     let stream = arg_u64(scope, &args, 0);
     let headers = arg_string(scope, &args, 1);
     match h2_engine::send_trailers(stream, &headers) {
@@ -403,15 +482,27 @@ fn h2_rst_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _rv:
     h2_engine::reset_stream(stream, code);
 }
 
-fn h2_session_close_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _rv: v8::ReturnValue) {
+fn h2_session_close_cb(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    _rv: v8::ReturnValue,
+) {
     h2_engine::close_session(arg_u64(scope, &args, 0));
 }
 
-fn h2_session_destroy_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _rv: v8::ReturnValue) {
+fn h2_session_destroy_cb(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    _rv: v8::ReturnValue,
+) {
     h2_engine::destroy_session(arg_u64(scope, &args, 0));
 }
 
-fn h2_ping_cb(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+fn h2_ping_cb(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
     let session = arg_u64(scope, &args, 0);
     let seq = arg_u64(scope, &args, 1);
     rv.set(v8::Boolean::new(scope, h2_engine::ping(session, seq)).into());
@@ -501,7 +592,10 @@ fn has_global(scope: &mut v8::PinScope, name: &str) -> bool {
 }
 
 /// Installs the native bindings plus the `tls` and `http2` globals. Idempotent.
-pub fn install_core(scope: &mut v8::PinScope, context: &v8::Local<v8::Context>) -> anyhow::Result<()> {
+pub fn install_core(
+    scope: &mut v8::PinScope,
+    context: &v8::Local<v8::Context>,
+) -> anyhow::Result<()> {
     if has_global(scope, "tls") && has_global(scope, "http2") {
         return Ok(());
     }
@@ -513,7 +607,10 @@ pub fn install_core(scope: &mut v8::PinScope, context: &v8::Local<v8::Context>) 
 }
 
 /// Replaces the `https` client with the asynchronous TLS-backed one. Needs `globalThis.https`.
-pub fn install_https(scope: &mut v8::PinScope, context: &v8::Local<v8::Context>) -> anyhow::Result<()> {
+pub fn install_https(
+    scope: &mut v8::PinScope,
+    context: &v8::Local<v8::Context>,
+) -> anyhow::Result<()> {
     install_core(scope, context)?;
     run_bootstrap(scope, HTTPS_JS, "https")?;
     Ok(())

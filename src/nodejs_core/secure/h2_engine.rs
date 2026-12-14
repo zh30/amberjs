@@ -4,9 +4,7 @@
 //! observable step is reported to JS through [`Event`]s; JS drives streams through the
 //! `h2_*` command functions below.
 
-use super::tls_engine::{
-    self, ListenOptions, TlsErr, TlsOptions,
-};
+use super::tls_engine::{self, ListenOptions, TlsErr, TlsOptions};
 use super::{next_id, push, runtime, Event};
 use bytes::Bytes;
 use h2::{Reason, RecvStream, SendStream};
@@ -51,8 +49,14 @@ pub struct H2ConnectOptions {
 }
 
 enum Cmd {
-    Respond { headers: Vec<(String, String)>, end: bool },
-    Data { bytes: Vec<u8>, end: bool },
+    Respond {
+        headers: Vec<(String, String)>,
+        end: bool,
+    },
+    Data {
+        bytes: Vec<u8>,
+        end: bool,
+    },
     Trailers(Vec<(String, String)>),
     Rst(u32),
 }
@@ -71,12 +75,17 @@ struct SessionCtl {
     ping: Arc<tokio::sync::Mutex<Option<h2::PingPong>>>,
 }
 
-static SESSIONS: Lazy<Mutex<HashMap<u64, Arc<SessionCtl>>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+static SESSIONS: Lazy<Mutex<HashMap<u64, Arc<SessionCtl>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
 static STREAMS: Lazy<Mutex<HashMap<u64, mpsc::UnboundedSender<Cmd>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
 fn session(id: u64) -> Option<Arc<SessionCtl>> {
-    SESSIONS.lock().unwrap_or_else(|p| p.into_inner()).get(&id).cloned()
+    SESSIONS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&id)
+        .cloned()
 }
 
 fn err(code: &str, message: impl Into<String>) -> TlsErr {
@@ -125,8 +134,12 @@ fn to_header_map(pairs: &[(String, String)]) -> Result<HeaderMap, TlsErr> {
         if k.starts_with(':') {
             continue;
         }
-        let name = HeaderName::from_bytes(k.as_bytes())
-            .map_err(|_| err("ERR_INVALID_HTTP_TOKEN", format!("invalid header name: {k}")))?;
+        let name = HeaderName::from_bytes(k.as_bytes()).map_err(|_| {
+            err(
+                "ERR_INVALID_HTTP_TOKEN",
+                format!("invalid header name: {k}"),
+            )
+        })?;
         let value = HeaderValue::from_str(v)
             .map_err(|_| err("ERR_INVALID_CHAR", format!("invalid header value for {k}")))?;
         map.append(name, value);
@@ -135,7 +148,10 @@ fn to_header_map(pairs: &[(String, String)]) -> Result<HeaderMap, TlsErr> {
 }
 
 fn pseudo<'a>(pairs: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    pairs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    pairs
+        .iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.as_str())
 }
 
 fn build_request(pairs: &[(String, String)]) -> Result<Request<()>, TlsErr> {
@@ -162,8 +178,12 @@ fn build_request(pairs: &[(String, String)]) -> Result<Request<()>, TlsErr> {
 
 fn build_response(pairs: &[(String, String)]) -> Result<Response<()>, TlsErr> {
     let status = pseudo(pairs, ":status").unwrap_or("200");
-    let status = StatusCode::from_bytes(status.as_bytes())
-        .map_err(|_| err("ERR_HTTP2_STATUS_INVALID", format!("invalid status code {status}")))?;
+    let status = StatusCode::from_bytes(status.as_bytes()).map_err(|_| {
+        err(
+            "ERR_HTTP2_STATUS_INVALID",
+            format!("invalid status code {status}"),
+        )
+    })?;
     let mut resp = Response::builder()
         .status(status)
         .body(())
@@ -183,15 +203,12 @@ fn request_pairs<B>(req: &Request<B>) -> Vec<(String, String)> {
     if let Some(s) = uri.scheme_str() {
         out.push((":scheme".to_string(), s.to_string()));
     }
-    let authority = uri
-        .authority()
-        .map(|a| a.to_string())
-        .or_else(|| {
-            req.headers()
-                .get("host")
-                .and_then(|h| h.to_str().ok())
-                .map(|s| s.to_string())
-        });
+    let authority = uri.authority().map(|a| a.to_string()).or_else(|| {
+        req.headers()
+            .get("host")
+            .and_then(|h| h.to_str().ok())
+            .map(|s| s.to_string())
+    });
     if let Some(a) = authority {
         out.push((":authority".to_string(), a));
     }
@@ -207,11 +224,7 @@ fn reason_code(e: &h2::Error) -> Option<u32> {
 // Stream IO
 // ---------------------------------------------------------------------------
 
-async fn send_all(
-    send: &mut SendStream<Bytes>,
-    data: Vec<u8>,
-    end: bool,
-) -> Result<(), h2::Error> {
+async fn send_all(send: &mut SendStream<Bytes>, data: Vec<u8>, end: bool) -> Result<(), h2::Error> {
     let mut data = Bytes::from(data);
     if data.is_empty() {
         return send.send_data(Bytes::new(), end);
@@ -332,14 +345,20 @@ async fn recv_loop(
 }
 
 fn finish_stream(id: u64, close_code: &AtomicU32) {
-    STREAMS.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+    STREAMS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(&id);
     push(Event::new("h2streamclose", id).n(close_code.load(Ordering::Relaxed) as i64));
 }
 
 fn register_stream() -> (u64, mpsc::UnboundedReceiver<Cmd>) {
     let id = next_id();
     let (tx, rx) = mpsc::unbounded_channel();
-    STREAMS.lock().unwrap_or_else(|p| p.into_inner()).insert(id, tx);
+    STREAMS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(id, tx);
     (id, rx)
 }
 
@@ -402,7 +421,15 @@ fn spawn_server_stream(
             }
         };
         if let Some((send, end_sent)) = send {
-            send_loop(stream_id, send, &mut rx, end_sent, done_rx, close_code.clone()).await;
+            send_loop(
+                stream_id,
+                send,
+                &mut rx,
+                end_sent,
+                done_rx,
+                close_code.clone(),
+            )
+            .await;
         }
         let _ = recv_task.await;
         finish_stream(stream_id, &close_code);
@@ -460,7 +487,10 @@ fn register_session(state: Option<watch::Sender<SessState>>) -> (u64, Arc<Sessio
 }
 
 fn end_session(id: u64) {
-    SESSIONS.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+    SESSIONS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(&id);
     push(Event::new("h2sessionclose", id));
 }
 
@@ -484,7 +514,9 @@ async fn serve_connection<S>(
     };
     let (session_id, ctl) = register_session(None);
     *ctl.ping.lock().await = conn.ping_pong();
-    let mut ev = Event::new("h2session", server_id).id2(session_id).s(info_json);
+    let mut ev = Event::new("h2session", server_id)
+        .id2(session_id)
+        .s(info_json);
     if let Some(der) = peer_der {
         ev = ev.b(der);
     }
@@ -598,9 +630,17 @@ async fn accept_connection(
 ) {
     match (acceptor, tls) {
         (Some(acceptor), Some(tls)) => {
-            match tls_engine::server_handshake(tcp, peer, &acceptor, &tls, handshake_timeout).await {
+            match tls_engine::server_handshake(tcp, peer, &acceptor, &tls, handshake_timeout).await
+            {
                 Ok(conn) => {
-                    serve_connection(server_id, conn.stream, settings, conn.info_json, conn.peer_der).await
+                    serve_connection(
+                        server_id,
+                        conn.stream,
+                        settings,
+                        conn.info_json,
+                        conn.peer_der,
+                    )
+                    .await
                 }
                 Err(e) => push(Event::new("tlserror", server_id).s(tls_engine::error_json_pub(&e))),
             }
@@ -637,21 +677,35 @@ pub fn connect(opts: H2ConnectOptions) -> Result<u64, TlsErr> {
         if secure {
             match tls_engine::client_handshake(&tls_opts).await {
                 Ok(conn) => {
-                    run_client(session_id, ctl.clone(), conn.stream, settings, conn.info_json, conn.peer_der).await
+                    run_client(
+                        session_id,
+                        ctl.clone(),
+                        conn.stream,
+                        settings,
+                        conn.info_json,
+                        conn.peer_der,
+                    )
+                    .await
                 }
                 Err(e) => fail(e),
             }
         } else {
             let timeout = Duration::from_millis(tls_opts.connect_timeout_ms.unwrap_or(30_000));
             let target = (tls_opts.host.clone(), tls_opts.port);
-            match tokio::time::timeout(timeout, TcpStream::connect((target.0.as_str(), target.1))).await {
+            match tokio::time::timeout(timeout, TcpStream::connect((target.0.as_str(), target.1)))
+                .await
+            {
                 Ok(Ok(tcp)) => {
                     let _ = tcp.set_nodelay(true);
-                    let info = tls_engine::info_for_plain(tcp.peer_addr().ok(), tcp.local_addr().ok());
+                    let info =
+                        tls_engine::info_for_plain(tcp.peer_addr().ok(), tcp.local_addr().ok());
                     run_client(session_id, ctl.clone(), tcp, settings, info, None).await
                 }
                 Ok(Err(e)) => fail(tls_engine::classify_io_error(&e, None)),
-                Err(_) => fail(err("ETIMEDOUT", format!("connect ETIMEDOUT {}:{}", target.0, target.1))),
+                Err(_) => fail(err(
+                    "ETIMEDOUT",
+                    format!("connect ETIMEDOUT {}:{}", target.0, target.1),
+                )),
             }
         }
     });
@@ -725,15 +779,27 @@ async fn run_client<S>(
 // ---------------------------------------------------------------------------
 
 pub fn request(session_id: u64, headers: &str, end: bool) -> Result<u64, TlsErr> {
-    let ctl = session(session_id)
-        .ok_or_else(|| err("ERR_HTTP2_INVALID_SESSION", "The session has been destroyed"))?;
+    let ctl = session(session_id).ok_or_else(|| {
+        err(
+            "ERR_HTTP2_INVALID_SESSION",
+            "The session has been destroyed",
+        )
+    })?;
     let state = ctl
         .state
         .as_ref()
-        .ok_or_else(|| err("ERR_HTTP2_INVALID_SESSION", "request() is only available on client sessions"))?
+        .ok_or_else(|| {
+            err(
+                "ERR_HTTP2_INVALID_SESSION",
+                "request() is only available on client sessions",
+            )
+        })?
         .subscribe();
     if matches!(*state.borrow(), SessState::Closed) {
-        return Err(err("ERR_HTTP2_GOAWAY_SESSION", "New streams cannot be created after receiving a GOAWAY"));
+        return Err(err(
+            "ERR_HTTP2_GOAWAY_SESSION",
+            "New streams cannot be created after receiving a GOAWAY",
+        ));
     }
     let pairs = parse_pairs(headers)?;
     let req = build_request(&pairs)?;
@@ -786,10 +852,11 @@ pub fn request(session_id: u64, headers: &str, end: bool) -> Result<u64, TlsErr>
                     let mut pairs = vec![(":status".to_string(), status)];
                     pairs.extend(map_to_pairs(resp.headers()));
                     let body = resp.into_body();
-                    push(
-                        Event::new("h2response", stream_id)
-                            .s(headers_json(&pairs, body.is_end_stream(), false)),
-                    );
+                    push(Event::new("h2response", stream_id).s(headers_json(
+                        &pairs,
+                        body.is_end_stream(),
+                        false,
+                    )));
                     recv_loop(stream_id, body, done_tx, cc).await;
                 }
                 Err(e) => {
@@ -812,7 +879,11 @@ pub fn request(session_id: u64, headers: &str, end: bool) -> Result<u64, TlsErr>
 }
 
 fn stream_tx(id: u64) -> Option<mpsc::UnboundedSender<Cmd>> {
-    STREAMS.lock().unwrap_or_else(|p| p.into_inner()).get(&id).cloned()
+    STREAMS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&id)
+        .cloned()
 }
 
 pub fn respond(stream_id: u64, headers_json: &str, end: bool) -> Result<(), TlsErr> {
@@ -844,7 +915,11 @@ pub fn reset_stream(stream_id: u64, code: u32) {
 }
 
 pub fn close_plain_listener(id: u64) {
-    if let Some(kill) = PLAIN_LISTENERS.lock().unwrap_or_else(|p| p.into_inner()).remove(&id) {
+    if let Some(kill) = PLAIN_LISTENERS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(&id)
+    {
         let _ = kill.send(true);
     }
 }
@@ -868,13 +943,25 @@ pub fn ping(session_id: u64, seq: u64) -> bool {
     runtime().spawn(async move {
         let mut guard = ctl.ping.lock().await;
         let Some(pp) = guard.as_mut() else {
-            push(Event::new("h2pong", session_id).n(seq as i64).s("unavailable"));
+            push(
+                Event::new("h2pong", session_id)
+                    .n(seq as i64)
+                    .s("unavailable"),
+            );
             return;
         };
         match tokio::time::timeout(Duration::from_secs(30), pp.ping(h2::Ping::opaque())).await {
             Ok(Ok(_)) => push(Event::new("h2pong", session_id).n(seq as i64)),
-            Ok(Err(e)) => push(Event::new("h2pong", session_id).n(seq as i64).s(e.to_string())),
-            Err(_) => push(Event::new("h2pong", session_id).n(seq as i64).s("ping timed out")),
+            Ok(Err(e)) => push(
+                Event::new("h2pong", session_id)
+                    .n(seq as i64)
+                    .s(e.to_string()),
+            ),
+            Err(_) => push(
+                Event::new("h2pong", session_id)
+                    .n(seq as i64)
+                    .s("ping timed out"),
+            ),
         }
     });
     true

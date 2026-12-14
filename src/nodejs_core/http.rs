@@ -3918,11 +3918,19 @@ async fn complete_request_body(
         }
     }
     let body_start = head_end + 4;
-    if !chunked && content_length.map(|n| data.len() - body_start >= n).unwrap_or(true) {
+    if !chunked
+        && content_length
+            .map(|n| data.len() - body_start >= n)
+            .unwrap_or(true)
+    {
         return true;
     }
     if expect_continue && data.len() == body_start {
-        if stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await.is_err() {
+        if stream
+            .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+            .await
+            .is_err()
+        {
             return false;
         }
     }
@@ -3932,13 +3940,17 @@ async fn complete_request_body(
                 let mut rebuilt = Vec::with_capacity(head_end + 32 + body.len());
                 for line in head_text.split("\r\n") {
                     let lower = line.to_ascii_lowercase();
-                    if lower.starts_with("transfer-encoding:") || lower.starts_with("content-length:") {
+                    if lower.starts_with("transfer-encoding:")
+                        || lower.starts_with("content-length:")
+                    {
                         continue;
                     }
                     rebuilt.extend_from_slice(line.as_bytes());
                     rebuilt.extend_from_slice(b"\r\n");
                 }
-                rebuilt.extend_from_slice(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());
+                rebuilt.extend_from_slice(
+                    format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes(),
+                );
                 rebuilt.extend_from_slice(&body);
                 *data = rebuilt;
                 return true;
