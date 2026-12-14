@@ -121,32 +121,47 @@ fn test_single_binary_compiler_and_sea_execution() {
 
 #[test]
 fn test_coverage_collector_generates_lcov() {
+    use amberjs::tooling::coverage::{instrument_source, CoverageReport, FileHits};
+
     let dir = tempdir().expect("tempdir");
     let sample_file = dir.path().join("sample.js");
-    let code = "const a = 1;\nconst b = 2;\n// comment\nconst c = a + b;";
+    let code = "function pick(a) {\n  if (a) {\n    return 1;\n  }\n  return 2;\n}\nconst x = pick(true);\n";
     fs::write(&sample_file, code).expect("write");
 
-    let instrumented = amberjs::tooling::coverage::instrument_source(code, "sample.js");
-    assert!(!instrumented.executable_lines.is_empty());
+    let instrumented = instrument_source(code, &sample_file).expect("instrument");
+    assert!(instrumented.code.contains("__amberCovB("));
+    assert!(instrumented.code.contains("__amberCovF("));
+    assert_eq!(instrumented.map.functions.len(), 1);
+    assert_eq!(instrumented.map.branches.len(), 1);
 
-    let mut report = amberjs::tooling::coverage::CoverageReport::new();
-    let mut hits = std::collections::BTreeMap::new();
-    // Only the first executable line was "executed".
-    hits.insert(instrumented.executable_lines[0], 2);
-    report.record_execution(&sample_file, &instrumented.executable_lines, &hits);
+    // 只执行了 if 的 then 分支：函数被调用 1 次，语句只覆盖到 return 1。
+    let mut hits = FileHits::default();
+    hits.functions.insert(0, 1);
+    hits.branches.insert((0, 0), 1);
+    for (id, line) in instrumented.map.statements.iter().enumerate() {
+        if matches!(*line, 2 | 3 | 7) {
+            hits.statements.insert(id, 1);
+        }
+    }
 
+    let report = CoverageReport::from_instrumented(&instrumented, &hits);
     let cov_dir = dir.path().join("cov_out");
     let lcov_path = report.write_lcov(&cov_dir).expect("write lcov");
-    assert!(lcov_path.exists());
+    let lcov = fs::read_to_string(&lcov_path).expect("read lcov");
 
-    let lcov_content = fs::read_to_string(&lcov_path).expect("read lcov");
-    assert!(lcov_content.contains(&format!("SF:{}", sample_file.display())));
-    assert!(lcov_content.contains(&format!("DA:{},2", instrumented.executable_lines[0])));
-    assert!(
-        lcov_content.contains(",0"),
-        "unexecuted lines must be DA:line,0: {lcov_content}"
-    );
-    assert!(lcov_content.contains("end_of_record"));
+    assert!(lcov.contains(&format!("SF:{}", sample_file.display())), "{lcov}");
+    assert!(lcov.contains("FN:1,pick"), "{lcov}");
+    assert!(lcov.contains("FNDA:1,pick"), "{lcov}");
+    assert!(lcov.contains("FNF:1") && lcov.contains("FNH:1"), "{lcov}");
+    assert!(lcov.contains("BRDA:2,0,0,1"), "then arm taken: {lcov}");
+    assert!(lcov.contains("BRDA:2,0,1,0"), "implicit else not taken: {lcov}");
+    assert!(lcov.contains("BRF:2") && lcov.contains("BRH:1"), "{lcov}");
+    assert!(lcov.contains("DA:3,1"), "{lcov}");
+    assert!(lcov.contains("DA:5,0"), "return 2 never ran: {lcov}");
+    assert!(lcov.contains("end_of_record"));
+
+    report.write_reports(&cov_dir).expect("write reports");
+    assert!(cov_dir.join("coverage-summary.json").exists());
 }
 
 #[test]
