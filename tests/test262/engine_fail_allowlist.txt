@@ -1,8 +1,8 @@
-# Amber test262 ENGINE FAIL allowlist — SEED DRAFT (incomplete until measured)
+# Amber test262 ENGINE FAIL allowlist — exact files, one per measured FAIL
 #
 # PURPOSE
-#   Catalog honest V8/Node/ICU/SM (or proposal-not-in-V8) FAILs so an *optional*
-#   gate can treat Amber-owned residual as FAIL=0 while still listing engine debt.
+#   Catalog honest V8/ICU/SM (or proposal-not-in-V8) FAILs so an *optional*
+#   gate can treat the residual as FAIL=0 while still listing engine debt.
 #
 # DEFAULT OFF
 #   Loaded only when AMBER_TEST262_ENGINE_ALLOWLIST=1 or --engine-allowlist.
@@ -12,64 +12,216 @@
 #
 # NOT SKIP
 #   NEVER move these into features.json always_skip_features.
-#   ENGINE_ALLOW ≠ SKIP. Cases still run; results are cataloged.
+#   ENGINE_ALLOW != SKIP. Cases still run; results are cataloged.
 #
 # FORMAT
 #   One pattern per line (relative to test262 test/):
 #     path/to/file.js   — exact file
 #     path/to/dir/      — prefix (any path under that directory)
 #   Blank lines and # comments ignored.
-#   Prefixes only remap FAIL→ENGINE_ALLOW; PASS under a prefix stays PASS.
+#   Prefixes only remap FAIL->ENGINE_ALLOW; PASS under a prefix stays PASS.
+#   This file uses exact files only: a regression in a neighbouring test shows
+#   up as FAIL instead of being absorbed by a directory prefix.
 #
-# STATUS — SEED toward projected engine floor ≈447 (allowlist OFF ⇒ FAIL unchanged)
-#   Measured on origin/main cb3c0005 (post-#290/#286/#287/…; store
-#   test262-main-scorecard-post-290.md): language FAIL=248, built-ins=828,
-#   other=224, Σ=1300, unexpected_skip=0.
-#   After remaining open Amber drafts
-#   (#274/#276/#279/#278/#281/#282/#295/#296):
-#     language ≈216  |  built-ins ≈94  |  other ≈137  |  Σ ≈447
-#   (#272/#273/#275/#283/#284/#286/#287/#288/#289/#290 already on main.)
-#   Seed lists *proven* V8/Node/ICU/SM clusters only (Node also FAIL and/or
-#   inventory class engine). Coarse language wall prefixes are provisional —
-#   trim to Amber↔Node intersect after the Amber stack lands.
-#   Do NOT treat as product policy yet. Do not broaden beyond measured engine gaps.
+# STATUS — 382 modes / 279 files (was 437 modes behind coarse directory prefixes)
+#   Measured with the allowlist OFF on the pinned test262 (tests/test262/PIN):
+#   FAIL=382 (= ENGINE_ALLOW with the list ON), unexpected_skip=0.
+#   Removed from the previous 437 because the cause was Amber/host-owned:
+#     - annexB/built-ins/RegExp/ (50 modes): legacy static accessors now carry the
+#       %RegExp% receiver check (src/engine_shims.rs)
+#     - built-ins/Function/prototype/toString/built-in-function-object.js (2):
+#       Amber host polyfills now print as NativeFunction (src/engine_shims.rs)
+#     - private-class-field-on-nonextensible-* (3): V8 flag
+#       --js-nonextensible-applies-to-private enabled in initialize_v8
+#   Tried and reverted (documented in src/engine_shims.rs): replacing
+#   Function.prototype.arguments/caller with %ThrowTypeError% (regresses
+#   built-ins/Function/15.3.5.4_2-*gs). Not attempted because JS cannot do it
+#   faithfully: Error.prototype.stack (V8 keeps an own `stack` on instances).
 #
-# EXCLUDED (Amber-owned open stack — do NOT seed; must stay honest FAIL until land):
-#   #274 negative-classify (language/line-terminators/, annexB/language/comments/, …)
-#   #276 global-code bulk (language/global-code/* except residual engine pair below)
-#   #279 detach + ASI (built-ins detach mass, harness async ASI, staging detach,
-#       language async-function/async-generator ASI false-FAIL)
-#   #278 $262.agent  |  #281 Atomics CanBlock  |  #282 host print
-#   #295 staging/sm/strict shell modes (−13)
-#   #296 TLA dynamic import() settle (−2 language)
-#
-# Refs (store, not in-repo):
-#   internal/test262-allowlist-seed-audit.md
-#   internal/test262-main-scorecard-post-290.md
-#   internal/test262-projected-residual-after-open-prs.md
-#   internal/test262-built-ins-post-detach-inventory.md
-#   internal/test262-other-roots-baseline.md
-#   internal/test262-error-stack-scout.md
-#   internal/test262-function-throwtypeerror-progress.md
-#   internal/test262-atomics-residual-progress.md
-#   internal/test262-staging-residual-amber-scout.md
-#   internal/test262-language-longtail-triage.md
-#   internal/test262-language-amber-longtail-progress.md
+# Do NOT add Amber-owned failures here. When a cluster is fixed, delete its lines.
 
 # =============================================================================
-# language/ — measured 248 on cb3c0005; ≈216 after open #274/#276/#296
-# (hard Node-shared wall + proven engine long-tail)
+# language/ — PerformEval / PutValue / with / AssignmentTargetType walls (V8 behavior; earlier triage recorded Node-same)
 # =============================================================================
 
-# --- hard Node-shared wall ---
+# A. direct eval PerformEval / `arguments` binding (V8 does not throw the early SyntaxError) [90 files / 90 modes]
+language/eval-code/direct/async-gen-func-decl-fn-body-cntns-arguments-func-decl-declare-arguments-and-assign.js
+language/eval-code/direct/async-gen-func-decl-fn-body-cntns-arguments-func-decl-declare-arguments.js
+language/eval-code/direct/async-gen-func-decl-fn-body-cntns-arguments-lex-bind-declare-arguments-and-assign.js
+language/eval-code/direct/async-gen-func-decl-fn-body-cntns-arguments-lex-bind-declare-arguments.js
+language/eval-code/direct/async-gen-func-decl-fn-body-cntns-arguments-var-bind-declare-arguments-and-assign.js
+language/eval-code/direct/async-gen-func-decl-fn-body-cntns-arguments-var-bind-declare-arguments.js
+language/eval-code/direct/async-gen-func-decl-no-pre-existing-arguments-bindings-are-present-declare-arguments-and-assign.js
+language/eval-code/direct/async-gen-func-decl-no-pre-existing-arguments-bindings-are-present-declare-arguments.js
+language/eval-code/direct/async-gen-func-expr-fn-body-cntns-arguments-func-decl-declare-arguments-and-assign.js
+language/eval-code/direct/async-gen-func-expr-fn-body-cntns-arguments-func-decl-declare-arguments.js
+language/eval-code/direct/async-gen-func-expr-fn-body-cntns-arguments-lex-bind-declare-arguments-and-assign.js
+language/eval-code/direct/async-gen-func-expr-fn-body-cntns-arguments-lex-bind-declare-arguments.js
+language/eval-code/direct/async-gen-func-expr-fn-body-cntns-arguments-var-bind-declare-arguments-and-assign.js
+language/eval-code/direct/async-gen-func-expr-fn-body-cntns-arguments-var-bind-declare-arguments.js
+language/eval-code/direct/async-gen-func-expr-no-pre-existing-arguments-bindings-are-present-declare-arguments-and-assign.js
+language/eval-code/direct/async-gen-func-expr-no-pre-existing-arguments-bindings-are-present-declare-arguments.js
+language/eval-code/direct/async-gen-meth-fn-body-cntns-arguments-func-decl-declare-arguments-and-assign.js
+language/eval-code/direct/async-gen-meth-fn-body-cntns-arguments-func-decl-declare-arguments.js
+language/eval-code/direct/async-gen-meth-fn-body-cntns-arguments-lex-bind-declare-arguments-and-assign.js
+language/eval-code/direct/async-gen-meth-fn-body-cntns-arguments-lex-bind-declare-arguments.js
+language/eval-code/direct/async-gen-meth-fn-body-cntns-arguments-var-bind-declare-arguments-and-assign.js
+language/eval-code/direct/async-gen-meth-fn-body-cntns-arguments-var-bind-declare-arguments.js
+language/eval-code/direct/async-gen-meth-no-pre-existing-arguments-bindings-are-present-declare-arguments-and-assign.js
+language/eval-code/direct/async-gen-meth-no-pre-existing-arguments-bindings-are-present-declare-arguments.js
+language/eval-code/direct/async-gen-named-func-expr-fn-body-cntns-arguments-func-decl-declare-arguments-and-assign.js
+language/eval-code/direct/async-gen-named-func-expr-fn-body-cntns-arguments-func-decl-declare-arguments.js
+language/eval-code/direct/async-gen-named-func-expr-fn-body-cntns-arguments-lex-bind-declare-arguments-and-assign.js
+language/eval-code/direct/async-gen-named-func-expr-fn-body-cntns-arguments-lex-bind-declare-arguments.js
+language/eval-code/direct/async-gen-named-func-expr-fn-body-cntns-arguments-var-bind-declare-arguments-and-assign.js
+language/eval-code/direct/async-gen-named-func-expr-fn-body-cntns-arguments-var-bind-declare-arguments.js
+language/eval-code/direct/async-gen-named-func-expr-no-pre-existing-arguments-bindings-are-present-declare-arguments-and-assign.js
+language/eval-code/direct/async-gen-named-func-expr-no-pre-existing-arguments-bindings-are-present-declare-arguments.js
+language/eval-code/direct/func-decl-fn-body-cntns-arguments-func-decl-declare-arguments-and-assign.js
+language/eval-code/direct/func-decl-fn-body-cntns-arguments-func-decl-declare-arguments.js
+language/eval-code/direct/func-decl-fn-body-cntns-arguments-lex-bind-declare-arguments-and-assign.js
+language/eval-code/direct/func-decl-fn-body-cntns-arguments-lex-bind-declare-arguments.js
+language/eval-code/direct/func-decl-fn-body-cntns-arguments-var-bind-declare-arguments-and-assign.js
+language/eval-code/direct/func-decl-fn-body-cntns-arguments-var-bind-declare-arguments.js
+language/eval-code/direct/func-decl-no-pre-existing-arguments-bindings-are-present-declare-arguments-and-assign.js
+language/eval-code/direct/func-decl-no-pre-existing-arguments-bindings-are-present-declare-arguments.js
+language/eval-code/direct/func-expr-fn-body-cntns-arguments-func-decl-declare-arguments-and-assign.js
+language/eval-code/direct/func-expr-fn-body-cntns-arguments-func-decl-declare-arguments.js
+language/eval-code/direct/func-expr-fn-body-cntns-arguments-lex-bind-declare-arguments-and-assign.js
+language/eval-code/direct/func-expr-fn-body-cntns-arguments-lex-bind-declare-arguments.js
+language/eval-code/direct/func-expr-fn-body-cntns-arguments-var-bind-declare-arguments-and-assign.js
+language/eval-code/direct/func-expr-fn-body-cntns-arguments-var-bind-declare-arguments.js
+language/eval-code/direct/func-expr-no-pre-existing-arguments-bindings-are-present-declare-arguments-and-assign.js
+language/eval-code/direct/func-expr-no-pre-existing-arguments-bindings-are-present-declare-arguments.js
+language/eval-code/direct/gen-func-decl-fn-body-cntns-arguments-func-decl-declare-arguments-and-assign.js
+language/eval-code/direct/gen-func-decl-fn-body-cntns-arguments-func-decl-declare-arguments.js
+language/eval-code/direct/gen-func-decl-fn-body-cntns-arguments-lex-bind-declare-arguments-and-assign.js
+language/eval-code/direct/gen-func-decl-fn-body-cntns-arguments-lex-bind-declare-arguments.js
+language/eval-code/direct/gen-func-decl-fn-body-cntns-arguments-var-bind-declare-arguments-and-assign.js
+language/eval-code/direct/gen-func-decl-fn-body-cntns-arguments-var-bind-declare-arguments.js
+language/eval-code/direct/gen-func-decl-no-pre-existing-arguments-bindings-are-present-declare-arguments-and-assign.js
+language/eval-code/direct/gen-func-decl-no-pre-existing-arguments-bindings-are-present-declare-arguments.js
+language/eval-code/direct/gen-func-expr-named-fn-body-cntns-arguments-func-decl-declare-arguments-and-assign.js
+language/eval-code/direct/gen-func-expr-named-fn-body-cntns-arguments-func-decl-declare-arguments.js
+language/eval-code/direct/gen-func-expr-named-fn-body-cntns-arguments-lex-bind-declare-arguments-and-assign.js
+language/eval-code/direct/gen-func-expr-named-fn-body-cntns-arguments-lex-bind-declare-arguments.js
+language/eval-code/direct/gen-func-expr-named-fn-body-cntns-arguments-var-bind-declare-arguments-and-assign.js
+language/eval-code/direct/gen-func-expr-named-fn-body-cntns-arguments-var-bind-declare-arguments.js
+language/eval-code/direct/gen-func-expr-named-no-pre-existing-arguments-bindings-are-present-declare-arguments-and-assign.js
+language/eval-code/direct/gen-func-expr-named-no-pre-existing-arguments-bindings-are-present-declare-arguments.js
+language/eval-code/direct/gen-func-expr-nameless-fn-body-cntns-arguments-func-decl-declare-arguments-and-assign.js
+language/eval-code/direct/gen-func-expr-nameless-fn-body-cntns-arguments-func-decl-declare-arguments.js
+language/eval-code/direct/gen-func-expr-nameless-fn-body-cntns-arguments-lex-bind-declare-arguments-and-assign.js
+language/eval-code/direct/gen-func-expr-nameless-fn-body-cntns-arguments-lex-bind-declare-arguments.js
+language/eval-code/direct/gen-func-expr-nameless-fn-body-cntns-arguments-var-bind-declare-arguments-and-assign.js
+language/eval-code/direct/gen-func-expr-nameless-fn-body-cntns-arguments-var-bind-declare-arguments.js
+language/eval-code/direct/gen-func-expr-nameless-no-pre-existing-arguments-bindings-are-present-declare-arguments-and-assign.js
+language/eval-code/direct/gen-func-expr-nameless-no-pre-existing-arguments-bindings-are-present-declare-arguments.js
+language/eval-code/direct/gen-meth-fn-body-cntns-arguments-func-decl-declare-arguments-and-assign.js
+language/eval-code/direct/gen-meth-fn-body-cntns-arguments-func-decl-declare-arguments.js
+language/eval-code/direct/gen-meth-fn-body-cntns-arguments-lex-bind-declare-arguments-and-assign.js
+language/eval-code/direct/gen-meth-fn-body-cntns-arguments-lex-bind-declare-arguments.js
+language/eval-code/direct/gen-meth-fn-body-cntns-arguments-var-bind-declare-arguments-and-assign.js
+language/eval-code/direct/gen-meth-fn-body-cntns-arguments-var-bind-declare-arguments.js
+language/eval-code/direct/gen-meth-no-pre-existing-arguments-bindings-are-present-declare-arguments-and-assign.js
+language/eval-code/direct/gen-meth-no-pre-existing-arguments-bindings-are-present-declare-arguments.js
+language/eval-code/direct/meth-fn-body-cntns-arguments-func-decl-declare-arguments-and-assign.js
+language/eval-code/direct/meth-fn-body-cntns-arguments-func-decl-declare-arguments.js
+language/eval-code/direct/meth-fn-body-cntns-arguments-lex-bind-declare-arguments-and-assign.js
+language/eval-code/direct/meth-fn-body-cntns-arguments-lex-bind-declare-arguments.js
+language/eval-code/direct/meth-fn-body-cntns-arguments-var-bind-declare-arguments-and-assign.js
+language/eval-code/direct/meth-fn-body-cntns-arguments-var-bind-declare-arguments.js
+language/eval-code/direct/meth-no-pre-existing-arguments-bindings-are-present-declare-arguments-and-assign.js
+language/eval-code/direct/meth-no-pre-existing-arguments-bindings-are-present-declare-arguments.js
+language/eval-code/direct/non-definable-function-with-function.js
+language/eval-code/direct/non-definable-function-with-variable.js
 
-# A. direct eval PerformEval / arguments binding (~92; Node-same)
-language/eval-code/direct/
+# indirect eval global declaration instantiation [2 files / 4 modes]
+language/eval-code/indirect/non-definable-function-with-function.js
+language/eval-code/indirect/non-definable-function-with-variable.js
 
-# B. compound-assignment PutValue / ToPropertyKey (~66 / 55 unique; Node-same)
-language/expressions/compound-assignment/
+# B. compound-assignment PutValue / ToPropertyKey order [55 files / 66 modes]
+language/expressions/compound-assignment/S11.13.2_A5.10_T1.js
+language/expressions/compound-assignment/S11.13.2_A5.10_T2.js
+language/expressions/compound-assignment/S11.13.2_A5.10_T3.js
+language/expressions/compound-assignment/S11.13.2_A5.11_T1.js
+language/expressions/compound-assignment/S11.13.2_A5.11_T2.js
+language/expressions/compound-assignment/S11.13.2_A5.11_T3.js
+language/expressions/compound-assignment/S11.13.2_A5.1_T1.js
+language/expressions/compound-assignment/S11.13.2_A5.1_T2.js
+language/expressions/compound-assignment/S11.13.2_A5.1_T3.js
+language/expressions/compound-assignment/S11.13.2_A5.2_T1.js
+language/expressions/compound-assignment/S11.13.2_A5.2_T2.js
+language/expressions/compound-assignment/S11.13.2_A5.2_T3.js
+language/expressions/compound-assignment/S11.13.2_A5.3_T1.js
+language/expressions/compound-assignment/S11.13.2_A5.3_T2.js
+language/expressions/compound-assignment/S11.13.2_A5.3_T3.js
+language/expressions/compound-assignment/S11.13.2_A5.4_T1.js
+language/expressions/compound-assignment/S11.13.2_A5.4_T2.js
+language/expressions/compound-assignment/S11.13.2_A5.4_T3.js
+language/expressions/compound-assignment/S11.13.2_A5.5_T1.js
+language/expressions/compound-assignment/S11.13.2_A5.5_T2.js
+language/expressions/compound-assignment/S11.13.2_A5.5_T3.js
+language/expressions/compound-assignment/S11.13.2_A5.6_T1.js
+language/expressions/compound-assignment/S11.13.2_A5.6_T2.js
+language/expressions/compound-assignment/S11.13.2_A5.6_T3.js
+language/expressions/compound-assignment/S11.13.2_A5.7_T1.js
+language/expressions/compound-assignment/S11.13.2_A5.7_T2.js
+language/expressions/compound-assignment/S11.13.2_A5.7_T3.js
+language/expressions/compound-assignment/S11.13.2_A5.8_T1.js
+language/expressions/compound-assignment/S11.13.2_A5.8_T2.js
+language/expressions/compound-assignment/S11.13.2_A5.8_T3.js
+language/expressions/compound-assignment/S11.13.2_A5.9_T1.js
+language/expressions/compound-assignment/S11.13.2_A5.9_T2.js
+language/expressions/compound-assignment/S11.13.2_A5.9_T3.js
+language/expressions/compound-assignment/S11.13.2_A6.10_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.11_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.1_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.2_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.3_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.4_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.5_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.6_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.7_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.8_T1.js
+language/expressions/compound-assignment/S11.13.2_A6.9_T1.js
+language/expressions/compound-assignment/S11.13.2_A7.10_T4.js
+language/expressions/compound-assignment/S11.13.2_A7.11_T4.js
+language/expressions/compound-assignment/S11.13.2_A7.1_T4.js
+language/expressions/compound-assignment/S11.13.2_A7.2_T4.js
+language/expressions/compound-assignment/S11.13.2_A7.3_T4.js
+language/expressions/compound-assignment/S11.13.2_A7.4_T4.js
+language/expressions/compound-assignment/S11.13.2_A7.5_T4.js
+language/expressions/compound-assignment/S11.13.2_A7.6_T4.js
+language/expressions/compound-assignment/S11.13.2_A7.7_T4.js
+language/expressions/compound-assignment/S11.13.2_A7.8_T4.js
+language/expressions/compound-assignment/S11.13.2_A7.9_T4.js
 
-# C. with residual proxy / @@unscopables / deleted binding (8/8 Node)
+# assignment / ++ / -- PutValue on deleted `with` binding [22 files / 26 modes]
+language/expressions/assignment/S11.13.1_A5_T1.js
+language/expressions/assignment/S11.13.1_A5_T2.js
+language/expressions/assignment/S11.13.1_A5_T3.js
+language/expressions/assignment/S11.13.1_A6_T1.js
+language/expressions/assignment/S11.13.1_A6_T2.js
+language/expressions/assignment/S11.13.1_A6_T3.js
+language/expressions/postfix-decrement/S11.3.2_A5_T1.js
+language/expressions/postfix-decrement/S11.3.2_A5_T2.js
+language/expressions/postfix-decrement/S11.3.2_A5_T3.js
+language/expressions/postfix-decrement/S11.3.2_A6_T3.js
+language/expressions/postfix-increment/S11.3.1_A5_T1.js
+language/expressions/postfix-increment/S11.3.1_A5_T2.js
+language/expressions/postfix-increment/S11.3.1_A5_T3.js
+language/expressions/postfix-increment/S11.3.1_A6_T3.js
+language/expressions/prefix-decrement/S11.4.5_A5_T1.js
+language/expressions/prefix-decrement/S11.4.5_A5_T2.js
+language/expressions/prefix-decrement/S11.4.5_A5_T3.js
+language/expressions/prefix-decrement/S11.4.5_A6_T3.js
+language/expressions/prefix-increment/S11.4.4_A5_T1.js
+language/expressions/prefix-increment/S11.4.4_A5_T2.js
+language/expressions/prefix-increment/S11.4.4_A5_T3.js
+language/expressions/prefix-increment/S11.4.4_A6_T3.js
+
+# C. `with` proxy env / @@unscopables / deleted binding [8 files / 8 modes]
 language/statements/with/get-binding-value-call-with-proxy-env.js
 language/statements/with/get-binding-value-idref-with-proxy-env.js
 language/statements/with/get-mutable-binding-binding-deleted-in-get-unscopables-strict-mode.js
@@ -79,110 +231,133 @@ language/statements/with/set-mutable-binding-idref-compound-assign-with-proxy-en
 language/statements/with/set-mutable-binding-idref-with-proxy-env.js
 language/statements/with/unscopables-inc-dec.js
 
-# CallExpression LHS AssignmentTargetType — V8 accepts; negative expects SyntaxError
-language/expressions/assignmenttargettype/
+# CallExpression LHS AssignmentTargetType: V8 reports a runtime ReferenceError; strict mode requires an early SyntaxError (Amber does not pre-parse plain JS with oxc) [8 files / 8 modes]
+language/expressions/assignmenttargettype/direct-callexpression-as-for-in-lhs.js
+language/expressions/assignmenttargettype/direct-callexpression-as-for-of-lhs.js
+language/expressions/assignmenttargettype/direct-callexpression-in-compound-assignment.js
+language/expressions/assignmenttargettype/direct-callexpression-in-postfix-update.js
+language/expressions/assignmenttargettype/direct-callexpression-in-prefix-update.js
+language/expressions/assignmenttargettype/direct-callexpression.js
+language/expressions/assignmenttargettype/parenthesized-callexpression-in-compound-assignment.js
+language/expressions/assignmenttargettype/parenthesized-callexpression.js
 
-# Module parse exacts pruned (unused vs ENGINE_ALLOW 437 dump; do NOT re-add
-# language/module-code/ wholesale — Amber TLA/bindings #272/#273; #296 owns
-# await-dynamic-import-*).
-
-# global-code residual after #276 (2 files × modes = 4 FAIL; Node-same)
+# global-code residual (V8 GlobalDeclarationInstantiation ordering; earlier triage recorded Node-same) [2 files / 4 modes]
 language/global-code/script-decl-func-err-non-configurable.js
 language/global-code/script-decl-var-collision.js
 
-# --- indirect + PutValue family (Node-shared; inventory + long-tail re-verify) ---
-
-language/eval-code/indirect/
-
-language/expressions/assignment/
-language/expressions/postfix-increment/
-language/expressions/postfix-decrement/
-language/expressions/prefix-increment/
-language/expressions/prefix-decrement/
-
-# Pruned unused prefixes (no ENGINE_ALLOW hit): statements/{const,let,for,
-# for-of,for-in}/, future-reserved-words/, identifiers/.
-
-# --- proven engine long-tail (Node also FAIL; exact files) ---
-# Evidence: internal/test262-language-longtail-triage.md +
-#           internal/test262-language-amber-longtail-progress.md
-
+# proven engine long-tail (Node also FAIL) [4 files / 5 modes]
 language/destructuring/binding/keyed-destructuring-property-reference-target-evaluation-order-with-bindings.js
 language/expressions/delete/super-property-uninitialized-this.js
 language/identifier-resolution/assign-to-global-undefined.js
-language/statements/class/elements/private-class-field-on-nonextensible-objects.js
-language/statements/class/subclass/private-class-field-on-nonextensible-return-override.js
 language/statements/variable/binding-resolution.js
 
-# NOT seeded (Amber-owned until remaining open drafts land):
-#   line-terminators (#274), global-code bulk (#276),
-#   async-function/syntax-declaration + async-generator/yield-star (#279 ASI),
-#   module-code/top-level-await/await-dynamic-import-* (#296)
-# Landed Amber (do not seed as engine): TLA/ambiguous (#272), module-bindings (#273),
-#   enum/implements TS sniff (#290), Iterator.includes (#286), allKeyed (#287)
-
 # =============================================================================
-# built-ins/ — projected residual ≈94 after open host stack
-# (#278/#279/#281/#282 still open; #283/#284/#286/#287/#288 landed)
+# built-ins/
 # =============================================================================
 
-# error-stack-accessor — Error.prototype.stack (70; Stage-3 / V8 own-stack)
-# Evidence: internal/test262-error-stack-scout.md (Node 22/24 also 0/70 PASS)
-built-ins/Error/prototype/stack/
+# error-stack-accessor — Error.prototype.stack: V8 installs an own `stack` on every instance, which JS cannot remove, so a faithful accessor shim is not possible (earlier scout: Node 22/24 also 0/70) [35 files / 70 modes]
+built-ins/Error/prototype/stack/getter-cross-realm.js
+built-ins/Error/prototype/stack/getter-data-property-shadows.js
+built-ins/Error/prototype/stack/getter-error-as-prototype.js
+built-ins/Error/prototype/stack/getter-error-instance.js
+built-ins/Error/prototype/stack/getter-error-prototype.js
+built-ins/Error/prototype/stack/getter-foreign-new-target.js
+built-ins/Error/prototype/stack/getter-no-error-data.js
+built-ins/Error/prototype/stack/getter-not-a-constructor.js
+built-ins/Error/prototype/stack/getter-receiver-is-proxy.js
+built-ins/Error/prototype/stack/getter-subclass.js
+built-ins/Error/prototype/stack/getter-this-not-object.js
+built-ins/Error/prototype/stack/instance-no-own-stack.js
+built-ins/Error/prototype/stack/instance-not-enumerable.js
+built-ins/Error/prototype/stack/prop-desc.js
+built-ins/Error/prototype/stack/setter-creates-own-property.js
+built-ins/Error/prototype/stack/setter-cross-realm.js
+built-ins/Error/prototype/stack/setter-delete-round-trip.js
+built-ins/Error/prototype/stack/setter-empty-string.js
+built-ins/Error/prototype/stack/setter-existing-own-property.js
+built-ins/Error/prototype/stack/setter-no-argument.js
+built-ins/Error/prototype/stack/setter-non-error-receiver.js
+built-ins/Error/prototype/stack/setter-non-extensible-receiver.js
+built-ins/Error/prototype/stack/setter-non-string-value.js
+built-ins/Error/prototype/stack/setter-non-writable-stack.js
+built-ins/Error/prototype/stack/setter-not-a-constructor.js
+built-ins/Error/prototype/stack/setter-own-accessor.js
+built-ins/Error/prototype/stack/setter-proxy-trap-rejects.js
+built-ins/Error/prototype/stack/setter-proxy-trap-throws.js
+built-ins/Error/prototype/stack/setter-proxy-wrapping-prototype.js
+built-ins/Error/prototype/stack/setter-receiver-is-null-proto.js
+built-ins/Error/prototype/stack/setter-receiver-is-other-prototype.js
+built-ins/Error/prototype/stack/setter-receiver-is-prototype.js
+built-ins/Error/prototype/stack/setter-receiver-is-proxy.js
+built-ins/Error/prototype/stack/setter-this-not-object.js
+built-ins/Error/prototype/stack/setter-via-assignment.js
 
-# Function + ThrowTypeError residual after #284 (≈12) — V8 152 / shared Node gaps
-# Evidence: internal/test262-function-throwtypeerror-progress.md
+# Function / ThrowTypeError: V8 uses distinct poison-pill accessors for Function.prototype.arguments/caller; replacing them with %ThrowTypeError% regresses built-ins/Function/15.3.5.4_2-*gs (tried, reverted) [5 files / 10 modes]
 built-ins/Function/internals/Construct/derived-this-uninitialized-realm.js
 built-ins/Function/prototype/arguments/prop-desc.js
-built-ins/Function/prototype/caller/prop-desc.js
 built-ins/Function/prototype/caller-arguments/accessor-properties.js
-built-ins/Function/prototype/toString/built-in-function-object.js
+built-ins/Function/prototype/caller/prop-desc.js
 built-ins/ThrowTypeError/unique-per-realm-function-proto.js
 
-# Atomics notify RANGE after #281 (2 modes; V8/Node)
-# Evidence: internal/test262-atomics-residual-progress.md
+# Atomics.notify RangeError ordering (V8/Node) [1 files / 2 modes]
 built-ins/Atomics/notify/retrieve-length-before-index-coercion-non-shared-detached.js
 
-# Small engine residue (class c) — proven ENGINE_ALLOW hits only
-# Evidence: internal/test262-built-ins-post-detach-inventory.md
-# Pruned unused: TypedArray GetOwnProperty enumerate-detached-buffer(+BigInt),
-# sort/immutable-buffer, setFromBase64/trailing-garbage-empty,
-# concat/arg-length-exceeding-integer-limit.
+# small engine residue (V8 builtin argument-coercion / write ordering) [3 files / 6 modes]
+built-ins/Array/prototype/concat/arg-length-near-integer-limit.js
 built-ins/TypedArray/prototype/set/immutable-buffer.js
 built-ins/Uint8Array/prototype/setFromBase64/trailing-garbage.js
-built-ins/Array/prototype/concat/arg-length-near-integer-limit.js
-
-# Landed polyfills (already off measured/projected floor — do not seed):
-#   #288 iterator-chunking → windows/ | chunks/
-#   #287 await-dictionary → allKeyed/ | allSettledKeyed/
-#   #286 Iterator.includes → includes/
-# Open Amber host (do NOT seed): detach mass (#279), $262.agent (#278),
-#   CanBlock (#281), RegExp coerce-global print (#282)
 
 # =============================================================================
-# other roots — projected residual ≈137 after #274/#279/#295
-#   annexB ≈55 | staging ≈14 | intl402 68 | harness 0
+# other roots
 # =============================================================================
 
-# annexB — RegExp legacy + function-code (proven ENGINE_ALLOW).
-# Do NOT list annexB/language/comments/ (Amber #274).
-# Pruned unused: eval-code/, global-code/, expressions/, statements/, literals/.
-annexB/built-ins/RegExp/
-annexB/language/function-code/
+# annexB function-code / block-level function semantics (V8) [2 files / 2 modes]
+annexB/language/function-code/block-decl-func-skip-arguments.js
+annexB/language/function-code/block-decl-nested-blocks-with-fun-decl.js
 
-# intl402 — full root V8/ICU (68); no Amber host cut
-intl402/
+# intl402 — V8/ICU data and canonicalization (time zones, Locale `-yes` values, calendars, DurationFormat separators, per-realm fallback symbol) [34 files / 68 modes]
+intl402/DateTimeFormat/canonicalize-timezone.js
+intl402/DateTimeFormat/canonicalize-utc-timezone.js
+intl402/DateTimeFormat/constructor-options-calendar-islamic-fallback.js
+intl402/DateTimeFormat/offset-timezone-no-unicode-minus-sign.js
+intl402/DateTimeFormat/prototype/format/timedatestyle-en.js
+intl402/DateTimeFormat/prototype/formatToParts/era.js
+intl402/DateTimeFormat/prototype/resolvedOptions/hourCycle-default.js
+intl402/DateTimeFormat/timezone-case-insensitive.js
+intl402/DateTimeFormat/timezone-legacy-non-iana.js
+intl402/DateTimeFormat/timezone-not-canonicalized.js
+intl402/DurationFormat/prototype/format/digital-style-with-hours-display-auto-with-zero-hour.js
+intl402/DurationFormat/prototype/format/precision-exact-mathematical-values.js
+intl402/FallbackSymbol/per-realm.js
+intl402/Intl/getCanonicalLocales/unicode-ext-canonicalize-yes-to-true.js
+intl402/Intl/supportedValuesOf/calendars-required-by-intl-era-monthcode.js
+intl402/Intl/supportedValuesOf/timeZones-include-non-continental.js
+intl402/Locale/constructor-options-firstDayOfWeek-valid.js
+intl402/Locale/constructor-unicode-extension-uvalue-yes.js
+intl402/Locale/prototype/calendar/canonicalize-case.js
+intl402/Locale/prototype/collation/canonicalize-case.js
+intl402/Locale/prototype/firstDayOfWeek/valid-id.js
+intl402/Locale/prototype/firstDayOfWeek/valid-options.js
+intl402/Locale/prototype/getCollations/preferred-from-unicode-extension-true-empty.js
+intl402/Locale/prototype/getHourCycles/region-priority.js
+intl402/Locale/prototype/getHourCycles/subdivision-region.js
+intl402/Locale/prototype/getNumberingSystems/preferred-from-unicode-extension-true-empty.js
+intl402/Locale/prototype/getTextInfo/language-subtag-with-more-than-three-letters.js
+intl402/Locale/prototype/getTextInfo/script-metadata-rtl-is-unknown.js
+intl402/Locale/prototype/getTextInfo/script-metadata-unlisted-language-script-is-rtl.js
+intl402/Locale/prototype/getTextInfo/script-subtag-missing.js
+intl402/Locale/prototype/getTextInfo/script-unregistered-or-privateuse.js
+intl402/Locale/prototype/numberingSystem/canonicalize-case.js
+intl402/String/prototype/toLocaleLowerCase/validates-all-locale-identifiers.js
+intl402/String/prototype/toLocaleUpperCase/validates-all-locale-identifiers.js
 
-# staging SM residual ≈14 after #279 detach + #295 SM-strict (−13).
-# Exact engine files only (Node also FAIL). Do NOT list staging/sm/ wholesale —
-# that would cover Amber detach (#279) and staging/sm/strict (#295) before land.
-# Evidence: internal/test262-staging-residual-amber-scout.md
+# staging/sm — SpiderMonkey-imported cases V8 fails (earlier triage recorded Node also FAIL) [8 files / 13 modes]
+staging/sm/Function/function-caller-restrictions.js
+staging/sm/TypedArray/seal-and-freeze.js
+staging/sm/TypedArray/test-integrity-level.js
 staging/sm/class/superCallOrder.js
 staging/sm/class/superPropOrdering.js
+staging/sm/eval/redeclared-arguments-in-param-expression-eval.js
 staging/sm/expressions/short-circuit-compound-assignment-property-key-evaluation.js
 staging/sm/statements/property-reference-self-assignment.js
-staging/sm/TypedArray/test-integrity-level.js
-staging/sm/TypedArray/seal-and-freeze.js
-staging/sm/Function/function-caller-restrictions.js
-staging/sm/PrivateName/modify-non-extensible.js
-staging/sm/eval/redeclared-arguments-in-param-expression-eval.js
+

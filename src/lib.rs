@@ -40,6 +40,7 @@ pub mod performance_reporter;
 // pub mod monitor;
 
 pub mod agent; // Tool export, JSON-RPC session, MCP stdio
+pub mod engine_shims; // legacy-regexp accessors + native-source mask for host polyfills
 pub mod event_loop;
 pub mod https_serve; // `amber serve` / `amber serve --https` HTTP/1.1 framing (G41 / G7)
 pub mod isolate_prewarmer; // Modern Isolate pre-warming and pool system
@@ -323,6 +324,9 @@ pub fn initialize_v8() -> Result<()> {
             "--invocation-count-for-osr=32".to_string(), // 极速 TurboFan OSR
             "--invocation-count-for-turbofan=64".to_string(), // 极速跃升至 TurboFan 顶级 JIT
         ];
+        // proposal-nonextensible-applies-to-private: non-extensible objects reject new
+        // private fields (the pinned test262 asserts this).
+        v8_flags.push("--js-nonextensible-applies-to-private".to_string());
         if let Ok(extra) = std::env::var("V8_FLAGS") {
             v8_flags.push(extra);
         }
