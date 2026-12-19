@@ -40,6 +40,7 @@ pub mod performance_reporter;
 // pub mod monitor;
 
 pub mod agent; // Tool export, JSON-RPC session, MCP stdio
+pub mod engine_shims; // legacy-regexp accessors + native-source mask for host polyfills
 pub mod event_loop;
 pub mod https_serve; // `amber serve` / `amber serve --https` HTTP/1.1 framing (G41 / G7)
 pub mod isolate_prewarmer; // Modern Isolate pre-warming and pool system
@@ -94,7 +95,7 @@ pub mod ffi; // Native zero-dependency C ABI foreign function interface (amber:f
 pub mod grammar; // Streaming Structured JSON & LLM Token Grammar Engine (amber:grammar)
 pub mod kv; // Embedded Persistent Key-Value & Durable State Engine (amber:kv)
 pub mod memory; // Memory management
-pub mod napi; // Experimental N-API host: hello + arg/return patterns (not full ABI)
+pub mod napi; // Experimental N-API host (V8-backed; remaining gaps in docs/CURRENT_SCOPE.md)
 pub mod pool; // High-density multi-tenant IsolatePool for serverless & multi-agent execution (amber:pool)
 pub mod repl; // Enhanced interactive REPL
 pub mod replay; // Deterministic Agent Replay engine (amber:replay)
@@ -323,6 +324,9 @@ pub fn initialize_v8() -> Result<()> {
             "--invocation-count-for-osr=32".to_string(), // 极速 TurboFan OSR
             "--invocation-count-for-turbofan=64".to_string(), // 极速跃升至 TurboFan 顶级 JIT
         ];
+        // proposal-nonextensible-applies-to-private: non-extensible objects reject new
+        // private fields (the pinned test262 asserts this).
+        v8_flags.push("--js-nonextensible-applies-to-private".to_string());
         if let Ok(extra) = std::env::var("V8_FLAGS") {
             v8_flags.push(extra);
         }

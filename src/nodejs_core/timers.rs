@@ -62,11 +62,6 @@ fn forget_owned_timer(timer_id: u64) {
     });
 }
 
-/// True when `timer_id` was scheduled by the current thread.
-fn owns_timer(timer_id: u64) -> bool {
-    OWNED_TIMER_IDS.with(|ids| ids.borrow().contains(&timer_id))
-}
-
 /// Snapshot of the current thread's timer IDs.
 ///
 /// Callers take this before locking `TIMER_METADATA` so the two are never held
@@ -1010,9 +1005,13 @@ pub fn clear_all_timers() {
 /// v0.3.256: Clear all timer callbacks - must be called before Isolate is disposed
 /// This clears V8 Global handles to prevent "Handle hosted by disposed Isolate" errors
 pub fn clear_all_timer_callbacks() {
+    // Callback storage is process-wide like the metadata registry: only drop the
+    // callbacks this thread's isolate owns, otherwise a finishing runtime wipes
+    // the callbacks of timers other threads' isolates are still waiting on.
+    let owned = owned_timer_ids();
     let mut storage = TIMER_CALLBACKS.lock().unwrap();
-    storage.callbacks.clear();
-    storage.args.clear();
+    storage.callbacks.retain(|id, _| !owned.contains(id));
+    storage.args.retain(|id, _| !owned.contains(id));
 
     IMMEDIATE_CALLBACKS.with(|s| s.borrow_mut().clear_all());
 }
@@ -1086,12 +1085,43 @@ pub fn execute_timer_callback(scope: &mut v8::PinScope, timer_id: u64) -> bool {
     }
 }
 
+/// IDs registered by other threads' isolates (known to the metadata registry
+/// but not owned by the current thread).
+fn foreign_timer_ids() -> HashSet<u64> {
+    let owned = owned_timer_ids();
+    match TIMER_METADATA.lock() {
+        Ok(metadata) => metadata
+            .keys()
+            .filter(|id| !owned.contains(id))
+            .copied()
+            .collect(),
+        Err(_) => HashSet::new(),
+    }
+}
+
+/// True when a fired timer this thread may run is waiting in the shared queue.
+pub fn has_fired_timers_for_current_thread() -> bool {
+    let manager = get_async_timer_manager();
+    if !manager.has_fired_timers() {
+        return false;
+    }
+    manager.has_fired_timers_excluding(&foreign_timer_ids())
+}
+
+/// Take the fired timers this thread may run, leaving other threads' timers queued.
+pub fn poll_fired_timers_for_current_thread() -> Vec<u64> {
+    let manager = get_async_timer_manager();
+    if !manager.has_fired_timers() {
+        return Vec::new();
+    }
+    manager.poll_fired_timers_excluding(&foreign_timer_ids())
+}
+
 /// v0.3.249: Execute all fired timer callbacks
 /// Called from V8 main thread event loop
 /// v0.3.261: Timer IDs now include epoch offset, so no epoch check needed
 pub fn execute_fired_timers(scope: &mut v8::PinScope) {
-    let timer_manager = get_async_timer_manager();
-    let fired_timers = timer_manager.poll_fired_timers();
+    let fired_timers = poll_fired_timers_for_current_thread();
 
     for timer_id in fired_timers {
         let timer_is_active = {
@@ -1100,14 +1130,6 @@ pub fn execute_fired_timers(scope: &mut v8::PinScope) {
         };
         if !timer_is_active {
             let _ = remove_timer_callback(timer_id);
-            continue;
-        }
-
-        // The fired queue is process-wide. A callback belongs to the isolate of
-        // the thread that scheduled it, so hand foreign timers back instead of
-        // invoking their V8 handles on this isolate.
-        if !owns_timer(timer_id) {
-            timer_manager.mark_timer_fired(timer_id);
             continue;
         }
 

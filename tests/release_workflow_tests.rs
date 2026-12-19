@@ -1089,6 +1089,55 @@ fn homebrew_updater_writes_nonzero_sha256_and_refuses_zeros() {
 }
 
 #[test]
+fn homebrew_updater_tolerates_missing_macos_archives_while_macos_ci_is_disabled() {
+    let script =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/update_homebrew_formula.py");
+    let formula_src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Formula/amber.rb");
+    let dir = tempfile::tempdir().unwrap();
+    let release = dir.path().join("release");
+    fs::create_dir_all(&release).unwrap();
+    let formula = dir.path().join("amber.rb");
+    fs::copy(&formula_src, &formula).unwrap();
+
+    let version = "1.11.0";
+    for target in ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"] {
+        fs::write(
+            release.join(format!("amber-v{version}-{target}.tar.gz")),
+            format!("dummy-{target}-payload"),
+        )
+        .unwrap();
+    }
+    let run = |release: &PathBuf| {
+        Command::new("python3")
+            .args([
+                script.to_str().unwrap(),
+                "--formula",
+                formula.to_str().unwrap(),
+                "--release-dir",
+                release.to_str().unwrap(),
+                "--version",
+                version,
+                "--write",
+            ])
+            .output()
+            .expect("update_homebrew_formula.py")
+    };
+    let output = run(&release);
+    assert!(
+        output.status.success(),
+        "Linux-only release must still update the formula: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let missing_linux = dir.path().join("empty");
+    fs::create_dir_all(&missing_linux).unwrap();
+    assert!(
+        !run(&missing_linux).status.success(),
+        "missing Linux archives must still fail closed"
+    );
+}
+
+#[test]
 fn winget_manifest_installer_url_uses_windows_zip() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("manifests/winget/zh30.amber.yaml");
     let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));

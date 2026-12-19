@@ -1109,7 +1109,13 @@ pub fn setup_http_api(
             if (code === 204 || code === 304 || (code >= 100 && code <= 199)) {
                 this._hasBody = false;
             }
+            // Node keeps the serialized head in `_header` once headers are
+            // committed; light-my-request >= 6.8.2 gates `_implicitHeader()` on it.
+            this._header = 'HTTP/1.1 ' + this.statusCode + ' ' + (this.statusMessage || '') + '\r\n\r\n';
             return this;
+        };
+        ServerResponse.prototype._implicitHeader = function() {
+            this.writeHead(this.statusCode);
         };
         ServerResponse.prototype.getHeaderNames = function() {
             return this.headers ? Object.keys(this.headers) : [];
@@ -1312,8 +1318,8 @@ pub fn setup_http_api(
             const res = new FastServerResponse(req, connId);
             if (typeof globalThis._httpServerRequestHandler === 'function') {
                 globalThis._httpServerRequestHandler(req, res);
-                if (body && typeof req.emit === 'function') {
-                    req.emit('data', body);
+                if (typeof req.emit === 'function') {
+                    if (body) req.emit('data', body);
                     req.emit('end');
                 }
                 return res;
@@ -1503,11 +1509,10 @@ fn tls_config_from_server_object(
     if cert.is_empty() || key.is_empty() {
         return None;
     }
-    match load_tls_material(&cert, &key) {
-        Ok(cert_material) => Some(create_tls_server_config(
-            &cert_material,
-            &HttpsServerConfig::default(),
-        )),
+    match load_tls_material(&cert, &key)
+        .and_then(|material| try_create_tls_server_config_http11(&material))
+    {
+        Ok(config) => Some(config),
         Err(error) => {
             eprintln!("[Amber] Failed to load TLS certificate: {error}");
             None
@@ -1756,6 +1761,22 @@ fn http_server_close_callback(
 
     // 打印关闭信息
     eprintln!("[Amber] HTTP Server closed");
+
+    // Node: `close(cb)` registers `cb` for 'close', which fires asynchronously.
+    let finish_src = "(function (srv, cb) { process.nextTick(function () { \
+        if (typeof cb === 'function' && typeof srv.once === 'function') srv.once('close', cb); \
+        if (typeof srv.emit === 'function') srv.emit('close'); \
+        else if (typeof cb === 'function') cb.call(srv); }); })";
+    if let Some(src) = v8::String::new(scope, finish_src) {
+        if let Some(script) = v8::Script::compile(scope, src, None) {
+            if let Some(func_val) = script.run(scope) {
+                if let Ok(func) = v8::Local::<v8::Function>::try_from(func_val) {
+                    let recv = v8::undefined(scope);
+                    let _ = func.call(scope, recv.into(), &[this.into(), args.get(0)]);
+                }
+            }
+        }
+    }
 
     retval.set(this.into());
 }
@@ -3847,6 +3868,121 @@ fn should_keep_alive(headers: &HashMap<String, String>, http_version: &str) -> b
     }
 }
 
+const MAX_REQUEST_BODY_BYTES: usize = 128 * 1024 * 1024;
+
+/// Decodes a complete chunked body; `None` while more bytes are needed.
+fn decode_chunked_body(raw: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    loop {
+        let line_end = raw[pos..].windows(2).position(|w| w == b"\r\n")? + pos;
+        let size_text = std::str::from_utf8(&raw[pos..line_end]).ok()?;
+        let size_text = size_text.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_text, 16).ok()?;
+        pos = line_end + 2;
+        if size == 0 {
+            loop {
+                let end = raw[pos..].windows(2).position(|w| w == b"\r\n")? + pos;
+                let empty = end == pos;
+                pos = end + 2;
+                if empty {
+                    return Some(out);
+                }
+            }
+        }
+        if raw.len() < pos + size + 2 {
+            return None;
+        }
+        out.extend_from_slice(&raw[pos..pos + size]);
+        pos += size + 2;
+    }
+}
+
+/// Reads the rest of a request body (`Content-Length` or chunked) so handlers see the whole
+/// payload instead of only the bytes that arrived with the header packet.
+async fn complete_request_body(
+    stream: &mut TokioServerIo,
+    data: &mut Vec<u8>,
+    buf: &mut [u8],
+) -> bool {
+    let Some(head_end) = find_crlf_crlf(data) else {
+        return true;
+    };
+    let head_text = String::from_utf8_lossy(&data[..head_end]).to_string();
+    let mut content_length: Option<usize> = None;
+    let mut chunked = false;
+    let mut expect_continue = false;
+    for line in head_text.split("\r\n").skip(1) {
+        if let Some((name, value)) = line.split_once(':') {
+            let value = value.trim();
+            match name.trim().to_ascii_lowercase().as_str() {
+                "content-length" => content_length = value.parse::<usize>().ok(),
+                "transfer-encoding" => chunked = value.to_ascii_lowercase().contains("chunked"),
+                "expect" => expect_continue = value.eq_ignore_ascii_case("100-continue"),
+                _ => {}
+            }
+        }
+    }
+    let body_start = head_end + 4;
+    if !chunked
+        && content_length
+            .map(|n| data.len() - body_start >= n)
+            .unwrap_or(true)
+    {
+        return true;
+    }
+    if expect_continue && data.len() == body_start {
+        if stream
+            .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+            .await
+            .is_err()
+        {
+            return false;
+        }
+    }
+    if chunked {
+        loop {
+            if let Some(body) = decode_chunked_body(&data[body_start..]) {
+                let mut rebuilt = Vec::with_capacity(head_end + 32 + body.len());
+                for line in head_text.split("\r\n") {
+                    let lower = line.to_ascii_lowercase();
+                    if lower.starts_with("transfer-encoding:")
+                        || lower.starts_with("content-length:")
+                    {
+                        continue;
+                    }
+                    rebuilt.extend_from_slice(line.as_bytes());
+                    rebuilt.extend_from_slice(b"\r\n");
+                }
+                rebuilt.extend_from_slice(
+                    format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes(),
+                );
+                rebuilt.extend_from_slice(&body);
+                *data = rebuilt;
+                return true;
+            }
+            if data.len() > MAX_REQUEST_BODY_BYTES {
+                return false;
+            }
+            match stream.read(buf).await {
+                Ok(0) | Err(_) => return false,
+                Ok(n) => data.extend_from_slice(&buf[..n]),
+            }
+        }
+    }
+    let want = content_length.unwrap_or(0);
+    if want > MAX_REQUEST_BODY_BYTES {
+        return false;
+    }
+    while data.len() - body_start < want {
+        match stream.read(buf).await {
+            Ok(0) | Err(_) => return false,
+            Ok(n) => data.extend_from_slice(&buf[..n]),
+        }
+    }
+    true
+}
+
 /// 基于 Tokio 异步任务处理 HTTP 连接（全异步非阻塞 + Keep-Alive 复用）
 async fn handle_tokio_connection(mut stream: TokioServerIo, _server_state: Arc<HttpServerState>) {
     const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -3903,6 +4039,10 @@ async fn handle_tokio_connection(mut stream: TokioServerIo, _server_state: Arc<H
         }
 
         if connection_close || request_data.is_empty() {
+            break;
+        }
+
+        if !complete_request_body(&mut stream, &mut request_data, &mut buffer).await {
             break;
         }
 
@@ -4352,13 +4492,16 @@ pub fn extract_http_response_from_res_fast<'a>(
         }
     }
 
-    if !response_headers.contains_key("Content-Type") {
+    let has_header = |headers: &HashMap<String, String>, name: &str| {
+        headers.keys().any(|k| k.eq_ignore_ascii_case(name))
+    };
+    if !has_header(&response_headers, "Content-Type") {
         response_headers.insert(
             "Content-Type".to_string(),
             "text/plain; charset=utf-8".to_string(),
         );
     }
-    if !response_headers.contains_key("Content-Length") {
+    if !has_header(&response_headers, "Content-Length") {
         response_headers.insert("Content-Length".to_string(), body_bytes.len().to_string());
     }
 

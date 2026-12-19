@@ -828,7 +828,8 @@ def self_test() -> None:
     assert any(p.startswith("language/expressions/assignment") for p in seed)
     assert any(p.startswith("built-ins/Error/prototype/stack") for p in seed)
     assert any(p.startswith("intl402") for p in seed)
-    assert any(p.startswith("annexB/built-ins/RegExp") for p in seed)
+    assert not any(p.startswith("annexB/built-ins/RegExp") for p in seed), "legacy RegExp accessors are shimmed by engine_shims"
+    assert any(p.startswith("annexB/language/function-code") for p in seed)
     assert any(p.startswith("staging/sm") for p in seed)
     assert not any("allKeyed" in p for p in seed), "keyed polyfill #287 — not in primary seed"
     assert not any("language/comments" in p for p in seed)

@@ -36,17 +36,30 @@ fn amber_test_coverage_writes_real_execution_lcov() {
     let dir = tempdir().unwrap();
     let test_js = dir.path().join("cov.test.js");
     std::fs::write(
-        &test_js,
+        dir.path().join("helpers.js"),
         r#"
-describe("coverage", () => {
-  test("hits live branch", () => {
-    expect(1 + 1).toBe(2);
-  });
-});
+function liveHelper() {
+  return 1 + 1;
+}
 
 function uncoveredHelper() {
   return 42;
 }
+
+module.exports = { liveHelper, uncoveredHelper };
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &test_js,
+        r#"
+const { liveHelper } = require("./helpers.js");
+
+describe("coverage", () => {
+  test("hits live branch", () => {
+    expect(liveHelper()).toBe(2);
+  });
+});
 "#,
     )
     .unwrap();
@@ -71,6 +84,14 @@ function uncoveredHelper() {
         dir.path().display()
     );
     let lcov = std::fs::read_to_string(&lcov_path).expect("read lcov");
+    assert!(
+        lcov.contains("helpers.js"),
+        "loaded module must be reported: {lcov}"
+    );
+    assert!(
+        !lcov.contains("cov.test.js"),
+        "test files themselves are excluded from coverage: {lcov}"
+    );
     assert!(lcov.contains("DA:"), "lcov must contain DA entries: {lcov}");
     assert!(
         lcov.contains(",0"),
@@ -82,8 +103,8 @@ function uncoveredHelper() {
         "at least one executed line must have hits > 0: {lcov}"
     );
     assert!(
-        stdout.contains("execution") || stdout.contains("Coverage"),
-        "summary should mention execution coverage: {stdout}"
+        stdout.contains("Coverage Report") && stdout.contains("% Branch"),
+        "terminal summary should list line/branch/function columns: {stdout}"
     );
 }
 

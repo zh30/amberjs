@@ -49,7 +49,7 @@ The repository pins its Rust toolchain in `rust-toolchain.toml`. The first build
 
 ## Release assets
 
-Each GitHub release publishes archives for Linux, macOS, and Windows, plus checksums, an SBOM, and cosign signatures. The archives are named `amber-v<version>-<target>`.
+Each GitHub release is defined to publish archives for Linux, macOS, and Windows (macOS CI is temporarily disabled for runner quota, so macOS archives are not currently verified), plus checksums, an SBOM, and cosign signatures. The archives are named `amber-v<version>-<target>`.
 
 ## Other channels
 

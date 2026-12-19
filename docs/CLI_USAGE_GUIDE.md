@@ -107,9 +107,9 @@ amber test examples/testing --parallel
 amber test examples/testing/math.test.js --coverage
 ```
 
-`--parallel` 按**测试文件**并行：每个 worker 线程持有独立 V8 isolate（与 `amber run --workers` 同模型）。单文件时并行无额外效果。`--bail` 在并行模式下通过共享停止标志尽量停止后续文件。
+`--parallel`（Experimental）按**测试用例**并行：先收集每个文件的用例列表，再让每个未跳过的用例在独立的 V8 isolate（parallel 线程池，`AMBER_TEST_WORKERS` 可覆盖线程数）中运行。报告缓冲后按「文件排序 + 声明顺序」确定性输出，每个用例的 `console.*` 与 `process.stdout/stderr.write` 输出随用例回放；`--bail` 只报告到首个失败用例为止。`beforeAll`/`afterAll` 在每个用例 isolate 中各执行一次；进程级全局状态（cwd、env、文件、端口）仍被并发用例共享；`--update-snapshots` 回退为文件级并行。
 
-`--coverage` 对测试文件做 oxc 语句插桩后收集**真实执行命中**，写出终端摘要和 `coverage/lcov.info`。未执行的插桩行记为 `DA:line,0`（不再伪造 hit=1）。当前范围是被执行的测试文件本身，不自动覆盖其 `require`/`import` 依赖图。
+`--coverage`（Experimental）用 oxc 对运行期加载的 JS/TS/ESM/CJS 模块插桩，产生真实的**行 / 分支 / 函数**覆盖率，写出终端摘要、`coverage/lcov.info`（`DA`/`BRDA`/`FN`/`FNDA` 及 `LF/LH/BRF/BRH/FNF/FNH`）与 `coverage/coverage-summary.json`。仅报告运行中实际加载的模块；测试文件、`node_modules` 与工作目录之外的文件被排除；未被加载的文件不会出现在报告中。
 
 `--update-snapshots` 会更新 file-mode 的 `expect(value).toMatchSnapshot()`，也会为缺失或不匹配的 `expect(value).toMatchInlineSnapshot()` 写回测试源文件。file snapshot 位于测试文件同目录的 `__snapshots__/<test-file>.snap`；snapshot 文件读取/写入和 inline snapshot 源文件写入都会进入文件系统权限 broker。
 

@@ -232,9 +232,12 @@ impl ResourceBroker {
                 ResourceId::Url(_)
             )
         ) {
-            if let Some(host_rule) =
-                network_host_rule(kind.clone(), action.clone(), normalized_resource)
-            {
+            // `host:port` is narrower than the bare host rule, so check it first.
+            let scoped_rules = [
+                network_host_port_rule(kind.clone(), action.clone(), normalized_resource),
+                network_host_rule(kind.clone(), action.clone(), normalized_resource),
+            ];
+            for host_rule in scoped_rules.into_iter().flatten() {
                 if self.deny_rules.contains(&host_rule) {
                     return PermissionDecision::Deny;
                 }
@@ -315,6 +318,27 @@ fn network_host_rule(
         kind,
         action,
         resource: ResourceId::Name(host),
+    })
+}
+
+/// `--allow-net 127.0.0.1:8080` / `--allow-listen host:port` rules, matched
+/// against URL resources by host plus (explicit or scheme-default) port.
+/// `--sandbox=strict` derives Landlock TCP ports from the same spelling.
+fn network_host_port_rule(
+    kind: PermissionKind,
+    action: PermissionAction,
+    resource: &ResourceId,
+) -> Option<PermissionRule> {
+    let ResourceId::Url(url) = resource else {
+        return None;
+    };
+    let parsed = url::Url::parse(url).ok()?;
+    let host = parsed.host_str()?;
+    let port = parsed.port_or_known_default()?;
+    Some(PermissionRule {
+        kind,
+        action,
+        resource: ResourceId::Name(format!("{host}:{port}")),
     })
 }
 
@@ -597,5 +621,35 @@ mod tests {
             ),
             PermissionDecision::Deny
         );
+    }
+
+    #[test]
+    fn host_port_allow_matches_url_with_that_port_only() {
+        let mut broker = ResourceBroker::default();
+        broker.deny_all();
+        broker.allow(
+            PermissionKind::Network,
+            PermissionAction::Connect,
+            ResourceId::Name("127.0.0.1:8080".to_string()),
+        );
+        broker.allow(
+            PermissionKind::Network,
+            PermissionAction::Connect,
+            ResourceId::Name("example.com:443".to_string()),
+        );
+        let decide = |url: &str| {
+            broker.decide(
+                PermissionKind::Network,
+                PermissionAction::Connect,
+                &ResourceId::Url(url.to_string()),
+            )
+        };
+        assert_eq!(decide("tcp://127.0.0.1:8080"), PermissionDecision::Allow);
+        assert_eq!(decide("tcp://127.0.0.1:9090"), PermissionDecision::Deny);
+        assert_eq!(
+            decide("https://example.com/path"),
+            PermissionDecision::Allow
+        );
+        assert_eq!(decide("http://example.com/path"), PermissionDecision::Deny);
     }
 }

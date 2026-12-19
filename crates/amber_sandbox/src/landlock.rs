@@ -1,9 +1,11 @@
 //! Linux Landlock LSM helpers for fail-closed filesystem isolation.
 //!
-//! This module applies an OS-level deny-by-default filesystem ruleset. It is
-//! Linux-only. Network / env / process isolation remain the caller's
-//! responsibility (Amber's permission broker today). Seatbelt and eBPF are
-//! out of scope here.
+//! This module applies an OS-level deny-by-default ruleset. It is Linux-only.
+//! Filesystem rights use Landlock ABI >= 1. TCP `bind` / `connect` port rules
+//! use Landlock ABI >= 4 and are opt-in via [`LandlockPolicy::net`]. Env /
+//! process isolation and UDP / unix-socket / hostname-level network filtering
+//! remain the caller's responsibility (Amber's permission broker today).
+//! Seatbelt and eBPF are out of scope here.
 
 use std::path::{Path, PathBuf};
 
@@ -24,15 +26,38 @@ pub struct LandlockPathRule {
     pub optional: bool,
 }
 
+/// First Landlock ABI that can restrict TCP `bind` / `connect` by port.
+pub const LANDLOCK_NET_MIN_ABI: i64 = 4;
+
+/// TCP ports the process may still use once the ruleset is installed.
+///
+/// Landlock filters by port only (no host / address), so hostname scoping stays
+/// with the permission broker. A policy with empty port lists denies every TCP
+/// `bind` and `connect`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct LandlockNetPolicy {
+    pub connect_ports: Vec<u16>,
+    pub bind_ports: Vec<u16>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct LandlockPolicy {
     pub paths: Vec<LandlockPathRule>,
+    /// `Some` handles TCP bind/connect (deny-by-default). Requires ABI >= 4;
+    /// on older kernels [`apply`] returns an error instead of silently
+    /// skipping the network layer.
+    pub net: Option<LandlockNetPolicy>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LandlockStatus {
     /// Ruleset installed; further opens outside the allowlist fail with EACCES.
-    Applied { abi: i64, rule_count: usize },
+    Applied {
+        abi: i64,
+        rule_count: usize,
+        /// True when the TCP bind/connect ruleset was installed (ABI >= 4).
+        net_enforced: bool,
+    },
     /// Not Linux, or kernel / container lacks Landlock.
     Unsupported { reason: String },
     /// Caller asked not to enforce (for example `AMBER_LANDLOCK=0`).
@@ -58,6 +83,9 @@ mod linux {
     const SYS_LANDLOCK_RESTRICT_SELF: libc::c_long = 446;
     const LANDLOCK_CREATE_RULESET_VERSION: libc::c_uint = 1 << 0;
     const LANDLOCK_RULE_PATH_BENEATH: libc::c_uint = 1;
+    const LANDLOCK_RULE_NET_PORT: libc::c_uint = 2;
+    const ACCESS_NET_BIND_TCP: u64 = 1 << 0;
+    const ACCESS_NET_CONNECT_TCP: u64 = 1 << 1;
     const PR_SET_NO_NEW_PRIVS: libc::c_int = 38;
 
     const ACCESS_FS_EXECUTE: u64 = 1 << 0;
@@ -138,6 +166,33 @@ mod linux {
         parent_fd: i32,
     }
 
+    #[repr(C)]
+    struct LandlockNetPortAttr {
+        allowed_access: u64,
+        port: u64,
+    }
+
+    fn add_net_port_rule(ruleset_fd: i32, port: u16, access: u64) -> Result<(), String> {
+        let attr = LandlockNetPortAttr {
+            allowed_access: access,
+            port: u64::from(port),
+        };
+        let ret = unsafe {
+            syscall4(
+                SYS_LANDLOCK_ADD_RULE,
+                ruleset_fd as libc::c_ulong,
+                LANDLOCK_RULE_NET_PORT as libc::c_ulong,
+                &attr as *const _ as libc::c_ulong,
+                0,
+            )
+        };
+        if ret != 0 {
+            let err = io::Error::last_os_error();
+            return Err(format!("landlock_add_rule(net port {port}) failed: {err}"));
+        }
+        Ok(())
+    }
+
     unsafe fn syscall3(
         n: libc::c_long,
         a1: libc::c_ulong,
@@ -169,7 +224,7 @@ mod linux {
         if ret >= 0 {
             return Ok(ret as i64);
         }
-        let err = io::Error::from_raw_os_error(-ret as i32);
+        let err = io::Error::last_os_error();
         Err(format!("landlock ABI probe failed: {err}"))
     }
 
@@ -209,11 +264,12 @@ mod linux {
                 0,
             )
         };
+        let add_err = io::Error::last_os_error();
         unsafe {
             libc::close(parent_fd);
         }
         if ret != 0 {
-            let err = io::Error::from_raw_os_error(-ret as i32);
+            let err = add_err;
             return Err(format!(
                 "landlock_add_rule({}) failed: {err}",
                 path.display()
@@ -262,10 +318,22 @@ mod linux {
             }
         };
 
+        if policy.net.is_some() && abi < LANDLOCK_NET_MIN_ABI {
+            return Err(LandlockError::Message(format!(
+                "TCP bind/connect restriction needs Landlock ABI >= {LANDLOCK_NET_MIN_ABI} \
+                 (Linux 6.7+); this kernel reports ABI {abi}"
+            )));
+        }
+
         let handled = handled_access_fs(abi);
+        let handled_net = if policy.net.is_some() {
+            ACCESS_NET_BIND_TCP | ACCESS_NET_CONNECT_TCP
+        } else {
+            0
+        };
         let attr = LandlockRulesetAttr {
             handled_access_fs: handled,
-            handled_access_net: 0,
+            handled_access_net: handled_net,
         };
         let ruleset_fd = unsafe {
             syscall3(
@@ -276,7 +344,7 @@ mod linux {
             )
         };
         if ruleset_fd < 0 {
-            let err = io::Error::from_raw_os_error(-ruleset_fd as i32);
+            let err = io::Error::last_os_error();
             return Ok(LandlockStatus::Unsupported {
                 reason: format!("landlock_create_ruleset: {err}"),
             });
@@ -284,6 +352,22 @@ mod linux {
         let ruleset_fd = ruleset_fd as i32;
 
         let mut rule_count = 0usize;
+        if let Some(net) = &policy.net {
+            let ports = net
+                .connect_ports
+                .iter()
+                .map(|p| (*p, ACCESS_NET_CONNECT_TCP))
+                .chain(net.bind_ports.iter().map(|p| (*p, ACCESS_NET_BIND_TCP)));
+            for (port, access) in ports {
+                if let Err(e) = add_net_port_rule(ruleset_fd, port, access) {
+                    unsafe {
+                        libc::close(ruleset_fd);
+                    }
+                    return Err(LandlockError::Message(e));
+                }
+                rule_count += 1;
+            }
+        }
         let mut paths: Vec<LandlockPathRule> = policy
             .paths
             .iter()
@@ -356,17 +440,22 @@ mod linux {
                 0,
             )
         };
+        let restrict_err = io::Error::last_os_error();
         unsafe {
             libc::close(ruleset_fd);
         }
         if ret != 0 {
-            let err = io::Error::from_raw_os_error(-ret as i32);
+            let err = restrict_err;
             return Err(LandlockError::Message(format!(
                 "landlock_restrict_self failed: {err}"
             )));
         }
 
-        Ok(LandlockStatus::Applied { abi, rule_count })
+        Ok(LandlockStatus::Applied {
+            abi,
+            rule_count,
+            net_enforced: policy.net.is_some(),
+        })
     }
 }
 
@@ -440,6 +529,7 @@ mod tests {
                     access: LandlockFsAccess::Read,
                     optional: false,
                 }],
+                net: None,
             };
             match apply(&policy) {
                 Ok(LandlockStatus::Applied { .. }) => {}
@@ -472,5 +562,124 @@ mod tests {
         assert_eq!(waited, child);
         let code = libc::WEXITSTATUS(status);
         assert_eq!(code, 0, "child exit {code}");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn run_in_child(f: impl FnOnce() -> i32) -> i32 {
+        let child = unsafe { libc::fork() };
+        assert!(child >= 0, "fork failed");
+        if child == 0 {
+            let code = f();
+            unsafe { libc::_exit(code) };
+        }
+        let mut status = 0;
+        let waited = unsafe { libc::waitpid(child, &mut status, 0) };
+        assert_eq!(waited, child);
+        libc::WEXITSTATUS(status)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn is_eacces<T>(r: std::io::Result<T>) -> bool {
+        matches!(r, Err(e) if e.raw_os_error() == Some(libc::EACCES))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn landlock_net_denies_tcp_connect_and_bind_outside_ports() {
+        use std::net::{TcpListener, TcpStream};
+
+        match probe_abi() {
+            Ok(abi) if abi >= LANDLOCK_NET_MIN_ABI => {}
+            other => {
+                eprintln!("skip: Landlock net needs ABI >= 4, got {other:?}");
+                return;
+            }
+        }
+        let allowed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let denied = TcpListener::bind("127.0.0.1:0").unwrap();
+        let allowed_port = allowed.local_addr().unwrap().port();
+        let denied_port = denied.local_addr().unwrap().port();
+        let bind_probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let bind_port = bind_probe.local_addr().unwrap().port();
+        drop(bind_probe);
+
+        let connect_code = run_in_child(|| {
+            let policy = LandlockPolicy {
+                paths: vec![],
+                net: Some(LandlockNetPolicy {
+                    connect_ports: vec![allowed_port],
+                    bind_ports: vec![],
+                }),
+            };
+            match apply(&policy) {
+                Ok(LandlockStatus::Applied {
+                    net_enforced: true, ..
+                }) => {}
+                _ => return 2,
+            }
+            if TcpStream::connect(("127.0.0.1", allowed_port)).is_err() {
+                return 3;
+            }
+            if !is_eacces(TcpStream::connect(("127.0.0.1", denied_port))) {
+                return 4;
+            }
+            if !is_eacces(TcpListener::bind(("127.0.0.1", 0))) {
+                return 5;
+            }
+            0
+        });
+        assert_eq!(connect_code, 0, "connect-policy child exit {connect_code}");
+
+        let bind_code = run_in_child(|| {
+            let policy = LandlockPolicy {
+                paths: vec![],
+                net: Some(LandlockNetPolicy {
+                    connect_ports: vec![],
+                    bind_ports: vec![bind_port],
+                }),
+            };
+            match apply(&policy) {
+                Ok(LandlockStatus::Applied {
+                    net_enforced: true, ..
+                }) => {}
+                _ => return 2,
+            }
+            if TcpListener::bind(("127.0.0.1", bind_port)).is_err() {
+                return 3;
+            }
+            if !is_eacces(TcpListener::bind(("127.0.0.1", 0))) {
+                return 4;
+            }
+            if !is_eacces(TcpStream::connect(("127.0.0.1", allowed_port))) {
+                return 5;
+            }
+            0
+        });
+        assert_eq!(bind_code, 0, "bind-policy child exit {bind_code}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn landlock_net_policy_fails_closed_when_abi_too_old() {
+        // Cannot lower the host ABI; assert the guard exists via the constant
+        // and that a net policy never reports Unsupported/Skipped silently.
+        let abi = match probe_abi() {
+            Ok(v) => v,
+            Err(_) => return,
+        };
+        if abi >= LANDLOCK_NET_MIN_ABI {
+            return;
+        }
+        let code = run_in_child(|| {
+            let policy = LandlockPolicy {
+                paths: vec![],
+                net: Some(LandlockNetPolicy::default()),
+            };
+            match apply(&policy) {
+                Err(LandlockError::Message(m)) if m.contains("ABI >= 4") => 0,
+                _ => 2,
+            }
+        });
+        assert_eq!(code, 0);
     }
 }

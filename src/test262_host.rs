@@ -96,6 +96,7 @@ fn create_realm_record<'s>(
         global.set(scope, eval_key.into(), eval_fn.into());
 
         crate::promise_await_dictionary::install(scope).map_err(|e| e.to_string())?;
+        crate::engine_shims::install(scope).map_err(|e| e.to_string())?;
     }
 
     let global_local = {

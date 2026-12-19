@@ -1,8 +1,8 @@
 //! N-API suite beyond hello: numeric args + UTF-8 string echo.
 //!
-//! Hard stop (still Non-goals): full N-API v1–v8 surface, Buffer/ArrayBuffer
-//! ownership, async work / threadsafe functions, and popular addons
-//! (better-sqlite3 / sharp / canvas). See CURRENT_SCOPE + #101.
+//! Numeric args + UTF-8 string echo. The wider surface (objects, errors, Buffers,
+//! async work, ...) is covered by `napi_full_tests.rs`; remaining gaps and popular
+//! addons (better-sqlite3 / sharp / canvas) are listed in CURRENT_SCOPE + #101.
 
 use serial_test::serial;
 use std::path::PathBuf;

@@ -24,6 +24,24 @@ struct Cli {
     command: Option<Command>,
 }
 
+#[derive(clap::ValueEnum, Clone, Copy, Debug, Eq, PartialEq)]
+enum SandboxLevel {
+    /// Permission broker deny-all plus best-effort Landlock FS (default for bare `--sandbox`).
+    On,
+    /// Fail-closed: Landlock FS + TCP net enforcement required.
+    Strict,
+}
+
+impl PermissionCliOptions {
+    fn sandbox_on(&self) -> bool {
+        self.sandbox.is_some()
+    }
+
+    fn sandbox_strict(&self) -> bool {
+        self.sandbox == Some(SandboxLevel::Strict)
+    }
+}
+
 #[derive(Args, Clone, Debug, Default)]
 struct PermissionCliOptions {
     /// Load JavaScript permission policy from a JSON file
@@ -45,9 +63,19 @@ struct PermissionCliOptions {
     /// Deny JavaScript child process execution unless explicitly allowed
     #[arg(long = "deny-run")]
     deny_run: bool,
-    /// Deny all JavaScript I/O, then overlay --allow-* / --permission-policy
-    #[arg(long = "sandbox")]
-    sandbox: bool,
+    /// Deny all JavaScript I/O, then overlay --allow-* / --permission-policy.
+    /// `--sandbox=strict` additionally requires the Linux Landlock OS layer
+    /// (filesystem + TCP bind/connect by port, ABI >= 4) and exits with an
+    /// error instead of falling back to broker-only isolation.
+    #[arg(
+        long = "sandbox",
+        value_name = "MODE",
+        value_enum,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "on"
+    )]
+    sandbox: Option<SandboxLevel>,
     /// Append ResourceBroker decisions as JSONL (kind/action/resource/decision only)
     #[arg(long = "audit-log", value_name = "PATH")]
     audit_log: Option<PathBuf>,
@@ -210,7 +238,7 @@ enum Command {
         /// Bail on first failure
         #[arg(short = 'b', long = "bail")]
         bail: bool,
-        /// Run discovered test files in parallel (one V8 isolate per worker thread)
+        /// Run test cases in parallel (one fresh V8 isolate per test case, deterministic reporting)
         #[arg(long = "parallel")]
         parallel: bool,
         /// Update missing or mismatched file snapshots
@@ -222,7 +250,7 @@ enum Command {
         /// Watch files for changes and re-run tests
         #[arg(short = 'w', long = "watch")]
         watch: bool,
-        /// Collect execution coverage (oxc-instrumented) and write coverage/lcov.info
+        /// Collect line/branch/function coverage of loaded modules; writes coverage/lcov.info and coverage-summary.json
         #[arg(long)]
         coverage: bool,
     },
@@ -563,25 +591,89 @@ fn allow_sandbox_entry_file(sandbox: bool, file: &Path) -> Result<()> {
 /// Layer Linux Landlock FS isolation under `--sandbox` after broker allows are set.
 /// No-op unless `options.sandbox` is set (session/MCP without `--sandbox` stay unrestricted).
 fn finalize_os_sandbox(options: &PermissionCliOptions, extra_read: &[&Path]) -> Result<()> {
+    if !options.sandbox_on() {
+        return Ok(());
+    }
+    let rules = effective_os_sandbox_rules(options)?;
     let request = amberjs::sandbox::OsSandboxRequest {
-        sandbox: options.sandbox,
-        allow_read: options.allow_read.clone(),
-        allow_write: options.allow_write.clone(),
+        sandbox: true,
+        strict: options.sandbox_strict(),
+        allow_read: rules.allow_read,
+        allow_write: rules.allow_write,
+        allow_net: rules.allow_net,
+        allow_listen: rules.allow_listen,
         extra_read: extra_read.iter().map(|p| p.to_path_buf()).collect(),
         audit_log: options.audit_log.clone(),
     };
     match amberjs::sandbox::apply_os_sandbox(&request)? {
-        amberjs::sandbox::OsSandboxStatus::LandlockFs { abi, rule_count } => {
-            eprintln!(
+        amberjs::sandbox::OsSandboxStatus::LandlockFs {
+            abi,
+            rule_count,
+            net,
+        } => match net {
+            Some(net) => eprintln!(
+                "amber: OS sandbox: Landlock FS enforced (ABI {abi}, {rule_count} rules); \
+                 TCP enforced (connect ports {:?}, bind ports {:?})",
+                net.connect_ports, net.bind_ports
+            ),
+            None => eprintln!(
                 "amber: OS sandbox: Landlock FS enforced (ABI {abi}, {rule_count} path rules)"
-            );
-        }
-        amberjs::sandbox::OsSandboxStatus::BrokerOnly { reason } if options.sandbox => {
+            ),
+        },
+        amberjs::sandbox::OsSandboxStatus::BrokerOnly { reason } => {
             eprintln!("amber: OS sandbox: broker-only ({reason})");
         }
-        _ => {}
+        amberjs::sandbox::OsSandboxStatus::NotRequested => {}
     }
     Ok(())
+}
+
+/// CLI flags merged with `--permission-policy` allows, as the broker sees them.
+struct EffectiveOsSandboxRules {
+    allow_read: Vec<PathBuf>,
+    allow_write: Vec<PathBuf>,
+    allow_net: Vec<String>,
+    allow_listen: Vec<String>,
+}
+
+fn effective_os_sandbox_rules(options: &PermissionCliOptions) -> Result<EffectiveOsSandboxRules> {
+    let mut rules = EffectiveOsSandboxRules {
+        allow_read: options.allow_read.clone(),
+        allow_write: options.allow_write.clone(),
+        allow_net: options.allow_net.clone(),
+        allow_listen: options.allow_listen.clone(),
+    };
+    let mut deny_net = options.deny_net;
+    if let Some(policy_path) = &options.policy {
+        let contents = std::fs::read_to_string(policy_path).map_err(|e| {
+            anyhow!(
+                "Failed to read permission policy {}: {}",
+                policy_path.display(),
+                e
+            )
+        })?;
+        let policy = parse_permission_policy(policy_path, &contents)?;
+        let base_dir = policy_path.parent().unwrap_or_else(|| Path::new("."));
+        let p = policy.permissions;
+        deny_net |= p.deny_net;
+        rules.allow_read.extend(
+            p.allow_read
+                .iter()
+                .map(|x| resolve_policy_path(base_dir, x)),
+        );
+        rules.allow_write.extend(
+            p.allow_write
+                .iter()
+                .map(|x| resolve_policy_path(base_dir, x)),
+        );
+        rules.allow_net.extend(p.allow_net);
+        rules.allow_listen.extend(p.allow_listen);
+    }
+    if deny_net {
+        rules.allow_net.clear();
+        rules.allow_listen.clear();
+    }
+    Ok(rules)
 }
 
 fn allow_sandbox_export_manifest(sandbox: bool, file: &Path) -> Result<()> {
@@ -614,7 +706,7 @@ fn agent_sandbox_read_paths(file: &Path) -> Vec<PathBuf> {
 }
 
 fn finalize_agent_os_sandbox(options: &PermissionCliOptions, file: &Path) -> Result<()> {
-    allow_sandbox_export_manifest(options.sandbox, file)?;
+    allow_sandbox_export_manifest(options.sandbox_on(), file)?;
     let paths = agent_sandbox_read_paths(file);
     let refs: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
     finalize_os_sandbox(options, &refs)
@@ -634,7 +726,7 @@ fn export_tools_cli_fail(err: impl std::fmt::Display) -> ! {
 /// inspector, watch files, or run a package.json script.
 fn run_export_tools_command(options: &PermissionCliOptions, file: &Path) -> Result<()> {
     apply_permission_cli_options(options)?;
-    allow_sandbox_entry_file(options.sandbox, file)?;
+    allow_sandbox_entry_file(options.sandbox_on(), file)?;
     finalize_agent_os_sandbox(options, file)?;
     // Metadata only. A missing path or a directory must not touch the broker,
     // and a real file must be allowed before load_export_tools reads it.
@@ -663,7 +755,7 @@ fn apply_permission_cli_options(options: &PermissionCliOptions) -> Result<()> {
         .map_err(|_| anyhow!("resource broker lock poisoned"))?;
     *broker = ResourceBroker::default();
     amberjs::permissions::reset_runtime_permission_state();
-    amberjs::permissions::set_sandbox_strict_env(options.sandbox);
+    amberjs::permissions::set_sandbox_strict_env(options.sandbox_on());
     if let Some(audit_log) = &options.audit_log {
         amberjs::permissions::set_audit_log_path(Some(audit_log.clone()))
             .map_err(|e| anyhow!(e))?;
@@ -687,7 +779,7 @@ fn apply_permission_cli_options(options: &PermissionCliOptions) -> Result<()> {
         amberjs::sandbox::virtual_fs::disable();
     }
 
-    if options.sandbox {
+    if options.sandbox_on() {
         broker.deny_all();
     }
 
@@ -1515,52 +1607,80 @@ fn process_test_file_result(
     Ok(run_result.summary)
 }
 
-fn execute_test_file(test_file: &Path, options: &TestFileOptions) -> Result<String> {
-    execute_test_file_with_coverage(test_file, options, None)
+#[derive(Clone, Copy, Debug)]
+enum HarnessMode {
+    /// 串行语义：在同一个 isolate 里收集并执行整个文件。
+    Full,
+    /// 只收集用例并以 JSON 返回，不执行任何用例。
+    List,
+    /// 在全新的 isolate 中只执行收集顺序里的第 `index` 个用例。
+    Case { index: usize, has_only: bool },
 }
 
-fn execute_test_file_with_coverage(
+struct PreparedTestFile {
+    compiled: String,
+    snapshot_path: PathBuf,
+    snapshot_content: Option<String>,
+}
+
+fn prepare_test_file(test_file: &Path) -> Result<PreparedTestFile> {
+    let compiled = read_and_compile_source(test_file)?;
+    let (snapshot_path, snapshot_content) = read_snapshot_content(test_file)?;
+    Ok(PreparedTestFile {
+        compiled,
+        snapshot_path,
+        snapshot_content,
+    })
+}
+
+fn execute_test_file(
     test_file: &Path,
     options: &TestFileOptions,
-    mut coverage_out: Option<&mut amberjs::tooling::coverage::CoverageReport>,
+    coverage: Option<&mut amberjs::tooling::coverage::CoverageHits>,
 ) -> Result<String> {
-    let code = read_and_compile_source(test_file)?;
-    let (snapshot_path, snapshot_content) = read_snapshot_content(test_file)?;
+    let prepared = prepare_test_file(test_file)?;
+    run_prepared_test_file(test_file, &prepared, options, HarnessMode::Full, coverage)
+}
 
-    let file_name = test_file
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("test.js");
-    let (user_code, executable_lines) = if coverage_out.is_some() {
-        let instrumented = amberjs::tooling::coverage::instrument_source(&code, file_name);
-        (instrumented.code, instrumented.executable_lines)
-    } else {
-        (code, Vec::new())
-    };
-
+fn run_prepared_test_file(
+    test_file: &Path,
+    prepared: &PreparedTestFile,
+    options: &TestFileOptions,
+    mode: HarnessMode,
+    coverage: Option<&mut amberjs::tooling::coverage::CoverageHits>,
+) -> Result<String> {
+    let mut run_options = options.clone();
+    if !matches!(mode, HarnessMode::Full) {
+        // bail 由调度器按声明顺序确定性地处理，单用例 isolate 内不再自行短路。
+        run_options.bail = false;
+    }
     let code = wrap_test_source(
-        &user_code,
-        options,
-        &snapshot_path,
-        snapshot_content.as_deref(),
-        coverage_out.is_some(),
+        &prepared.compiled,
+        &run_options,
+        &prepared.snapshot_path,
+        prepared.snapshot_content.as_deref(),
+        mode,
     );
+
+    let _coverage_guard = coverage
+        .is_some()
+        .then(amberjs::tooling::coverage::activate_current_thread);
     let mut runtime =
         amberjs::runtime_minimal::MinimalRuntime::new().expect("Failed to create runtime");
     runtime.set_process_argv(build_process_argv(test_file, &[]));
     let runtime_test_path = test_file.with_extension("amber-test.cjs");
     runtime.set_main_module_path(&runtime_test_path);
     runtime.set_timer_drain_limit_ms(options.timeout_seconds.unwrap_or(30).saturating_mul(1000));
+    if coverage.is_some() {
+        runtime.execute_code(amberjs::tooling::coverage::COVERAGE_RUNTIME_PRELUDE)?;
+    }
 
     let exec_result = runtime.execute_code(&code);
-    if coverage_out.is_some() {
-        if let Ok(raw_hits) = runtime.execute_code("JSON.stringify(globalThis.__amberCov || {})") {
-            let hits = amberjs::tooling::coverage::hits_from_json(raw_hits.trim());
-            if let Some(report) = coverage_out.as_mut() {
-                report.record_execution(test_file, &executable_lines, &hits);
-            }
-        } else if let Some(report) = coverage_out.as_mut() {
-            report.record_execution(test_file, &executable_lines, &Default::default());
+    if let Some(hits) = coverage {
+        if let Ok(raw_hits) =
+            runtime.execute_code(amberjs::tooling::coverage::COVERAGE_COLLECT_SCRIPT)
+        {
+            let _ = hits.merge_json(raw_hits.trim());
         }
     }
 
@@ -1571,10 +1691,434 @@ fn execute_test_file_with_coverage(
         ));
     }
 
-    process_test_file_result(test_file, &snapshot_path, options, result)
+    match mode {
+        HarnessMode::Full => {
+            process_test_file_result(test_file, &prepared.snapshot_path, options, result)
+        }
+        HarnessMode::List | HarnessMode::Case { .. } => Ok(result),
+    }
 }
 
-/// Run multiple test files, optionally in parallel (one isolate per worker).
+#[derive(Debug, Deserialize)]
+struct CaseListing {
+    #[serde(default, rename = "hasOnly")]
+    has_only: bool,
+    #[serde(default, rename = "collectionErrors")]
+    collection_errors: Vec<String>,
+    cases: Vec<ListedCase>,
+    #[serde(default)]
+    output: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ListedCase {
+    index: usize,
+    name: String,
+    #[serde(default)]
+    suite: String,
+    skipped: bool,
+}
+
+impl ListedCase {
+    fn display_name(&self) -> String {
+        if self.suite.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{} {}", self.suite, self.name)
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct CaseOutcome {
+    name: String,
+    passed: usize,
+    failed: usize,
+    #[serde(default)]
+    errors: Vec<String>,
+    #[serde(default)]
+    output: Vec<(String, String)>,
+}
+
+enum CaseStatus {
+    Passed,
+    Failed(Vec<String>),
+    Skipped,
+    /// 因 --bail 在更早的失败之后被丢弃，不计入报告。
+    NotRun,
+}
+
+struct CaseResult {
+    status: CaseStatus,
+    output: Vec<(String, String)>,
+    hits: amberjs::tooling::coverage::CoverageHits,
+}
+
+fn run_listed_case(
+    test_file: &Path,
+    prepared: &PreparedTestFile,
+    options: &TestFileOptions,
+    case: &ListedCase,
+    has_only: bool,
+    coverage: bool,
+) -> CaseResult {
+    let mut hits = amberjs::tooling::coverage::CoverageHits::new();
+    let raw = run_prepared_test_file(
+        test_file,
+        prepared,
+        options,
+        HarnessMode::Case {
+            index: case.index,
+            has_only,
+        },
+        coverage.then_some(&mut hits),
+    );
+    let (status, output) = match raw {
+        Err(error) => (
+            CaseStatus::Failed(vec![format!("{}: {error}", case.name)]),
+            Vec::new(),
+        ),
+        Ok(raw) => match serde_json::from_str::<CaseOutcome>(raw.trim()) {
+            Err(error) => (
+                CaseStatus::Failed(vec![format!(
+                    "{}: unexpected case result ({error}): {}",
+                    case.name,
+                    raw.trim()
+                )]),
+                Vec::new(),
+            ),
+            Ok(outcome) if outcome.name != case.name => (
+                CaseStatus::Failed(vec![format!(
+                    "{}: test collection is not deterministic (case #{} resolved to `{}`)",
+                    case.name, case.index, outcome.name
+                )]),
+                outcome.output,
+            ),
+            Ok(outcome) if outcome.failed > 0 => {
+                let errors = if outcome.errors.is_empty() {
+                    vec![format!("{}: failed", case.name)]
+                } else {
+                    outcome.errors
+                };
+                (CaseStatus::Failed(errors), outcome.output)
+            }
+            Ok(outcome) if outcome.passed > 0 => (CaseStatus::Passed, outcome.output),
+            Ok(outcome) => (CaseStatus::Skipped, outcome.output),
+        },
+    };
+    CaseResult {
+        status,
+        output,
+        hits,
+    }
+}
+
+enum FilePlan {
+    Failed(String),
+    Ready {
+        prepared: PreparedTestFile,
+        listing: CaseListing,
+    },
+}
+
+fn plan_test_file(
+    test_file: &Path,
+    options: &TestFileOptions,
+    hits: &mut amberjs::tooling::coverage::CoverageHits,
+    coverage: bool,
+) -> FilePlan {
+    let prepared = match prepare_test_file(test_file) {
+        Ok(prepared) => prepared,
+        Err(error) => return FilePlan::Failed(error.to_string()),
+    };
+    let raw = run_prepared_test_file(
+        test_file,
+        &prepared,
+        options,
+        HarnessMode::List,
+        coverage.then_some(hits),
+    );
+    match raw {
+        Err(error) => FilePlan::Failed(error.to_string()),
+        Ok(raw) => match serde_json::from_str::<CaseListing>(raw.trim()) {
+            Ok(listing) => FilePlan::Ready { prepared, listing },
+            Err(error) => FilePlan::Failed(format!("unexpected test listing ({error}): {raw}")),
+        },
+    }
+}
+
+fn print_captured_output(output: &[(String, String)]) {
+    for (stream, text) in output {
+        if stream == "err" {
+            eprint!("{text}");
+        } else {
+            print!("{text}");
+        }
+    }
+}
+
+fn test_worker_count(task_count: usize) -> usize {
+    let configured = std::env::var("AMBER_TEST_WORKERS")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|value| *value > 0);
+    configured
+        .unwrap_or_else(|| num_cpus::get().max(1))
+        .min(task_count.max(1))
+}
+
+/// 用例粒度并行：先在独立 isolate 里收集用例清单，再把每个用例放进全新的
+/// isolate 并行执行，最后按（文件，声明顺序）缓冲输出，保证报告与 worker 数无关。
+fn run_test_cases_parallel(
+    test_files: &[PathBuf],
+    options: &TestFileOptions,
+    bail: bool,
+    coverage: bool,
+) -> Result<(usize, usize, amberjs::tooling::coverage::CoverageHits)> {
+    use rayon::prelude::*;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    let mut files: Vec<PathBuf> = test_files.to_vec();
+    files.sort();
+    files.dedup();
+
+    amberjs::initialize_v8().map_err(|e| anyhow!("failed to initialize V8: {e}"))?;
+
+    let planning_workers = test_worker_count(files.len());
+    let pool = |workers: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .map_err(|e| anyhow!("failed to build parallel test pool: {e}"))
+    };
+
+    let plans: Vec<(FilePlan, amberjs::tooling::coverage::CoverageHits)> = pool(planning_workers)?
+        .install(|| {
+            files
+                .par_iter()
+                .map(|file| {
+                    let mut hits = amberjs::tooling::coverage::CoverageHits::new();
+                    let plan = plan_test_file(file, options, &mut hits, coverage);
+                    (plan, hits)
+                })
+                .collect()
+        });
+
+    struct Task {
+        file_index: usize,
+        case: ListedCase,
+    }
+    let mut tasks: Vec<Task> = Vec::new();
+    let mut file_first_task: Vec<usize> = Vec::with_capacity(files.len());
+    let mut bail_limit = i64::MAX;
+    for (file_index, (plan, _)) in plans.iter().enumerate() {
+        file_first_task.push(tasks.len());
+        if let FilePlan::Ready { listing, .. } = plan {
+            if bail && !listing.collection_errors.is_empty() {
+                bail_limit = bail_limit.min(tasks.len() as i64 - 1);
+            }
+            for case in listing.cases.iter().filter(|case| !case.skipped) {
+                tasks.push(Task {
+                    file_index,
+                    case: case.clone(),
+                });
+            }
+        } else if bail {
+            bail_limit = bail_limit.min(tasks.len() as i64 - 1);
+        }
+    }
+
+    let workers = test_worker_count(tasks.len());
+    println!(
+        "Running {} test file(s) with --parallel ({} test case(s), {} worker thread(s), one isolate per test case)...",
+        files.len(),
+        tasks.len(),
+        workers
+    );
+
+    let limit = AtomicI64::new(bail_limit);
+    let results: Vec<CaseResult> = pool(workers)?.install(|| {
+        tasks
+            .par_iter()
+            .enumerate()
+            .map(|(order, task)| {
+                if bail && (order as i64) > limit.load(Ordering::SeqCst) {
+                    return CaseResult {
+                        status: CaseStatus::NotRun,
+                        output: Vec::new(),
+                        hits: amberjs::tooling::coverage::CoverageHits::new(),
+                    };
+                }
+                let FilePlan::Ready { prepared, listing } = &plans[task.file_index].0 else {
+                    unreachable!("tasks are only created for planned files");
+                };
+                let result = run_listed_case(
+                    &files[task.file_index],
+                    prepared,
+                    options,
+                    &task.case,
+                    listing.has_only,
+                    coverage,
+                );
+                if bail && matches!(result.status, CaseStatus::Failed(_)) {
+                    limit.fetch_min(order as i64, Ordering::SeqCst);
+                }
+                result
+            })
+            .collect()
+    });
+
+    let mut hits = amberjs::tooling::coverage::CoverageHits::new();
+    let mut passed_files = 0usize;
+    let mut failed_files = 0usize;
+    let mut results: Vec<Option<CaseResult>> = results.into_iter().map(Some).collect();
+
+    for (file_index, (plan, plan_hits)) in plans.iter().enumerate() {
+        let file = &files[file_index];
+        println!("Running test file: {}", file.display());
+        hits.merge(plan_hits);
+        let FilePlan::Ready { listing, .. } = plan else {
+            let FilePlan::Failed(message) = plan else {
+                unreachable!()
+            };
+            eprintln!("❌ Test failed in {}: {message}", file.display());
+            failed_files += 1;
+            if bail {
+                eprintln!("🛑 Stopping on first failure");
+                break;
+            }
+            continue;
+        };
+
+        print_captured_output(&listing.output);
+        let mut errors: Vec<String> = listing.collection_errors.clone();
+        let (mut passed, mut failed, mut skipped) = (0usize, 0usize, 0usize);
+        let mut next_task = file_first_task[file_index];
+        let mut stopped = bail && !errors.is_empty();
+
+        for case in &listing.cases {
+            let name = case.display_name();
+            if case.skipped {
+                println!("  - {name} (skipped)");
+                skipped += 1;
+                continue;
+            }
+            if stopped {
+                next_task += 1;
+                skipped += 1;
+                continue;
+            }
+            let Some(result) = results[next_task].take() else {
+                next_task += 1;
+                continue;
+            };
+            next_task += 1;
+            hits.merge(&result.hits);
+            print_captured_output(&result.output);
+            match result.status {
+                CaseStatus::Passed => {
+                    println!("  ✓ {name}");
+                    passed += 1;
+                }
+                CaseStatus::Skipped => {
+                    println!("  - {name} (skipped)");
+                    skipped += 1;
+                }
+                CaseStatus::Failed(case_errors) => {
+                    println!("  ✗ {name}");
+                    failed += 1;
+                    errors.extend(case_errors);
+                    if bail {
+                        stopped = true;
+                    }
+                }
+                CaseStatus::NotRun => {
+                    skipped += 1;
+                }
+            }
+        }
+
+        if errors.is_empty() {
+            println!("Test result: {passed} passed, {failed} failed, {skipped} skipped");
+            passed_files += 1;
+        } else {
+            eprintln!(
+                "❌ Test failed in {}: {}",
+                file.display(),
+                errors.join("\n")
+            );
+            failed_files += 1;
+            if bail {
+                eprintln!("🛑 Stopping on first failure");
+                break;
+            }
+        }
+    }
+
+    Ok((passed_files, failed_files, hits))
+}
+
+/// `--update-snapshots` 需要整文件串行写回快照/内联快照，因此退回到文件粒度并行。
+fn run_test_files_parallel_by_file(
+    test_files: &[PathBuf],
+    options: &TestFileOptions,
+    bail: bool,
+    coverage: bool,
+) -> Result<(usize, usize, amberjs::tooling::coverage::CoverageHits)> {
+    use rayon::prelude::*;
+
+    let mut files: Vec<PathBuf> = test_files.to_vec();
+    files.sort();
+    files.dedup();
+    amberjs::initialize_v8().map_err(|e| anyhow!("failed to initialize V8: {e}"))?;
+
+    let workers = test_worker_count(files.len());
+    println!(
+        "Running {} test file(s) with --parallel ({} worker thread(s), file-level because --update-snapshots is set)...",
+        files.len(),
+        workers
+    );
+    let outcomes: Vec<(Result<String>, amberjs::tooling::coverage::CoverageHits)> =
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .map_err(|e| anyhow!("failed to build parallel test pool: {e}"))?
+            .install(|| {
+                files
+                    .par_iter()
+                    .map(|file| {
+                        let mut hits = amberjs::tooling::coverage::CoverageHits::new();
+                        let result =
+                            execute_test_file(file, options, coverage.then_some(&mut hits));
+                        (result, hits)
+                    })
+                    .collect()
+            });
+
+    let mut hits = amberjs::tooling::coverage::CoverageHits::new();
+    let (mut passed, mut failed) = (0usize, 0usize);
+    for (file, (result, file_hits)) in files.iter().zip(outcomes) {
+        println!("Running test file: {}", file.display());
+        hits.merge(&file_hits);
+        match result {
+            Ok(summary) => {
+                println!("Test result: {summary}");
+                passed += 1;
+            }
+            Err(error) => {
+                eprintln!("❌ Test failed in {}: {error}", file.display());
+                failed += 1;
+                if bail {
+                    eprintln!("🛑 Stopping on first failure");
+                    break;
+                }
+            }
+        }
+    }
+    Ok((passed, failed, hits))
+}
+
+/// Run multiple test files; `parallel` 表示用例粒度并行（每个用例一个全新的 isolate）。
 fn run_discovered_test_files(
     test_files: &[PathBuf],
     options: &TestFileOptions,
@@ -1582,25 +2126,29 @@ fn run_discovered_test_files(
     bail: bool,
     coverage: bool,
 ) -> Result<(usize, usize, amberjs::tooling::coverage::CoverageReport)> {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::Mutex;
+    use amberjs::tooling::coverage::{CoverageHits, CoverageReport};
 
-    let mut report = amberjs::tooling::coverage::CoverageReport::new();
     if test_files.is_empty() {
-        return Ok((0, 0, report));
+        return Ok((0, 0, CoverageReport::new()));
     }
 
-    if !parallel || test_files.len() == 1 {
+    if coverage {
+        amberjs::tooling::coverage::configure(&std::env::current_dir()?, test_files);
+    }
+
+    let (passed, failed, hits) = if parallel {
+        if options.update_snapshots {
+            run_test_files_parallel_by_file(test_files, options, bail, coverage)?
+        } else {
+            run_test_cases_parallel(test_files, options, bail, coverage)?
+        }
+    } else {
+        let mut hits = CoverageHits::new();
         let mut passed = 0;
         let mut failed = 0;
         for test_file in test_files {
             println!("Running test file: {}", test_file.display());
-            let result = if coverage {
-                execute_test_file_with_coverage(test_file, options, Some(&mut report))
-            } else {
-                execute_test_file(test_file, options)
-            };
-            match result {
+            match execute_test_file(test_file, options, coverage.then_some(&mut hits)) {
                 Ok(summary) => {
                     println!("Test result: {summary}");
                     passed += 1;
@@ -1615,75 +2163,10 @@ fn run_discovered_test_files(
                 }
             }
         }
-        return Ok((passed, failed, report));
-    }
+        (passed, failed, hits)
+    };
 
-    // Warm the process-global V8 platform before worker threads create isolates.
-    amberjs::initialize_v8().map_err(|e| anyhow!("failed to initialize V8: {e}"))?;
-
-    let passed = AtomicUsize::new(0);
-    let failed = AtomicUsize::new(0);
-    let stop = AtomicBool::new(false);
-    let report_mutex = Mutex::new(amberjs::tooling::coverage::CoverageReport::new());
-    let options = options.clone();
-    let workers = std::cmp::min(test_files.len(), num_cpus::get().max(1));
-
-    println!(
-        "Running {} test file(s) with --parallel ({} worker thread(s))...",
-        test_files.len(),
-        workers
-    );
-
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(workers)
-        .build()
-        .map_err(|e| anyhow!("failed to build parallel test pool: {e}"))?
-        .install(|| {
-            use rayon::prelude::*;
-            test_files.par_iter().for_each(|test_file| {
-                if bail && stop.load(Ordering::Relaxed) {
-                    return;
-                }
-                println!("Running test file: {}", test_file.display());
-                let mut local_report = amberjs::tooling::coverage::CoverageReport::new();
-                let result = if coverage {
-                    execute_test_file_with_coverage(test_file, &options, Some(&mut local_report))
-                } else {
-                    execute_test_file(test_file, &options)
-                };
-                match result {
-                    Ok(summary) => {
-                        println!("Test result: {summary}");
-                        passed.fetch_add(1, Ordering::Relaxed);
-                    }
-                    Err(e) => {
-                        eprintln!("❌ Test failed in {}: {e}", test_file.display());
-                        failed.fetch_add(1, Ordering::Relaxed);
-                        if bail {
-                            stop.store(true, Ordering::Relaxed);
-                        }
-                    }
-                }
-                if coverage {
-                    if let Ok(mut shared) = report_mutex.lock() {
-                        for (path, file_cov) in local_report.files {
-                            shared.record_execution(
-                                &path,
-                                &file_cov.executable_lines,
-                                &file_cov.line_hits,
-                            );
-                        }
-                    }
-                }
-            });
-        });
-
-    report = report_mutex.into_inner().unwrap_or_default();
-    Ok((
-        passed.load(Ordering::Relaxed),
-        failed.load(Ordering::Relaxed),
-        report,
-    ))
+    Ok((passed, failed, CoverageReport::from_hits(&hits)))
 }
 
 #[derive(Clone, Debug)]
@@ -1700,9 +2183,17 @@ fn wrap_test_source(
     options: &TestFileOptions,
     snapshot_path: &Path,
     snapshot_content: Option<&str>,
-    enable_coverage: bool,
+    mode: HarnessMode,
 ) -> String {
+    let (mode_name, case_index, has_only) = match mode {
+        HarnessMode::Full => ("full", 0, false),
+        HarnessMode::List => ("list", 0, false),
+        HarnessMode::Case { index, has_only } => ("case", index, has_only),
+    };
     let config = serde_json::json!({
+        "mode": mode_name,
+        "caseIndex": case_index,
+        "hasOnly": has_only,
         "includePattern": options.include_pattern.as_deref().unwrap_or(""),
         "skipPattern": options.skip_pattern.as_deref().unwrap_or(""),
         "bail": options.bail,
@@ -1716,11 +2207,35 @@ fn wrap_test_source(
         "// @amberjs-no-runtime-typescript-transpile\nlet __amberjsTestConfig = {};\n",
         config
     );
-    if enable_coverage {
-        wrapped.push_str(amberjs::tooling::coverage::COVERAGE_PRELUDE);
-    }
     wrapped.push_str(
         r#"
+const __amberjsCapturedOutput = [];
+if (__amberjsTestConfig.mode !== "full") {
+  const formatArg = (arg) => {
+    try {
+      return typeof arg === "string" ? arg : String(arg);
+    } catch (_) {
+      return Object.prototype.toString.call(arg);
+    }
+  };
+  const formatArgs = (args) => args.map(formatArg).join(" ");
+  for (const [method, stream] of [
+    ["log", "out"], ["info", "out"], ["debug", "out"],
+    ["error", "err"], ["warn", "err"], ["trace", "err"]
+  ]) {
+    console[method] = (...args) => {
+      __amberjsCapturedOutput.push([stream, formatArgs(args) + "\n"]);
+    };
+  }
+  for (const [target, stream] of [[process.stdout, "out"], [process.stderr, "err"]]) {
+    try {
+      target.write = (chunk) => {
+        __amberjsCapturedOutput.push([stream, String(chunk)]);
+        return true;
+      };
+    } catch (_) {}
+  }
+}
 let __amberjsTestPassed = 0;
 let __amberjsTestFailed = 0;
 let __amberjsTestSkipped = 0;
@@ -4156,6 +4671,30 @@ function __amberjsRunOneTest(testCase) {
     });
 }
 
+function __amberjsExecuteCase(testCase, hasOnlyTests) {
+  if (__amberjsShouldSkip(testCase, hasOnlyTests)) {
+    __amberjsTestSkipped++;
+    return undefined;
+  }
+  if (__amberjsTestConfig.bail && __amberjsTestFailed > 0) {
+    __amberjsTestSkipped++;
+    return undefined;
+  }
+  if (__amberjsHasFailedBeforeAllSuite(testCase)) {
+    __amberjsTestSkipped++;
+    return __amberjsRunAfterAllHooksForTest(testCase);
+  }
+  return __amberjsRunBeforeAllHooks(testCase)
+    .then(() => __amberjsRunOneTest(testCase))
+    .catch(() => {
+      if (__amberjsHasFailedBeforeAllSuite(testCase)) {
+        __amberjsTestSkipped++;
+      }
+      return undefined;
+    })
+    .then(() => __amberjsRunAfterAllHooksForTest(testCase));
+}
+
 function __amberjsRunTests() {
   if (__amberjsTestQueue.length === 0 && __amberjsTestFailed === 0) {
     return Promise.reject(new Error("No tests found in test file"));
@@ -4166,29 +4705,7 @@ function __amberjsRunTests() {
   let chain = Promise.resolve();
 
   for (const testCase of __amberjsTestQueue) {
-    chain = chain.then(() => {
-      if (__amberjsShouldSkip(testCase, hasOnlyTests)) {
-        __amberjsTestSkipped++;
-        return undefined;
-      }
-      if (__amberjsTestConfig.bail && __amberjsTestFailed > 0) {
-        __amberjsTestSkipped++;
-        return undefined;
-      }
-      if (__amberjsHasFailedBeforeAllSuite(testCase)) {
-        __amberjsTestSkipped++;
-        return __amberjsRunAfterAllHooksForTest(testCase);
-      }
-      return __amberjsRunBeforeAllHooks(testCase)
-        .then(() => __amberjsRunOneTest(testCase))
-        .catch(() => {
-          if (__amberjsHasFailedBeforeAllSuite(testCase)) {
-            __amberjsTestSkipped++;
-          }
-          return undefined;
-        })
-        .then(() => __amberjsRunAfterAllHooksForTest(testCase));
-    });
+    chain = chain.then(() => __amberjsExecuteCase(testCase, hasOnlyTests));
   }
 
   return chain.then(() => __amberjsRunRemainingAfterAllHooks()).then(() => {
@@ -4209,13 +4726,62 @@ function __amberjsRunTests() {
   });
 }
 
+function __amberjsListCases() {
+  if (__amberjsTestQueue.length === 0 && __amberjsTestFailed === 0) {
+    return Promise.reject(new Error("No tests found in test file"));
+  }
+  const hasOnlyTests = __amberjsTestQueue.some((testCase) => testCase.only);
+  return Promise.resolve(JSON.stringify({
+    hasOnly: hasOnlyTests,
+    collectionErrors: __amberjsTestErrors.slice(),
+    cases: __amberjsTestQueue.map((testCase, index) => ({
+      index,
+      name: String(testCase.name),
+      suite: String(testCase.suite || ""),
+      skipped: __amberjsShouldSkip(testCase, hasOnlyTests)
+    })),
+    output: __amberjsCapturedOutput
+  }));
+}
+
+function __amberjsRunSingleCase() {
+  const index = __amberjsTestConfig.caseIndex;
+  const testCase = __amberjsTestQueue[index];
+  if (!testCase) {
+    return Promise.reject(new Error(`test case #${index} not found; test collection is not deterministic`));
+  }
+  const hasOnlyTests = Boolean(__amberjsTestConfig.hasOnly);
+  // Collection output and failures were already reported by the list phase.
+  __amberjsCapturedOutput.length = 0;
+  __amberjsTestFailed = 0;
+  __amberjsTestErrors = [];
+  __amberjsRemainingSuiteTests = {};
+  for (const suiteId of testCase.suiteIds) {
+    __amberjsRemainingSuiteTests[suiteId] = 1;
+  }
+  return Promise.resolve(__amberjsExecuteCase(testCase, hasOnlyTests))
+    .then(() => __amberjsRunRemainingAfterAllHooks())
+    .then(() => JSON.stringify({
+      name: String(testCase.name),
+      passed: __amberjsTestPassed,
+      failed: __amberjsTestFailed,
+      skipped: __amberjsTestSkipped,
+      errors: __amberjsTestErrors,
+      output: __amberjsCapturedOutput
+    }));
+}
+
 "#,
     );
     wrapped.push_str(source);
     wrapped.push_str(
         r#"
 
-__amberjsRunTests();
+(__amberjsTestConfig.mode === "list"
+  ? __amberjsListCases
+  : __amberjsTestConfig.mode === "case"
+    ? __amberjsRunSingleCase
+    : __amberjsRunTests)();
 "#,
     );
     wrapped
@@ -4314,7 +4880,7 @@ fn main() -> Result<()> {
             }
 
             apply_permission_cli_options(&permissions)?;
-            allow_sandbox_entry_file(permissions.sandbox, &file)?;
+            allow_sandbox_entry_file(permissions.sandbox_on(), &file)?;
             finalize_os_sandbox(&permissions, &[&file])?;
 
             // Combine preloads and require (they are equivalent)
@@ -4851,7 +5417,7 @@ fn main() -> Result<()> {
                     }
                     if coverage {
                         report.print_summary();
-                        let _ = report.write_lcov(Path::new("coverage"));
+                        let _ = report.write_reports(Path::new("coverage"));
                     }
                     if watch {
                         let discovered_files = discovery.test_files.clone();
@@ -4879,8 +5445,7 @@ fn main() -> Result<()> {
                     return Ok(());
                 }
 
-                // Run specific test file (parallel is a no-op for a single file).
-                println!("Running test file: {}", test_file.display());
+                // Run specific test file (with --parallel its test cases run in separate isolates).
                 if verbose {
                     if bail {
                         println!("  Mode: bail on first failure");
@@ -4890,35 +5455,54 @@ fn main() -> Result<()> {
                     }
                 }
 
-                let mut report = amberjs::tooling::coverage::CoverageReport::new();
-                let run_result = if coverage {
-                    execute_test_file_with_coverage(
+                let (run_ok, report) = if parallel {
+                    let (_, failed_files, report) = run_discovered_test_files(
+                        std::slice::from_ref(&test_file),
+                        &test_file_options,
+                        true,
+                        bail,
+                        coverage,
+                    )?;
+                    if failed_files == 0 {
+                        println!("✅ Tests passed!");
+                    }
+                    (failed_files == 0, report)
+                } else {
+                    println!("Running test file: {}", test_file.display());
+                    if coverage {
+                        amberjs::tooling::coverage::configure(
+                            &std::env::current_dir()?,
+                            std::slice::from_ref(&test_file),
+                        );
+                    }
+                    let mut hits = amberjs::tooling::coverage::CoverageHits::new();
+                    let run_result = execute_test_file(
                         &test_file,
                         &test_file_options,
-                        Some(&mut report),
+                        coverage.then_some(&mut hits),
+                    );
+                    let ok = match run_result {
+                        Ok(result) => {
+                            println!("Test result: {}", result);
+                            println!("✅ Tests passed!");
+                            true
+                        }
+                        Err(e) => {
+                            eprintln!("❌ Test failed: {}", e);
+                            false
+                        }
+                    };
+                    (
+                        ok,
+                        amberjs::tooling::coverage::CoverageReport::from_hits(&hits),
                     )
-                } else {
-                    execute_test_file(&test_file, &test_file_options)
                 };
-                match run_result {
-                    Ok(result) => {
-                        println!("Test result: {}", result);
-                        println!("✅ Tests passed!");
-                        if coverage {
-                            report.print_summary();
-                            let _ = report.write_lcov(Path::new("coverage"));
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("❌ Test failed: {}", e);
-                        if coverage {
-                            report.print_summary();
-                            let _ = report.write_lcov(Path::new("coverage"));
-                        }
-                        if !watch {
-                            std::process::exit(1);
-                        }
-                    }
+                if coverage {
+                    report.print_summary();
+                    let _ = report.write_reports(Path::new("coverage"));
+                }
+                if !run_ok && !watch {
+                    std::process::exit(1);
                 }
 
                 if watch {
@@ -4936,7 +5520,7 @@ fn main() -> Result<()> {
                             "\n🔄 File changed: {}. Re-running test...",
                             changed.display()
                         );
-                        match execute_test_file(&test_file, &test_file_options) {
+                        match execute_test_file(&test_file, &test_file_options, None) {
                             Ok(result) => println!("Test result: {result}"),
                             Err(e) => eprintln!("❌ Test failed: {e}"),
                         }
@@ -4989,7 +5573,7 @@ fn main() -> Result<()> {
                     );
                     if coverage {
                         report.print_summary();
-                        let _ = report.write_lcov(Path::new("coverage"));
+                        let _ = report.write_reports(Path::new("coverage"));
                     }
                     if watch {
                         let discovered_files = discovery.test_files.clone();
@@ -5855,7 +6439,7 @@ fn main() -> Result<()> {
             isolate_per_call,
         }) => {
             apply_permission_cli_options(&permissions)?;
-            allow_sandbox_entry_file(permissions.sandbox, &file)?;
+            allow_sandbox_entry_file(permissions.sandbox_on(), &file)?;
             // Under --sandbox only: allow entry + sibling tools.json for broker + Landlock.
             finalize_agent_os_sandbox(&permissions, &file)?;
             check_file_read_permission(&file)?;
@@ -5876,7 +6460,7 @@ fn main() -> Result<()> {
             apply_permission_cli_options(&permissions)?;
 
             if let Some(target_file) = file {
-                allow_sandbox_entry_file(permissions.sandbox, &target_file)?;
+                allow_sandbox_entry_file(permissions.sandbox_on(), &target_file)?;
                 finalize_agent_os_sandbox(&permissions, &target_file)?;
                 check_file_read_permission(&target_file)?;
 
@@ -6080,7 +6664,7 @@ fn main() -> Result<()> {
             println!("  fmt [files]      Format JavaScript/TypeScript files");
             println!("  lint [files]     Lint JavaScript/TypeScript files");
             println!("  lsp              Start Language Server Protocol (LSP) server");
-            println!("  test [file]      Run tests (--coverage execution coverage, --parallel multi-file)");
+            println!("  test [file]      Run tests (--coverage line/branch/function lcov, --parallel per-test-case isolates)");
             println!("  bench [files]    Run microbenchmarks");
             println!("  compile <entry>  Compile into standalone single binary");
             println!("  types [-o file]  Export TypeScript type definitions");

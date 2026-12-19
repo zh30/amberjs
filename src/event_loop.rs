@@ -4,7 +4,7 @@
 // v0.3.248: 使用 fired timer 队列简化架构
 
 use once_cell::sync::Lazy;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
@@ -761,6 +761,30 @@ impl AsyncTimerManager {
         let ids = fired.clone();
         fired.clear();
         ids
+    }
+
+    /// 只取走不在 `excluded` 中的已触发定时器，其余留给拥有它们的线程。
+    ///
+    /// 已触发队列是进程级共享的，而定时器回调持有的 V8 句柄只属于调度它的
+    /// isolate；多个 isolate 并行时必须按线程归属取走。
+    pub fn poll_fired_timers_excluding(&self, excluded: &HashSet<u64>) -> Vec<u64> {
+        let mut fired = self.fired_timers.write().unwrap();
+        let mut taken = Vec::new();
+        fired.retain(|id| {
+            if excluded.contains(id) {
+                true
+            } else {
+                taken.push(*id);
+                false
+            }
+        });
+        taken
+    }
+
+    /// 是否存在不在 `excluded` 中的已触发定时器（不清除）。
+    pub fn has_fired_timers_excluding(&self, excluded: &HashSet<u64>) -> bool {
+        let fired = self.fired_timers.read().unwrap();
+        fired.iter().any(|id| !excluded.contains(id))
     }
 
     /// v0.3.249: 获取 fired 定时器数量（不清除）
