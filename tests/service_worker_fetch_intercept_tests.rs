@@ -7,7 +7,6 @@ use serial_test::serial;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -30,12 +29,6 @@ fn read_result(runtime: &mut MinimalRuntime) -> String {
         .unwrap_or_else(|err| panic!("read failed: {err}"))
         .trim()
         .to_string()
-}
-
-fn amber_path() -> PathBuf {
-    PathBuf::from(
-        std::env::var("CARGO_BIN_EXE_amber").unwrap_or_else(|_| "./target/debug/amber".to_string()),
-    )
 }
 
 fn read_until_request_headers(stream: &mut std::net::TcpStream) {
@@ -102,7 +95,7 @@ fn run_script(script: &str) -> std::process::Output {
     // Hard child timeout: a stuck amber CLI (SW event-loop / active WorkerHost)
     // must not wedge `cargo test` forever on CI.
     const AMBER_CHILD_TIMEOUT: Duration = Duration::from_secs(15);
-    let mut child = Command::new(amber_path())
+    let mut child = Command::new(env!("CARGO_BIN_EXE_amber"))
         .arg("run")
         .arg(&temp_file)
         .stdin(Stdio::null())
@@ -111,35 +104,77 @@ fn run_script(script: &str) -> std::process::Output {
         .spawn()
         .expect("Failed to spawn amber");
     let deadline = Instant::now() + AMBER_CHILD_TIMEOUT;
-    let status = loop {
+    loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status,
+            Ok(Some(_)) => return child.wait_with_output().expect("collect amber output"),
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
-                let _ = child.wait();
+                let output = child
+                    .wait_with_output()
+                    .expect("collect timed-out amber output");
                 panic!(
-                    "amber CLI exceeded {:?} timeout (likely SW WorkerHost event-loop hang)",
-                    AMBER_CHILD_TIMEOUT
+                    "amber CLI exceeded {AMBER_CHILD_TIMEOUT:?}: stdout={} stderr={}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
                 );
             }
             Ok(None) => thread::sleep(Duration::from_millis(25)),
             Err(err) => panic!("amber wait failed: {err}"),
         }
-    };
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    if let Some(mut out) = child.stdout.take() {
-        let _ = out.read_to_end(&mut stdout);
     }
-    if let Some(mut err) = child.stderr.take() {
-        let _ = err.read_to_end(&mut stderr);
-    }
-    drop(temp_dir);
-    std::process::Output {
-        status,
-        stdout,
-        stderr,
-    }
+}
+
+#[test]
+#[serial]
+fn amber_run_drains_initial_worker_message_microtasks() {
+    let server = tiny_http::Server::http("127.0.0.1:0").expect("bind rendezvous");
+    let url = format!("http://{}", server.server_addr());
+    // The worker posts before calling /worker. Release the page's synchronous
+    // /page fetch only once that frame is queued, before the first loop turn.
+    let rendezvous = thread::spawn(move || {
+        let mut requests = Vec::new();
+        for _ in 0..2 {
+            requests.push(
+                server
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("receive rendezvous")
+                    .expect("page and worker must both reach rendezvous"),
+            );
+        }
+        assert_ne!(requests[0].url(), requests[1].url());
+        for request in requests {
+            request.respond(tiny_http::Response::empty(204)).unwrap();
+        }
+    });
+    let output = run_script(
+        &r#"
+        const worker = new Worker(`
+          onmessage = () => {};
+          postMessage('startup');
+          fetch('__URL__/worker');
+        `, { eval: true });
+        worker.on('message', (message) => {
+          console.log('worker message:' + message);
+          Promise.resolve().then(() => {
+            worker.terminate();
+            console.log('worker reaction:' + message);
+          });
+        });
+        if (fetch('__URL__/page').status !== 204) throw new Error('rendezvous failed');
+        console.log('startup message queued');
+        "#
+        .replace("__URL__", &url),
+    );
+    rendezvous.join().expect("rendezvous server");
+    assert!(
+        output.status.success(),
+        "amber worker failed: stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "startup message queued\nworker message:startup\nworker reaction:startup"
+    );
 }
 
 #[test]
@@ -360,12 +395,8 @@ fn fetch_listener_without_respond_with_falls_through_to_network() {
 #[test]
 #[serial]
 fn amber_run_respond_with_intercepts_fetch() {
-    // CLI settle pin: wait for ready + activated before fetch (same race class
-    // as #294), safety-timer unregister so a stuck intercept cannot wedge amber
-    // run, and exit after SUCCESS so WorkerHost teardown cannot keep the child
-    // past the 15s kill. Timeout is 8s (under the 15s child kill): CI Format
-    // still hit ERROR:timeout at 2s on merge tips that already included the
-    // #274/#294 harden (#296 tip 54cbacea).
+    let hits = Arc::new(AtomicUsize::new(0));
+    let url = spawn_http("unexpected network fetch", Arc::clone(&hits));
     let script = r#"
         const source = [
           "self.addEventListener('install', () => { self.skipWaiting(); });",
@@ -375,70 +406,34 @@ fn amber_run_respond_with_intercepts_fetch() {
           "});"
         ].join('\n');
         const swUrl = 'data:text/javascript,' + encodeURIComponent(source);
-        let registration = null;
-        let done = false;
-        const finish = (line) => {
-          if (done) return;
-          done = true;
-          console.log(line);
-          const exit = () => {
-            if (typeof process !== 'undefined' && typeof process.exit === 'function') {
-              process.exit(line.indexOf('SUCCESS') === 0 ? 0 : 1);
+        void navigator.serviceWorker.register(swUrl).then(async (reg) => {
+          try {
+            const ready = await navigator.serviceWorker.ready;
+            if (ready !== reg || reg.active?.state !== 'activated') {
+              throw new Error('service worker was not activated');
             }
-          };
-          const unreg = registration && typeof registration.unregister === 'function'
-            ? Promise.resolve(registration.unregister())
-            : Promise.resolve();
-          unreg.then(exit, exit);
-        };
-        const timer = setTimeout(() => {
-          finish('ERROR:timeout');
-        }, 8000);
-        const waitActivated = (reg) => new Promise((resolve) => {
-          const start = Date.now();
-          const tick = () => {
-            if (reg.active && reg.active.state === 'activated') {
-              resolve(reg);
-              return;
-            }
-            if (Date.now() - start >= 6000) {
-              resolve(reg);
-              return;
-            }
-            setTimeout(tick, 10);
-          };
-          tick();
+            const intercepted = fetch('__URL__/cli-sw');
+            if (!(intercepted instanceof Promise)) throw new Error('fetch was not intercepted');
+            const response = await intercepted;
+            console.log(await response.text());
+          } finally {
+            await reg.unregister();
+          }
+        }).catch((error) => {
+          console.error(error);
+          process.exit(1);
         });
-        navigator.serviceWorker.register(swUrl).then((reg) => {
-          registration = reg;
-          return navigator.serviceWorker.ready;
-        }).then((reg) => {
-          registration = reg;
-          return waitActivated(reg);
-        }).then((reg) => {
-          registration = reg;
-          return Promise.resolve(fetch('https://example.test/cli-sw'));
-        }).then((response) => {
-          const body = typeof response.text === 'function' ? response.text() : String(response);
-          const text = typeof body === 'string' ? body : String(body);
-          clearTimeout(timer);
-          finish(text === 'cli-sw' ? 'SUCCESS' : 'ERROR:' + text);
-        }).catch((err) => {
-          clearTimeout(timer);
-          finish('ERROR:' + String(err && err.message || err));
-        });
-    "#;
-    let output = run_script(script);
+    "#
+    .replace("__URL__", &url);
+    let output = run_script(&script);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
         "amber run intercept failed: stdout={stdout} stderr={}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(
-        stdout.contains("SUCCESS"),
-        "amber run should intercept fetch: {stdout}"
-    );
+    assert_eq!(stdout.trim(), "cli-sw");
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
 }
 
 #[test]

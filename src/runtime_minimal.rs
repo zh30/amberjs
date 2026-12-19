@@ -9372,7 +9372,13 @@ impl MinimalRuntime {
                 execute_next_tick_callbacks(scope);
                 scope.perform_microtask_checkpoint();
             }
-            crate::web_api::worker_host::WorkerHost::pump_parent_messages(scope);
+            if crate::web_api::worker_host::WorkerHost::has_parent_messages() {
+                crate::web_api::worker_host::WorkerHost::pump_parent_messages(scope);
+                // A worker message can settle a Promise whose reaction sends the
+                // next worker request. Run it before waiting on more host work.
+                execute_next_tick_callbacks(scope);
+                scope.perform_microtask_checkpoint();
+            }
             if crate::web_api::websocket::has_pending_websocket_work() {
                 crate::web_api::websocket::pump_websocket_events(scope);
                 execute_next_tick_callbacks(scope);
