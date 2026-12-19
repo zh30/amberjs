@@ -51,7 +51,7 @@ oxc = { version = "0.147", default-features = false, features = [
     "ast_visit",
 ] }
 
-# WebAssembly runtime. Floor is 51.0.1 (lockstep with wasmtime-wasi).
+# WebAssembly runtime. Floor is 51.0.2 (lockstep with wasmtime-wasi).
 # RUSTSEC-2026-0314, 0316, 0321, 0322, and 0323 are fixed in 36.0.17, 48.0.4,
 # and 49.0.2 (which also includes 0325, 0326, and 0327). RUSTSEC-2026-0352
 # through 0362 are fixed in 49.0.3 (also 48.0.6 and 36.0.18).
@@ -63,11 +63,10 @@ oxc = { version = "0.147", default-features = false, features = [
 # (also 48.0.10, 36.0.22, and 50.0.3).
 # RUSTSEC-2026-0633 through 0648 (advisory DB 2026-12-04) are cleared by
 # 51.0.1. Most of that set is also fixed in >=50.0.4; 51.0.0 is not.
-# 51.0.1 is the newest published 51.x patch. 52.0.0-rc.1 is not a stable
-# release. 50.0.4 is the fallback if 51.x does not build.
+# RUSTSEC-2026-0691, 0692, and 0693 are fixed in 51.0.2.
 # `cache` stays off: it is the feature that pulls zstd / zstd-safe
 # (RUSTSEC-2026-0396 through 0406). Amber does not use wasmtime's module cache.
-wasmtime = { version = "51.0.1", default-features = false, features = [
+wasmtime = { version = "51.0.2", default-features = false, features = [
     "anyhow",
     "async",
     "backtrace",
@@ -94,7 +93,7 @@ wasmtime = { version = "51.0.1", default-features = false, features = [
     "compile-time-builtins",
     "wit-parser",
 ] }
-wasmtime-wasi = "51.0.1"
+wasmtime-wasi = "51.0.2"
 
 # JavaScript to WebAssembly compiler (unused, disabled to eliminate swc serde constraint)
 # javy-codegen = "1.0"
