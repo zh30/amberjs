@@ -554,7 +554,9 @@ fn handle_websocket(stream: TcpStream, shared: Arc<InspectorShared>) {
             }
             _ => {
                 if let Some(req_id) = id {
-                    let _ = ws.send(tungstenite::Message::Text(unsupported_method(&req_id).into()));
+                    let _ = ws.send(tungstenite::Message::Text(
+                        unsupported_method(&req_id).into(),
+                    ));
                 }
             }
         }
