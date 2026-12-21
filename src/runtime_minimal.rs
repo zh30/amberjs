@@ -4574,6 +4574,68 @@ fn ensure_product_module_for_require(scope: &mut v8::PinScope, module_id: &str) 
     true
 }
 
+/// Installs tls/https/http2 on first `require` so cold scripts skip the #350 secure bootstrap.
+fn ensure_secure_transport_for_require(scope: &mut v8::PinScope, module_id: &str) -> bool {
+    let install = match module_id {
+        "tls" => {
+            let context = scope.get_current_context();
+            let tls_key = v8::String::new(scope, "tls").unwrap();
+            if context
+                .global(scope)
+                .get(scope, tls_key.into())
+                .map(|v| v.is_object())
+                .unwrap_or(false)
+            {
+                return true;
+            }
+            let ctx = scope.get_current_context();
+            let scope = &mut v8::ContextScope::new(scope, ctx);
+            crate::nodejs_core::tls::setup_tls_api(scope, &ctx)
+        }
+        "https" => {
+            let context = scope.get_current_context();
+            let key = v8::String::new(scope, "https").unwrap();
+            if context
+                .global(scope)
+                .get(scope, key.into())
+                .map(|v| v.is_object())
+                .unwrap_or(false)
+            {
+                return true;
+            }
+            let ctx = scope.get_current_context();
+            let scope = &mut v8::ContextScope::new(scope, ctx);
+            crate::nodejs_core::https::setup_https_api(scope, &ctx)
+        }
+        "http2" => {
+            let context = scope.get_current_context();
+            let key = v8::String::new(scope, "http2").unwrap();
+            if context
+                .global(scope)
+                .get(scope, key.into())
+                .map(|v| v.is_object())
+                .unwrap_or(false)
+            {
+                return true;
+            }
+            let ctx = scope.get_current_context();
+            let scope = &mut v8::ContextScope::new(scope, ctx);
+            crate::nodejs_core::http2::setup_http2_api(scope, &ctx)
+        }
+        _ => Ok(()),
+    };
+    if let Err(err) = install {
+        let message = err.to_string();
+        let text = v8::String::new(scope, &message).unwrap_or_else(|| {
+            v8::String::new(scope, "failed to install secure transport module").unwrap()
+        });
+        let exception = v8::Exception::error(scope, text);
+        scope.throw_exception(exception);
+        return false;
+    }
+    true
+}
+
 /// A minimal runtime that only provides basic JavaScript execution
 /// This version avoids complex dependencies for faster startup
 /// v0.3.93: 添加 Context 存储以支持跨 Context 共享数据
@@ -8820,9 +8882,7 @@ impl MinimalRuntime {
         // Unified Node builtins that previously lacked install wiring.
         crate::nodejs_core::assert::setup_assert_api(scope, context)?;
         crate::nodejs_core::zlib::setup_zlib_api(scope, context)?;
-        crate::nodejs_core::https::setup_https_api(scope, context)?;
-        crate::nodejs_core::http2::setup_http2_api(scope, context)?;
-        crate::nodejs_core::tls::setup_tls_api(scope, context)?;
+        // tls / https / http2 (rustls + large JS bootstrap from #350) install on first require.
         crate::nodejs_core::vm::setup_vm_api(scope, context)?;
         crate::test262_host::setup_test262_host(scope, context)?;
         crate::nodejs_core::worker_threads::setup_worker_threads_api(scope, context)?;
@@ -18794,6 +18854,12 @@ impl MinimalRuntime {
                     let url_module = crate::nodejs_core::url::create_require_url_module(scope);
                     retval.set(url_module.into());
                     return;
+                }
+
+                if module_id_str == "tls" || module_id_str == "https" || module_id_str == "http2" {
+                    if !ensure_secure_transport_for_require(scope, module_id_str) {
+                        return;
+                    }
                 }
 
                 if module_id_str == "sockets"
