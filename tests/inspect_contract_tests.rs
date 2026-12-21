@@ -94,7 +94,7 @@ fn read_text(
     ws: &mut WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
 ) -> String {
     match ws.read().expect("ws read") {
-        Message::Text(text) => text,
+        Message::Text(text) => text.to_string(),
         other => panic!("unexpected ws message: {other:?}"),
     }
 }
@@ -106,7 +106,7 @@ fn send_call(
     params: Value,
 ) {
     let text = json!({ "id": id, "method": method, "params": params }).to_string();
-    ws.send(Message::Text(text)).expect("ws send");
+    ws.send(Message::Text(text.into())).expect("ws send");
 }
 
 fn read_until_id(

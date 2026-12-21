@@ -357,7 +357,7 @@ fn test_inspector_http_and_websocket() {
     // Send resume
     let resume_req = r#"{"id": 1, "method": "Debugger.resume"}"#;
     socket
-        .send(tungstenite::Message::Text(resume_req.to_string()))
+        .send(tungstenite::Message::Text(resume_req.to_string().into()))
         .expect("send resume");
 
     // Should receive Debugger.resumed

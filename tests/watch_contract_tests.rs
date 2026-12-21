@@ -303,7 +303,7 @@ async fn websocket_client_receives_status_then_reload_and_stop_releases_port() {
     assert_eq!(hello.message.as_deref(), Some("connected"));
 
     socket
-        .send(Message::Text("ping".to_string()))
+        .send(Message::Text("ping".into()))
         .await
         .expect("ping");
     let pong = next_text(&mut socket).await;
@@ -340,7 +340,7 @@ async fn next_text(
         .expect("socket closed")
         .expect("websocket error");
     match message {
-        Message::Text(text) => text,
+        Message::Text(text) => text.to_string(),
         other => panic!("expected text, got {other:?}"),
     }
 }
@@ -567,7 +567,7 @@ fn arm_read_timeout(socket: &WebSocket<MaybeTlsStream<TcpStream>>) {
 
 fn read_ws_text(socket: &mut WebSocket<MaybeTlsStream<TcpStream>>) -> String {
     match socket.read() {
-        Ok(Message::Text(text)) => text,
+        Ok(Message::Text(text)) => text.to_string(),
         Ok(other) => panic!("expected text, got {other:?}"),
         Err(error) => panic!("websocket read failed: {error}"),
     }

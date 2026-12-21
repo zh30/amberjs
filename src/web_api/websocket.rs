@@ -5,7 +5,6 @@ use anyhow::Result;
 use futures_util::{SinkExt, StreamExt};
 use once_cell::sync::Lazy;
 use rusty_v8 as v8;
-use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -75,7 +74,7 @@ fn set_ready(ready_state: &Arc<Mutex<ReadyState>>, state: ReadyState) {
     *ready_state.lock().unwrap() = state;
 }
 
-fn close_parts(frame: Option<CloseFrame<'_>>) -> (Option<u16>, Option<String>) {
+fn close_parts(frame: Option<CloseFrame>) -> (Option<u16>, Option<String>) {
     match frame {
         Some(frame) => (Some(frame.code.into()), Some(frame.reason.to_string())),
         None => (Some(1005), Some(String::new())),
@@ -118,7 +117,7 @@ impl WebSocketManager {
         let epoch = current_epoch();
         // One task owns the socket so a close frame is observed instead of
         // aborting the reader before the peer's reply arrives.
-        // tokio-tungstenite 0.21 does not negotiate permessage-deflate.
+        // tokio-tungstenite 0.30 does not negotiate permessage-deflate.
         self.runtime.spawn(async move {
             let ws_stream = match connect_async(&url_clone).await {
                 Ok((ws_stream, _response)) => ws_stream,
@@ -148,7 +147,7 @@ impl WebSocketManager {
                                 let _ = event_tx.send(WebSocketEvent::Message(text.to_string()));
                             }
                             Some(Ok(Message::Binary(data))) => {
-                                let _ = event_tx.send(WebSocketEvent::Binary(data));
+                                let _ = event_tx.send(WebSocketEvent::Binary(data.to_vec()));
                             }
                             Some(Ok(Message::Close(frame))) => {
                                 let (code, reason) = close_parts(frame);
@@ -179,7 +178,7 @@ impl WebSocketManager {
                     command = cmd_rx.recv(), if close_wait_until.is_none() => {
                         match command {
                             Some(WebSocketCommand::Send(text)) => {
-                                if let Err(error) = write.send(Message::Text(text)).await {
+                                if let Err(error) = write.send(Message::Text(text.into())).await {
                                     fail_connection(
                                         &ready_state_clone,
                                         &event_tx,
@@ -189,7 +188,7 @@ impl WebSocketManager {
                                 }
                             }
                             Some(WebSocketCommand::SendBinary(data)) => {
-                                if let Err(error) = write.send(Message::Binary(data)).await {
+                                if let Err(error) = write.send(Message::Binary(data.into())).await {
                                     fail_connection(
                                         &ready_state_clone,
                                         &event_tx,
@@ -204,7 +203,7 @@ impl WebSocketManager {
                                 set_ready(&ready_state_clone, ReadyState::Closing);
                                 let close_frame = Some(CloseFrame {
                                     code: code.into(),
-                                    reason: Cow::Owned(reason.clone()),
+                                    reason: reason.clone().into(),
                                 });
                                 if write.send(Message::Close(close_frame)).await.is_err() {
                                     set_ready(&ready_state_clone, ReadyState::Closed);
