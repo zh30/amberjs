@@ -1780,11 +1780,105 @@ fn http_server_close_callback(
 
     retval.set(this.into());
 }
+
+fn options_want_https(scope: &mut v8::PinScope, options: v8::Local<v8::Value>) -> bool {
+    if options.is_string() {
+        return options
+            .to_string(scope)
+            .map(|s| s.to_rust_string_lossy(scope).starts_with("https://"))
+            .unwrap_or(false);
+    }
+    if options.is_object() {
+        if let Ok(obj) = v8::Local::<v8::Object>::try_from(options) {
+            let proto_key = v8::String::new(scope, "protocol").unwrap();
+            if let Some(val) = obj.get(scope, proto_key.into()) {
+                if val.is_string() {
+                    return val
+                        .to_string(scope)
+                        .map(|s| s.to_rust_string_lossy(scope) == "https:")
+                        .unwrap_or(false);
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Lazy #350 https client (and `http`→`https` delegate) when `http.request/get` see `https:`.
+fn ensure_https_client_for_http(scope: &mut v8::PinScope) -> bool {
+    let context = scope.get_current_context();
+    let http_key = v8::String::new(scope, "http").unwrap();
+    if let Some(http_val) = context.global(scope).get(scope, http_key.into()) {
+        if let Ok(http_obj) = v8::Local::<v8::Object>::try_from(http_val) {
+            let del_key = v8::String::new(scope, "_amberHttpsDelegate").unwrap();
+            if http_obj
+                .get(scope, del_key.into())
+                .map(|v| v.is_true())
+                .unwrap_or(false)
+            {
+                return true;
+            }
+        }
+    }
+    let mut cs = v8::ContextScope::new(scope, context);
+    match crate::nodejs_core::https::setup_https_api(&mut cs, &context) {
+        Ok(()) => true,
+        Err(err) => {
+            let message = err.to_string();
+            let text = v8::String::new(&mut cs, &message)
+                .unwrap_or_else(|| v8::String::new(&mut cs, "https install failed").unwrap());
+            let exception = v8::Exception::error(&mut cs, text);
+            cs.throw_exception(exception);
+            false
+        }
+    }
+}
+
+fn forward_http_args(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    method: &str,
+    mut retval: v8::ReturnValue,
+) {
+    let context = scope.get_current_context();
+    let global = context.global(scope);
+    let http_key = v8::String::new(scope, "http").unwrap();
+    let Some(http_val) = global.get(scope, http_key.into()) else {
+        return;
+    };
+    let Ok(http_obj) = v8::Local::<v8::Object>::try_from(http_val) else {
+        return;
+    };
+    let method_key = v8::String::new(scope, method).unwrap();
+    let Some(method_val) = http_obj.get(scope, method_key.into()) else {
+        return;
+    };
+    let Ok(method_fn) = v8::Local::<v8::Function>::try_from(method_val) else {
+        return;
+    };
+    let argc = args.length();
+    let mut argv: Vec<v8::Local<v8::Value>> = Vec::with_capacity(argc as usize);
+    for i in 0..argc {
+        argv.push(args.get(i));
+    }
+    if let Some(val) = method_fn.call(scope, http_obj.into(), &argv) {
+        retval.set(val);
+    }
+}
+
 fn http_request_callback(
     scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,
     mut retval: v8::ReturnValue,
 ) {
+    let first = args.get(0);
+    if options_want_https(scope, first) {
+        if !ensure_https_client_for_http(scope) {
+            return;
+        }
+        forward_http_args(scope, args, "request", retval);
+        return;
+    }
     let options = args.get(0);
     let callback = args.get(1);
     // G72: cleartext default port 80. An `https://` URL string opts into the
@@ -1799,6 +1893,14 @@ fn http_get_callback(
     args: v8::FunctionCallbackArguments,
     mut retval: v8::ReturnValue,
 ) {
+    let first = args.get(0);
+    if options_want_https(scope, first) {
+        if !ensure_https_client_for_http(scope) {
+            return;
+        }
+        forward_http_args(scope, args, "get", retval);
+        return;
+    }
     let options = args.get(0);
     let callback = args.get(1);
     let req_obj = v8::Object::new(scope);
