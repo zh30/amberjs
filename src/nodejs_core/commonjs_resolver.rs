@@ -283,6 +283,19 @@ pub fn is_builtin_module(specifier: &str) -> bool {
     normalize_builtin_specifier(specifier).is_some()
 }
 
+/// URL form of a builtin name: `fs` -> `node:fs`, `kv` -> `amber:kv`.
+pub fn builtin_module_url(name: &str) -> String {
+    if name.contains(':') {
+        return name.to_string();
+    }
+    let amber_url = format!("amber:{name}");
+    if BUILTIN_MODULES.contains(&amber_url.as_str()) {
+        amber_url
+    } else {
+        format!("node:{name}")
+    }
+}
+
 pub fn resolve_commonjs_module(
     specifier: &str,
     parent_dir: &Path,

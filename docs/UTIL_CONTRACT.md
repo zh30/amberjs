@@ -18,6 +18,7 @@ The rest of `src/nodejs_core/` stays Preview except surfaces with their own Stab
 | `promisify.custom` | The symbol `Symbol.for('nodejs.util.promisify.custom')`. When `fn[promisify.custom]` is set, `promisify(fn)` returns that value. |
 | `callbackify(asyncFn)` | Returns a function whose last argument must be a callback `(err, value)`. Settling the promise calls `cb(null, ret)` or `cb(rej)`. A non-function original, or a call whose last argument is not a function, throws `TypeError`. |
 | `inherits(ctor, superCtor)` | Sets `ctor.super_ = superCtor` and links `ctor.prototype` to `superCtor.prototype` (`Object.create` when `ctor.prototype` is missing, otherwise `Object.setPrototypeOf`). Empty or missing constructors, or a super without `prototype`, throw `TypeError`. |
+| `stripVTControlCharacters(str)` | Returns `str` without ANSI escape sequences (colors, cursor movement, OSC links), using Node's expression. A non-string throws `TypeError` with `code` `ERR_INVALID_ARG_TYPE`. |
 | `isArray` / `isBoolean` / `isNull` / `isNumber` / `isString` / `isUndefined` / `isObject` / `isFunction` | Legacy predicates. `isObject` is true for objects that are not `null`. `isUndefined` is the camelCase helper from the JS overlay. |
 
 ### `util.types` (Stable members only)

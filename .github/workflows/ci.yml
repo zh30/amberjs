@@ -84,9 +84,10 @@ jobs:
         run: cargo test --test compile_contract_tests -- --test-threads=1
 
       - name: Install Node conformance framework deps
-        # express_smoke / fastify_smoke / hono_smoke print CONFORMANCE_SKIP when
-        # these packages are missing, which fails the gate. node_modules is
-        # gitignored, so a clean checkout has to install them.
+        # express_smoke / fastify_smoke / hono_smoke / commander_smoke /
+        # yargs_smoke print CONFORMANCE_SKIP when these packages are missing,
+        # which fails the gate. node_modules is gitignored, so a clean checkout
+        # has to install them. The script holds the pinned versions.
         run: ./tests/conformance/install_framework_deps.sh
 
       - name: Node conformance scorecard

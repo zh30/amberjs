@@ -13,6 +13,7 @@ pub fn setup_assert_api(
     let ok_fn = v8::Function::new(scope, assert_ok).unwrap();
     let equal_fn = v8::Function::new(scope, assert_equal).unwrap();
     let strict_equal_fn = v8::Function::new(scope, assert_strict_equal).unwrap();
+    let not_strict_equal_fn = v8::Function::new(scope, assert_not_strict_equal).unwrap();
     let deep_fn = v8::Function::new(scope, assert_deep_strict_equal).unwrap();
     let throws_fn = v8::Function::new(scope, assert_throws).unwrap();
     let fail_fn = v8::Function::new(scope, assert_fail).unwrap();
@@ -24,6 +25,7 @@ pub fn setup_assert_api(
         ("ok", ok_fn),
         ("equal", equal_fn),
         ("strictEqual", strict_equal_fn),
+        ("notStrictEqual", not_strict_equal_fn),
         ("deepEqual", deep_fn),
         ("deepStrictEqual", deep_fn),
         ("throws", throws_fn),
@@ -307,6 +309,28 @@ fn assert_strict_equal(
             ),
         );
     }
+}
+
+fn assert_not_strict_equal(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    _rv: v8::ReturnValue,
+) {
+    let actual = args.get(0);
+    // Node compares with Object.is, so NaN equals NaN and 0 differs from -0.
+    if !actual.same_value(args.get(1)) {
+        return;
+    }
+    let message = optional_message(scope, &args, 2).unwrap_or_else(|| {
+        let actual = actual
+            .to_detail_string(scope)
+            .map(|text| text.to_rust_string_lossy(scope))
+            .unwrap_or_default();
+        format!(
+            "AssertionError [ERR_ASSERTION]: Expected \"actual\" to be strictly unequal to: {actual}"
+        )
+    });
+    throw_assertion(scope, &message);
 }
 
 fn assert_deep_strict_equal(

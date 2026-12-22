@@ -456,6 +456,23 @@ pub fn setup_util_api(
         };
         util.promisify.custom = kCustomPromisify;
 
+        // Same expression as Node's lib/internal/util/inspect.js (from ansi-regex).
+        const ansiPattern = new RegExp(
+            '[\\u001B\\u009B][[\\]()#;?]*' +
+            '(?:(?:(?:(?:;[-a-zA-Z\\d\\/\\#&.:=?%@~_]+)*' +
+            '|[a-zA-Z\\d]+(?:;[-a-zA-Z\\d\\/\\#&.:=?%@~_]*)*)?' +
+            '(?:\\u0007|\\u001B\\u005C|\\u009C))' +
+            '|(?:(?:\\d{1,4}(?:;\\d{0,4})*)?' +
+            '[\\dA-PR-TZcf-ntqry=><~]))', 'g');
+        util.stripVTControlCharacters = function stripVTControlCharacters(str) {
+            if (typeof str !== 'string') {
+                const error = new TypeError('The "str" argument must be of type string');
+                error.code = 'ERR_INVALID_ARG_TYPE';
+                throw error;
+            }
+            return str.replace(ansiPattern, '');
+        };
+
         util.isUndefined = function(v) { return v === undefined; };
 
         if (!util.types) {

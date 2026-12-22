@@ -32,7 +32,7 @@ These are real behaviors of the Stable server surface, not cover for missing emi
 - Bind failures clear `listening` and throw from `listen` when detected in that window; they are not a full Node-shaped `error` event contract on this page.
 - Accepted server Socket `'data'` / `'end'` EventEmitter delivery, `pause` / `resume` backpressure, and `socket.end` half-close are **not** pinned here. The Stable pin is accept → `'connection'` → `socket.write` (and address fields). Client `'data'` / `end` live on **G61**.
 - `server.getConnections` may report `0`; it is not a live connection counter.
-- ESM `import` from `'net'` / `'node:net'` is **not** wired in `normalized_esm_builtin_name` today — only CJS `require` is on this contract.
+- ESM `import` from `'net'` / `'node:net'` reaches the same object: the default export is the `require('net')` object and every property is a named export (`tests/esm_import_meta_builtin_tests.rs`).
 - `new net.Server(...)` without going through `createServer` is not pinned (use `createServer`).
 
 ## Non-goals

@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use oxc::allocator::Allocator;
+use oxc::ast::ast::Statement;
 use oxc::codegen::{Codegen, CodegenOptions, CodegenReturn};
 use oxc::diagnostics::OxcDiagnostic;
 use oxc::parser::Parser;
@@ -81,6 +82,30 @@ pub fn transpile(source: &str, file_name: &str) -> Result<CompilationOutput, Str
         js_code,
         source_map,
         diagnostics: Vec::new(),
+    })
+}
+
+/// True when TypeScript source is an ES module once its types are erased: it
+/// has `import.meta`, or an `import` / `export` that is not type-only.
+///
+/// The emitted JavaScript cannot answer this. A file whose only import is
+/// `import type` may assign `module.exports`, yet oxc emits `export {}` for it.
+pub fn has_module_syntax(source: &str, file_name: &str) -> bool {
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, source_type_from_file_name(file_name)).parse();
+    if !parsed.module_record.import_metas.is_empty() {
+        return true;
+    }
+    parsed.program.body.iter().any(|statement| match statement {
+        Statement::ImportDeclaration(import) => !import.import_kind.is_type(),
+        Statement::ExportAllDeclaration(export) => !export.export_kind.is_type(),
+        Statement::ExportNamedDeclaration(export) => !export.export_kind.is_type(),
+        Statement::ExportFromDeclaration(export) => !export.export_kind.is_type(),
+        Statement::ExportDeclaration(export) => {
+            !export.declaration.is_type() && !export.declaration.declare()
+        }
+        Statement::ExportDefaultDeclaration(export) => !export.declaration.is_typescript_syntax(),
+        _ => false,
     })
 }
 
@@ -264,5 +289,36 @@ pub fn diagnostic_to_error(
         line: Some(line),
         column: Some(column),
         severity: ErrorSeverity::Error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_module_syntax;
+
+    #[test]
+    fn module_syntax_ignores_erased_types() {
+        for source in [
+            "import type { A } from './a'; module.exports = 1;",
+            "export interface A { x: number }",
+            "export type A = string;",
+            "export type { A } from './a';",
+            "export declare const a: number;",
+            "const a = require('./a'); exports.a = a;",
+        ] {
+            assert!(!has_module_syntax(source, "x.ts"), "{source}");
+        }
+        for source in [
+            "export {};",
+            "import './a';",
+            "import { type A, b } from './a';",
+            "export enum A { X }",
+            "export const a: number = 1;",
+            "export default class {}",
+            "export * from './a';",
+            "console.log(import.meta.url);",
+        ] {
+            assert!(has_module_syntax(source, "x.ts"), "{source}");
+        }
     }
 }

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Install the pinned packages that express_smoke / fastify_smoke / hono_smoke load
+# Install the pinned packages that the express / fastify / hono / commander / yargs smokes load
 # from benchmarks/idle_memory/node_modules (gitignored). No-op when they already match.
 # These pins are the only copy: CI and run_conformance.sh both call this script.
 set -euo pipefail
 
 PREFIX="$(cd "$(dirname "$0")/../.." && pwd)/benchmarks/idle_memory"
-PINS=(express@5.2.1 fastify@5.12.3 hono@4.13.5 @hono/node-server@2.1.1)
+PINS=(express@5.2.1 fastify@5.12.3 hono@4.13.5 @hono/node-server@2.1.1 commander@15.1.0 yargs@18.2.1)
 
 pins_installed() {
   local pin manifest

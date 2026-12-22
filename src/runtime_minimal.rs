@@ -25,6 +25,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+mod esm_host;
+
 thread_local! {
     static ACTIVE_SOURCE_MAP: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
@@ -216,6 +218,7 @@ struct EsmModuleLoadState {
     paths_by_script_id: HashMap<i32, PathBuf>,
     cjs_synthetic_exports_by_identity: HashMap<i32, v8::Global<v8::Value>>,
     cjs_synthetic_named_exports_by_identity: HashMap<i32, Vec<String>>,
+    cjs_synthetic_default_by_identity: HashMap<i32, v8::Global<v8::Value>>,
     pending_error: Option<String>,
     /// Dynamic `import()` deferred until the target module finishes evaluation.
     ///
@@ -273,10 +276,6 @@ thread_local! {
 
 thread_local! {
     static CACHED_BUFFER_PROTOTYPE: RefCell<Option<v8::Global<v8::Object>>> = const { RefCell::new(None) };
-}
-
-thread_local! {
-    static IMPORT_META_PARENT_DIR: RefCell<PathBuf> = RefCell::new(PathBuf::from("."));
 }
 
 extern "C" fn promise_reject_callback(message: v8::PromiseRejectMessage) {
@@ -4676,6 +4675,9 @@ impl MinimalRuntime {
         // microtasks 之前执行。
         isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
         isolate.set_host_import_module_dynamically_callback(Self::esm_dynamic_import_callback);
+        isolate.set_host_initialize_import_meta_object_callback(
+            esm_host::initialize_import_meta_callback,
+        );
         isolate.set_promise_reject_callback(promise_reject_callback);
         isolate.add_message_listener(uncaught::message_listener);
         // Mirror CreateParams: V8 Agent [[CanBlock]] / AgentCanSuspend for test262.
@@ -4961,7 +4963,7 @@ impl MinimalRuntime {
         }
     }
 
-    /// True for real `import.meta`, not progressive `globalThis.import.meta`.
+    /// True for `import.meta`, not a property access such as `x.import.meta`.
     fn has_import_meta_syntax(code: &str) -> bool {
         let bytes = code.as_bytes();
         let mut start = 0;
@@ -5168,6 +5170,9 @@ impl MinimalRuntime {
         referrer_path: &Path,
     ) -> Result<PathBuf, String> {
         if let Ok(url) = url::Url::parse(specifier) {
+            if url.scheme() == "node" {
+                return Err(format!("No such built-in module: {}", specifier));
+            }
             if url.scheme() != "file" {
                 return Err(format!(
                     "Only file:// URL specifiers are supported for ES modules: {}",
@@ -5380,6 +5385,9 @@ impl MinimalRuntime {
         source_fingerprint: [u8; 32],
     ) {
         let script_id = module.script_id();
+        if let Some(script_id) = script_id {
+            esm_host::remember_module_path(scope, script_id, path);
+        }
         let module_global = v8::Global::new(scope, module);
         ESM_MODULE_LOAD_STATE.with(|state| {
             if let Some(state) = state.borrow_mut().as_mut() {
@@ -5830,29 +5838,8 @@ impl MinimalRuntime {
         specifier: &str,
         referrer_path: &Path,
     ) -> Result<(v8::Local<'scope, v8::Module>, PathBuf), String> {
-        if let Some(builtin_name) = Self::normalized_esm_builtin_name(specifier) {
-            let module_path = PathBuf::from(format!("amberjs:builtin:{}", builtin_name));
-            let cached_module = ESM_MODULE_LOAD_STATE.with(|state| {
-                state
-                    .borrow()
-                    .as_ref()
-                    .and_then(|state| state.modules_by_path.get(&module_path).cloned())
-            });
-            if let Some(cached_module) = cached_module {
-                return Ok((v8::Local::new(scope, cached_module), module_path));
-            }
-
-            if let Some(module) = Self::create_esm_builtin_module(scope, builtin_name) {
-                let module_global = v8::Global::new(scope, module);
-                ESM_MODULE_LOAD_STATE.with(|state| {
-                    if let Some(state) = state.borrow_mut().as_mut() {
-                        state
-                            .modules_by_path
-                            .insert(module_path.clone(), module_global);
-                    }
-                });
-                return Ok((module, module_path));
-            }
+        if let Some(builtin) = Self::load_esm_builtin_module(scope, specifier, referrer_path) {
+            return builtin;
         }
 
         let module_path = Self::resolve_esm_candidate_path(specifier, referrer_path)?;
@@ -5876,29 +5863,14 @@ impl MinimalRuntime {
                 error
             )
         })?;
-        if module_format != crate::nodejs_core::commonjs_resolver::CommonJsModuleFormat::EsModule {
+        let Some((module_code, module_fingerprint)) =
+            Self::read_esm_dependency_source(&module_path, module_format)?
+        else {
             let module_fingerprint = Self::read_file_backed_esm_fingerprint(&module_path)?;
             let module = Self::create_esm_commonjs_module(scope, &module_path)?;
             Self::remember_esm_module(scope, &module_path, module, module_fingerprint);
             return Ok((module, module_path));
-        }
-
-        crate::permissions::check_global_permission(
-            crate::permissions::PermissionKind::FileSystem,
-            crate::permissions::PermissionAction::Read,
-            crate::permissions::ResourceId::Path(module_path.clone()),
-        )
-        .map_err(|error| error.to_string())?;
-
-        let module_code = std::fs::read_to_string(&module_path).map_err(|error| {
-            format!(
-                "Cannot read ES module '{}': {}",
-                module_path.display(),
-                error
-            )
-        })?;
-
-        let module_fingerprint = Self::esm_source_fingerprint(module_code.as_bytes());
+        };
         let module_code =
             crate::tooling::coverage::instrument_module_source(&module_path, &module_code);
         let module = Self::compile_esm_module_source(scope, &module_path, &module_code)?;
@@ -6040,617 +6012,6 @@ impl MinimalRuntime {
         Some(promise)
     }
 
-    fn normalized_esm_builtin_name(specifier: &str) -> Option<&str> {
-        let builtin_name = specifier.strip_prefix("node:").unwrap_or(specifier);
-        match builtin_name {
-            "path" | "fs" | "url" | "events" | "os" | "stream" | "process" | "crypto"
-            | "child_process" => Some(builtin_name),
-            _ => None,
-        }
-    }
-
-    fn create_esm_builtin_module<'scope>(
-        scope: &mut v8::PinScope<'scope, '_>,
-        specifier: &str,
-    ) -> Option<v8::Local<'scope, v8::Module>> {
-        let builtin_name = Self::normalized_esm_builtin_name(specifier)?;
-        match builtin_name {
-            "path" => {
-                let export_names = [
-                    v8::String::new(scope, "default").unwrap(),
-                    v8::String::new(scope, "join").unwrap(),
-                    v8::String::new(scope, "resolve").unwrap(),
-                    v8::String::new(scope, "basename").unwrap(),
-                    v8::String::new(scope, "dirname").unwrap(),
-                    v8::String::new(scope, "extname").unwrap(),
-                    v8::String::new(scope, "normalize").unwrap(),
-                ];
-                let module_name = v8::String::new(scope, "node:path").unwrap();
-                Some(v8::Module::create_synthetic_module(
-                    scope,
-                    module_name,
-                    &export_names,
-                    Self::evaluate_path_builtin_synthetic_module,
-                ))
-            }
-            "fs" => {
-                let export_names = [
-                    v8::String::new(scope, "default").unwrap(),
-                    v8::String::new(scope, "readFileSync").unwrap(),
-                    v8::String::new(scope, "writeFileSync").unwrap(),
-                    v8::String::new(scope, "appendFileSync").unwrap(),
-                    v8::String::new(scope, "existsSync").unwrap(),
-                    v8::String::new(scope, "mkdirSync").unwrap(),
-                    v8::String::new(scope, "readdirSync").unwrap(),
-                    v8::String::new(scope, "statSync").unwrap(),
-                    v8::String::new(scope, "lstatSync").unwrap(),
-                    v8::String::new(scope, "unlinkSync").unwrap(),
-                    v8::String::new(scope, "renameSync").unwrap(),
-                    v8::String::new(scope, "rmdirSync").unwrap(),
-                    v8::String::new(scope, "copyFileSync").unwrap(),
-                    v8::String::new(scope, "rmSync").unwrap(),
-                    v8::String::new(scope, "realpathSync").unwrap(),
-                    v8::String::new(scope, "chmodSync").unwrap(),
-                    v8::String::new(scope, "accessSync").unwrap(),
-                    v8::String::new(scope, "openSync").unwrap(),
-                    v8::String::new(scope, "readSync").unwrap(),
-                    v8::String::new(scope, "writeSync").unwrap(),
-                    v8::String::new(scope, "closeSync").unwrap(),
-                    v8::String::new(scope, "cp").unwrap(),
-                    v8::String::new(scope, "cpSync").unwrap(),
-                    v8::String::new(scope, "opendir").unwrap(),
-                    v8::String::new(scope, "opendirSync").unwrap(),
-                    v8::String::new(scope, "statfs").unwrap(),
-                    v8::String::new(scope, "statfsSync").unwrap(),
-                    v8::String::new(scope, "constants").unwrap(),
-                ];
-                let module_name = v8::String::new(scope, "node:fs").unwrap();
-                Some(v8::Module::create_synthetic_module(
-                    scope,
-                    module_name,
-                    &export_names,
-                    Self::evaluate_fs_builtin_synthetic_module,
-                ))
-            }
-            "url" => {
-                let export_names = [
-                    v8::String::new(scope, "default").unwrap(),
-                    v8::String::new(scope, "URL").unwrap(),
-                    v8::String::new(scope, "URLSearchParams").unwrap(),
-                    v8::String::new(scope, "fileURLToPath").unwrap(),
-                    v8::String::new(scope, "pathToFileURL").unwrap(),
-                ];
-                let module_name = v8::String::new(scope, "node:url").unwrap();
-                Some(v8::Module::create_synthetic_module(
-                    scope,
-                    module_name,
-                    &export_names,
-                    Self::evaluate_url_builtin_synthetic_module,
-                ))
-            }
-            "events" => {
-                let export_names = [
-                    v8::String::new(scope, "default").unwrap(),
-                    v8::String::new(scope, "EventEmitter").unwrap(),
-                ];
-                let module_name = v8::String::new(scope, "node:events").unwrap();
-                Some(v8::Module::create_synthetic_module(
-                    scope,
-                    module_name,
-                    &export_names,
-                    Self::evaluate_events_builtin_synthetic_module,
-                ))
-            }
-            "os" => {
-                let export_names = [
-                    v8::String::new(scope, "default").unwrap(),
-                    v8::String::new(scope, "platform").unwrap(),
-                    v8::String::new(scope, "arch").unwrap(),
-                    v8::String::new(scope, "cpus").unwrap(),
-                    v8::String::new(scope, "freemem").unwrap(),
-                    v8::String::new(scope, "totalmem").unwrap(),
-                    v8::String::new(scope, "uptime").unwrap(),
-                    v8::String::new(scope, "type").unwrap(),
-                    v8::String::new(scope, "release").unwrap(),
-                    v8::String::new(scope, "homedir").unwrap(),
-                    v8::String::new(scope, "tmpdir").unwrap(),
-                    v8::String::new(scope, "hostname").unwrap(),
-                ];
-                let module_name = v8::String::new(scope, "node:os").unwrap();
-                Some(v8::Module::create_synthetic_module(
-                    scope,
-                    module_name,
-                    &export_names,
-                    Self::evaluate_os_builtin_synthetic_module,
-                ))
-            }
-            "stream" => {
-                let export_names = [
-                    v8::String::new(scope, "default").unwrap(),
-                    v8::String::new(scope, "Readable").unwrap(),
-                    v8::String::new(scope, "Writable").unwrap(),
-                    v8::String::new(scope, "Transform").unwrap(),
-                    v8::String::new(scope, "Duplex").unwrap(),
-                    v8::String::new(scope, "pipeline").unwrap(),
-                    v8::String::new(scope, "passThrough").unwrap(),
-                    v8::String::new(scope, "PassThrough").unwrap(),
-                ];
-                let module_name = v8::String::new(scope, "node:stream").unwrap();
-                Some(v8::Module::create_synthetic_module(
-                    scope,
-                    module_name,
-                    &export_names,
-                    Self::evaluate_stream_builtin_synthetic_module,
-                ))
-            }
-            "crypto" => {
-                let export_names = [
-                    v8::String::new(scope, "default").unwrap(),
-                    v8::String::new(scope, "createHash").unwrap(),
-                    v8::String::new(scope, "createHmac").unwrap(),
-                    v8::String::new(scope, "createSign").unwrap(),
-                    v8::String::new(scope, "createVerify").unwrap(),
-                    v8::String::new(scope, "sign").unwrap(),
-                    v8::String::new(scope, "verify").unwrap(),
-                    v8::String::new(scope, "randomBytes").unwrap(),
-                    v8::String::new(scope, "randomBytesSync").unwrap(),
-                    v8::String::new(scope, "randomFillSync").unwrap(),
-                    v8::String::new(scope, "randomFill").unwrap(),
-                    v8::String::new(scope, "timingSafeEqual").unwrap(),
-                    v8::String::new(scope, "pbkdf2Sync").unwrap(),
-                    v8::String::new(scope, "pbkdf2").unwrap(),
-                    v8::String::new(scope, "getHashes").unwrap(),
-                    v8::String::new(scope, "createCipher").unwrap(),
-                    v8::String::new(scope, "createDecipher").unwrap(),
-                    v8::String::new(scope, "createCipheriv").unwrap(),
-                    v8::String::new(scope, "createDecipheriv").unwrap(),
-                    v8::String::new(scope, "publicEncrypt").unwrap(),
-                    v8::String::new(scope, "privateDecrypt").unwrap(),
-                    v8::String::new(scope, "privateEncrypt").unwrap(),
-                    v8::String::new(scope, "publicDecrypt").unwrap(),
-                    v8::String::new(scope, "generateKeyPairSync").unwrap(),
-                    v8::String::new(scope, "generateKeyPair").unwrap(),
-                    v8::String::new(scope, "constants").unwrap(),
-                    v8::String::new(scope, "scryptSync").unwrap(),
-                    v8::String::new(scope, "scrypt").unwrap(),
-                    v8::String::new(scope, "createDiffieHellman").unwrap(),
-                    v8::String::new(scope, "createECDH").unwrap(),
-                    v8::String::new(scope, "createPrivateKey").unwrap(),
-                    v8::String::new(scope, "createPublicKey").unwrap(),
-                    v8::String::new(scope, "createSecretKey").unwrap(),
-                    v8::String::new(scope, "hkdf").unwrap(),
-                    v8::String::new(scope, "hkdfSync").unwrap(),
-                    v8::String::new(scope, "getRandomValues").unwrap(),
-                    v8::String::new(scope, "randomUUID").unwrap(),
-                    v8::String::new(scope, "subtle").unwrap(),
-                ];
-                let module_name = v8::String::new(scope, "node:crypto").unwrap();
-                Some(v8::Module::create_synthetic_module(
-                    scope,
-                    module_name,
-                    &export_names,
-                    Self::evaluate_crypto_builtin_synthetic_module,
-                ))
-            }
-            "process" => {
-                let export_names = [
-                    v8::String::new(scope, "default").unwrap(),
-                    v8::String::new(scope, "version").unwrap(),
-                    v8::String::new(scope, "versions").unwrap(),
-                    v8::String::new(scope, "platform").unwrap(),
-                    v8::String::new(scope, "arch").unwrap(),
-                    v8::String::new(scope, "pid").unwrap(),
-                    v8::String::new(scope, "ppid").unwrap(),
-                    v8::String::new(scope, "title").unwrap(),
-                    v8::String::new(scope, "env").unwrap(),
-                    v8::String::new(scope, "argv").unwrap(),
-                    v8::String::new(scope, "execArgv").unwrap(),
-                    v8::String::new(scope, "execPath").unwrap(),
-                    v8::String::new(scope, "cwd").unwrap(),
-                    v8::String::new(scope, "chdir").unwrap(),
-                    v8::String::new(scope, "umask").unwrap(),
-                    v8::String::new(scope, "abort").unwrap(),
-                    v8::String::new(scope, "config").unwrap(),
-                    v8::String::new(scope, "memoryUsage").unwrap(),
-                    v8::String::new(scope, "memory").unwrap(),
-                    v8::String::new(scope, "uptime").unwrap(),
-                    v8::String::new(scope, "hrtime").unwrap(),
-                    v8::String::new(scope, "exit").unwrap(),
-                    v8::String::new(scope, "exitCode").unwrap(),
-                    v8::String::new(scope, "nextTick").unwrap(),
-                    v8::String::new(scope, "features").unwrap(),
-                    v8::String::new(scope, "isAmber").unwrap(),
-                    v8::String::new(scope, "browser").unwrap(),
-                    v8::String::new(scope, "release").unwrap(),
-                    v8::String::new(scope, "on").unwrap(),
-                    v8::String::new(scope, "off").unwrap(),
-                    v8::String::new(scope, "removeListener").unwrap(),
-                    v8::String::new(scope, "setMaxListeners").unwrap(),
-                    v8::String::new(scope, "getMaxListeners").unwrap(),
-                    v8::String::new(scope, "stdout").unwrap(),
-                    v8::String::new(scope, "stderr").unwrap(),
-                    v8::String::new(scope, "stdin").unwrap(),
-                    v8::String::new(scope, "cpuUsage").unwrap(),
-                    v8::String::new(scope, "kill").unwrap(),
-                ];
-                let module_name = v8::String::new(scope, "node:process").unwrap();
-                Some(v8::Module::create_synthetic_module(
-                    scope,
-                    module_name,
-                    &export_names,
-                    Self::evaluate_process_builtin_synthetic_module,
-                ))
-            }
-            "child_process" => {
-                let export_names = [
-                    v8::String::new(scope, "default").unwrap(),
-                    v8::String::new(scope, "exec").unwrap(),
-                    v8::String::new(scope, "spawn").unwrap(),
-                    v8::String::new(scope, "execFile").unwrap(),
-                    v8::String::new(scope, "execSync").unwrap(),
-                    v8::String::new(scope, "spawnSync").unwrap(),
-                    v8::String::new(scope, "fork").unwrap(),
-                ];
-                let module_name = v8::String::new(scope, "node:child_process").unwrap();
-                Some(v8::Module::create_synthetic_module(
-                    scope,
-                    module_name,
-                    &export_names,
-                    Self::evaluate_child_process_builtin_synthetic_module,
-                ))
-            }
-            _ => None,
-        }
-    }
-
-    fn evaluate_child_process_builtin_synthetic_module<'scope>(
-        context: v8::Local<'scope, v8::Context>,
-        module: v8::Local<'scope, v8::Module>,
-    ) -> Option<v8::Local<'scope, v8::Value>> {
-        v8::callback_scope!(unsafe let scope, context);
-        let global = context.global(scope);
-        let cp_key = v8::String::new(scope, "child_process").unwrap();
-        let cp_value = global
-            .get(scope, cp_key.into())
-            .unwrap_or_else(|| v8::undefined(scope).into());
-
-        let default_key = v8::String::new(scope, "default").unwrap();
-        module.set_synthetic_module_export(scope, default_key, cp_value)?;
-
-        let cp_object = cp_value.to_object(scope);
-        for export_name in ["exec", "spawn", "execFile", "execSync", "spawnSync", "fork"] {
-            let export_key = v8::String::new(scope, export_name).unwrap();
-            let export_value = cp_object
-                .and_then(|object| object.get(scope, export_key.into()))
-                .unwrap_or_else(|| v8::undefined(scope).into());
-            module.set_synthetic_module_export(scope, export_key, export_value)?;
-        }
-
-        Some(v8::undefined(scope).into())
-    }
-
-    fn evaluate_path_builtin_synthetic_module<'scope>(
-        context: v8::Local<'scope, v8::Context>,
-        module: v8::Local<'scope, v8::Module>,
-    ) -> Option<v8::Local<'scope, v8::Value>> {
-        v8::callback_scope!(unsafe let scope, context);
-        let global = context.global(scope);
-        let path_key = v8::String::new(scope, "path").unwrap();
-        let path_value = global
-            .get(scope, path_key.into())
-            .unwrap_or_else(|| v8::undefined(scope).into());
-
-        let default_key = v8::String::new(scope, "default").unwrap();
-        module.set_synthetic_module_export(scope, default_key, path_value)?;
-
-        let path_object = path_value.to_object(scope);
-        for export_name in [
-            "join",
-            "resolve",
-            "basename",
-            "dirname",
-            "extname",
-            "normalize",
-        ] {
-            let export_key = v8::String::new(scope, export_name).unwrap();
-            let export_value = path_object
-                .and_then(|object| object.get(scope, export_key.into()))
-                .unwrap_or_else(|| v8::undefined(scope).into());
-            module.set_synthetic_module_export(scope, export_key, export_value)?;
-        }
-
-        Some(v8::undefined(scope).into())
-    }
-
-    fn evaluate_fs_builtin_synthetic_module<'scope>(
-        context: v8::Local<'scope, v8::Context>,
-        module: v8::Local<'scope, v8::Module>,
-    ) -> Option<v8::Local<'scope, v8::Value>> {
-        v8::callback_scope!(unsafe let scope, context);
-        let global = context.global(scope);
-        let fs_key = v8::String::new(scope, "fs").unwrap();
-        let fs_value = global
-            .get(scope, fs_key.into())
-            .unwrap_or_else(|| v8::undefined(scope).into());
-
-        let default_key = v8::String::new(scope, "default").unwrap();
-        module.set_synthetic_module_export(scope, default_key, fs_value)?;
-
-        let fs_object = fs_value.to_object(scope);
-        for export_name in [
-            "readFileSync",
-            "writeFileSync",
-            "appendFileSync",
-            "existsSync",
-            "mkdirSync",
-            "readdirSync",
-            "statSync",
-            "lstatSync",
-            "unlinkSync",
-            "renameSync",
-            "rmdirSync",
-            "copyFileSync",
-            "rmSync",
-            "realpathSync",
-            "chmodSync",
-            "accessSync",
-            "openSync",
-            "readSync",
-            "writeSync",
-            "closeSync",
-            "cp",
-            "cpSync",
-            "opendir",
-            "opendirSync",
-            "statfs",
-            "statfsSync",
-            "constants",
-        ] {
-            let export_key = v8::String::new(scope, export_name).unwrap();
-            let export_value = fs_object
-                .and_then(|object| object.get(scope, export_key.into()))
-                .unwrap_or_else(|| v8::undefined(scope).into());
-            module.set_synthetic_module_export(scope, export_key, export_value)?;
-        }
-
-        Some(v8::undefined(scope).into())
-    }
-
-    fn evaluate_url_builtin_synthetic_module<'scope>(
-        context: v8::Local<'scope, v8::Context>,
-        module: v8::Local<'scope, v8::Module>,
-    ) -> Option<v8::Local<'scope, v8::Value>> {
-        v8::callback_scope!(unsafe let scope, context);
-        let url_module = crate::nodejs_core::url::create_require_url_module(scope);
-
-        for export_name in ["URL", "URLSearchParams", "fileURLToPath", "pathToFileURL"] {
-            let export_key = v8::String::new(scope, export_name).unwrap();
-            let export_value = url_module
-                .get(scope, export_key.into())
-                .unwrap_or_else(|| v8::undefined(scope).into());
-            module.set_synthetic_module_export(scope, export_key, export_value)?;
-        }
-
-        let default_key = v8::String::new(scope, "default").unwrap();
-        module.set_synthetic_module_export(scope, default_key, url_module.into())?;
-
-        Some(v8::undefined(scope).into())
-    }
-
-    fn evaluate_events_builtin_synthetic_module<'scope>(
-        context: v8::Local<'scope, v8::Context>,
-        module: v8::Local<'scope, v8::Module>,
-    ) -> Option<v8::Local<'scope, v8::Value>> {
-        v8::callback_scope!(unsafe let scope, context);
-        let global = context.global(scope);
-        let events_key = v8::String::new(scope, "events").unwrap();
-        let events_value = global
-            .get(scope, events_key.into())
-            .unwrap_or_else(|| v8::undefined(scope).into());
-        let event_emitter_key = v8::String::new(scope, "EventEmitter").unwrap();
-        let event_emitter_value = events_value
-            .to_object(scope)
-            .and_then(|events_object| events_object.get(scope, event_emitter_key.into()))
-            .unwrap_or_else(|| v8::undefined(scope).into());
-
-        let default_key = v8::String::new(scope, "default").unwrap();
-        module.set_synthetic_module_export(scope, default_key, event_emitter_value)?;
-        module.set_synthetic_module_export(scope, event_emitter_key, event_emitter_value)?;
-
-        Some(v8::undefined(scope).into())
-    }
-
-    fn evaluate_os_builtin_synthetic_module<'scope>(
-        context: v8::Local<'scope, v8::Context>,
-        module: v8::Local<'scope, v8::Module>,
-    ) -> Option<v8::Local<'scope, v8::Value>> {
-        v8::callback_scope!(unsafe let scope, context);
-        let global = context.global(scope);
-        let os_key = v8::String::new(scope, "os").unwrap();
-        let os_value = global
-            .get(scope, os_key.into())
-            .unwrap_or_else(|| v8::undefined(scope).into());
-
-        let default_key = v8::String::new(scope, "default").unwrap();
-        module.set_synthetic_module_export(scope, default_key, os_value)?;
-
-        let os_object = os_value.to_object(scope);
-        for export_name in [
-            "platform", "arch", "cpus", "freemem", "totalmem", "uptime", "type", "release",
-            "homedir", "tmpdir", "hostname",
-        ] {
-            let export_key = v8::String::new(scope, export_name).unwrap();
-            let export_value = os_object
-                .and_then(|object| object.get(scope, export_key.into()))
-                .unwrap_or_else(|| v8::undefined(scope).into());
-            module.set_synthetic_module_export(scope, export_key, export_value)?;
-        }
-
-        Some(v8::undefined(scope).into())
-    }
-
-    fn evaluate_stream_builtin_synthetic_module<'scope>(
-        context: v8::Local<'scope, v8::Context>,
-        module: v8::Local<'scope, v8::Module>,
-    ) -> Option<v8::Local<'scope, v8::Value>> {
-        v8::callback_scope!(unsafe let scope, context);
-        let global = context.global(scope);
-        let stream_key = v8::String::new(scope, "stream").unwrap();
-        let stream_value = global
-            .get(scope, stream_key.into())
-            .unwrap_or_else(|| v8::undefined(scope).into());
-
-        let default_key = v8::String::new(scope, "default").unwrap();
-        module.set_synthetic_module_export(scope, default_key, stream_value)?;
-
-        let stream_object = stream_value.to_object(scope);
-        for export_name in [
-            "Readable",
-            "Writable",
-            "Transform",
-            "Duplex",
-            "pipeline",
-            "passThrough",
-            "PassThrough",
-        ] {
-            let export_key = v8::String::new(scope, export_name).unwrap();
-            let export_value = stream_object
-                .and_then(|object| object.get(scope, export_key.into()))
-                .unwrap_or_else(|| v8::undefined(scope).into());
-            module.set_synthetic_module_export(scope, export_key, export_value)?;
-        }
-
-        Some(v8::undefined(scope).into())
-    }
-
-    fn evaluate_crypto_builtin_synthetic_module<'scope>(
-        context: v8::Local<'scope, v8::Context>,
-        module: v8::Local<'scope, v8::Module>,
-    ) -> Option<v8::Local<'scope, v8::Value>> {
-        v8::callback_scope!(unsafe let scope, context);
-        let global = context.global(scope);
-        let crypto_key = v8::String::new(scope, "crypto").unwrap();
-        let crypto_value = global
-            .get(scope, crypto_key.into())
-            .unwrap_or_else(|| v8::undefined(scope).into());
-
-        let default_key = v8::String::new(scope, "default").unwrap();
-        module.set_synthetic_module_export(scope, default_key, crypto_value)?;
-
-        let crypto_object = crypto_value.to_object(scope);
-        for export_name in [
-            "createHash",
-            "createHmac",
-            "createSign",
-            "createVerify",
-            "sign",
-            "verify",
-            "randomBytes",
-            "randomBytesSync",
-            "randomFillSync",
-            "randomFill",
-            "timingSafeEqual",
-            "pbkdf2Sync",
-            "pbkdf2",
-            "getHashes",
-            "createCipher",
-            "createDecipher",
-            "createCipheriv",
-            "createDecipheriv",
-            "publicEncrypt",
-            "privateDecrypt",
-            "privateEncrypt",
-            "publicDecrypt",
-            "generateKeyPairSync",
-            "generateKeyPair",
-            "constants",
-            "scryptSync",
-            "scrypt",
-            "createDiffieHellman",
-            "createECDH",
-            "createPrivateKey",
-            "createPublicKey",
-            "createSecretKey",
-            "hkdf",
-            "hkdfSync",
-            "getRandomValues",
-            "randomUUID",
-            "subtle",
-        ] {
-            let export_key = v8::String::new(scope, export_name).unwrap();
-            let export_value = crypto_object
-                .and_then(|object| object.get(scope, export_key.into()))
-                .unwrap_or_else(|| v8::undefined(scope).into());
-            module.set_synthetic_module_export(scope, export_key, export_value)?;
-        }
-
-        Some(v8::undefined(scope).into())
-    }
-
-    fn evaluate_process_builtin_synthetic_module<'scope>(
-        context: v8::Local<'scope, v8::Context>,
-        module: v8::Local<'scope, v8::Module>,
-    ) -> Option<v8::Local<'scope, v8::Value>> {
-        v8::callback_scope!(unsafe let scope, context);
-        let global = context.global(scope);
-        let process_key = v8::String::new(scope, "process").unwrap();
-        let process_value = global
-            .get(scope, process_key.into())
-            .unwrap_or_else(|| v8::undefined(scope).into());
-
-        let default_key = v8::String::new(scope, "default").unwrap();
-        module.set_synthetic_module_export(scope, default_key, process_value)?;
-
-        let process_object = process_value.to_object(scope);
-        for export_name in [
-            "version",
-            "versions",
-            "platform",
-            "arch",
-            "pid",
-            "ppid",
-            "title",
-            "env",
-            "argv",
-            "execArgv",
-            "execPath",
-            "cwd",
-            "chdir",
-            "umask",
-            "abort",
-            "config",
-            "memoryUsage",
-            "memory",
-            "uptime",
-            "hrtime",
-            "exit",
-            "exitCode",
-            "nextTick",
-            "features",
-            "isAmber",
-            "browser",
-            "release",
-            "on",
-            "off",
-            "removeListener",
-            "setMaxListeners",
-            "getMaxListeners",
-            "stdout",
-            "stderr",
-            "stdin",
-            "cpuUsage",
-            "kill",
-        ] {
-            let export_key = v8::String::new(scope, export_name).unwrap();
-            let export_value = process_object
-                .and_then(|object| object.get(scope, export_key.into()))
-                .unwrap_or_else(|| v8::undefined(scope).into());
-            module.set_synthetic_module_export(scope, export_key, export_value)?;
-        }
-
-        Some(v8::undefined(scope).into())
-    }
-
     fn require_commonjs_for_esm<'scope>(
         scope: &mut v8::PinScope<'scope, '_>,
         module_path: &Path,
@@ -6721,28 +6082,27 @@ impl MinimalRuntime {
         module_path: &Path,
     ) -> Result<v8::Local<'scope, v8::Module>, String> {
         let exports = Self::require_commonjs_for_esm(scope, module_path)?;
+        let label = format!("amberjs:commonjs:{}", module_path.to_string_lossy());
+        Self::create_exports_synthetic_module(scope, &label, exports, exports)
+    }
+
+    /// Synthetic ES module over an already loaded exports value.
+    fn create_exports_synthetic_module<'scope>(
+        scope: &mut v8::PinScope<'scope, '_>,
+        label: &str,
+        exports: v8::Local<'scope, v8::Value>,
+        default_export: v8::Local<'scope, v8::Value>,
+    ) -> Result<v8::Local<'scope, v8::Module>, String> {
         let named_export_names = Self::commonjs_named_export_names(scope, exports);
         let mut export_names = Vec::with_capacity(named_export_names.len() + 1);
         export_names.push(v8::String::new(scope, "default").unwrap());
         for export_name in &named_export_names {
-            let export_name = v8::String::new(scope, export_name).ok_or_else(|| {
-                format!(
-                    "Failed to create CommonJS export name for '{}'",
-                    module_path.display()
-                )
-            })?;
+            let export_name = v8::String::new(scope, export_name)
+                .ok_or_else(|| format!("Failed to create export name for '{}'", label))?;
             export_names.push(export_name);
         }
-        let module_name = v8::String::new(
-            scope,
-            &format!("amberjs:commonjs:{}", module_path.to_string_lossy()),
-        )
-        .ok_or_else(|| {
-            format!(
-                "Failed to create CommonJS synthetic module name for '{}'",
-                module_path.display()
-            )
-        })?;
+        let module_name = v8::String::new(scope, label)
+            .ok_or_else(|| format!("Failed to create synthetic module name for '{}'", label))?;
         let module = v8::Module::create_synthetic_module(
             scope,
             module_name,
@@ -6751,6 +6111,7 @@ impl MinimalRuntime {
         );
         let module_identity = module.get_identity_hash().get();
         let exports_global = v8::Global::new(scope, exports);
+        let default_global = v8::Global::new(scope, default_export);
         ESM_MODULE_LOAD_STATE.with(|state| {
             if let Some(state) = state.borrow_mut().as_mut() {
                 state
@@ -6759,6 +6120,9 @@ impl MinimalRuntime {
                 state
                     .cjs_synthetic_named_exports_by_identity
                     .insert(module_identity, named_export_names);
+                state
+                    .cjs_synthetic_default_by_identity
+                    .insert(module_identity, default_global);
             }
         });
         Ok(module)
@@ -6787,8 +6151,17 @@ impl MinimalRuntime {
         };
 
         let exports = v8::Local::new(scope, exports);
+        let default_export = ESM_MODULE_LOAD_STATE.with(|state| {
+            state.borrow().as_ref().and_then(|state| {
+                state
+                    .cjs_synthetic_default_by_identity
+                    .get(&module_identity)
+                    .cloned()
+            })
+        });
+        let default_export = default_export.map_or(exports, |value| v8::Local::new(scope, value));
         let default_key = v8::String::new(scope, "default").unwrap();
-        module.set_synthetic_module_export(scope, default_key, exports)?;
+        module.set_synthetic_module_export(scope, default_key, default_export)?;
 
         let named_export_names = ESM_MODULE_LOAD_STATE.with(|state| {
             state
@@ -6853,8 +6226,13 @@ impl MinimalRuntime {
             return None;
         };
 
-        if let Some(module) = Self::create_esm_builtin_module(scope, &specifier) {
-            return Some(module);
+        match Self::load_esm_builtin_module(scope, &specifier, &referrer_path) {
+            Some(Ok((module, _))) => return Some(module),
+            Some(Err(error)) => {
+                Self::throw_esm_loader_error(scope, error);
+                return None;
+            }
+            None => {}
         }
 
         let module_path = match Self::resolve_esm_candidate_path(&specifier, &referrer_path) {
@@ -6879,7 +6257,15 @@ impl MinimalRuntime {
                     return None;
                 }
             };
-        if module_format != crate::nodejs_core::commonjs_resolver::CommonJsModuleFormat::EsModule {
+        let dependency_source = match Self::read_esm_dependency_source(&module_path, module_format)
+        {
+            Ok(dependency_source) => dependency_source,
+            Err(error) => {
+                Self::throw_esm_loader_error(scope, error);
+                return None;
+            }
+        };
+        let Some((module_code, module_fingerprint)) = dependency_source else {
             return match Self::create_esm_commonjs_module(scope, &module_path) {
                 Ok(module) => Some(module),
                 Err(error) => {
@@ -6887,7 +6273,7 @@ impl MinimalRuntime {
                     None
                 }
             };
-        }
+        };
 
         let cached_module = ESM_MODULE_LOAD_STATE.with(|state| {
             state
@@ -6899,31 +6285,6 @@ impl MinimalRuntime {
             return Some(v8::Local::new(scope, cached_module));
         }
 
-        if let Err(error) = crate::permissions::check_global_permission(
-            crate::permissions::PermissionKind::FileSystem,
-            crate::permissions::PermissionAction::Read,
-            crate::permissions::ResourceId::Path(module_path.clone()),
-        ) {
-            Self::throw_esm_loader_error(scope, error.to_string());
-            return None;
-        }
-
-        let module_code = match std::fs::read_to_string(&module_path) {
-            Ok(module_code) => module_code,
-            Err(error) => {
-                Self::throw_esm_loader_error(
-                    scope,
-                    format!(
-                        "Cannot read ES module '{}': {}",
-                        module_path.display(),
-                        error
-                    ),
-                );
-                return None;
-            }
-        };
-
-        let module_fingerprint = Self::esm_source_fingerprint(module_code.as_bytes());
         let module_code =
             crate::tooling::coverage::instrument_module_source(&module_path, &module_code);
         let module = match Self::compile_esm_module_source(scope, &module_path, &module_code) {
@@ -6953,6 +6314,7 @@ impl MinimalRuntime {
             *state.borrow_mut() = Some(EsmModuleLoadState::default());
         });
         Self::seed_esm_module_cache(scope, module_cache, module_cache_fingerprints);
+        esm_host::set_entry_module(scope, &main_module_path);
 
         let result = (|| {
             let module = Self::compile_esm_module_source(scope, &main_module_path, code)?;
@@ -7126,6 +6488,11 @@ impl MinimalRuntime {
             .replace(module_exports_marker, "module.exports");
         for (marker, statement) in module_export_statements {
             js_code = js_code.replace(&marker, &statement);
+        }
+        // oxc ends a file whose module syntax was all types with `export {}`,
+        // which the CommonJS wrapper cannot parse.
+        if let Some(body) = js_code.trim_end().strip_suffix("export {};") {
+            js_code = body.to_string();
         }
         Ok(js_code)
     }
@@ -8873,9 +8240,6 @@ impl MinimalRuntime {
     /// Essential for parallel worker threads and multi-tenant Isolate pools.
     pub fn execute_code_unlocked(&mut self, code: &str) -> Result<String> {
         crate::web_api::background_sync::reset_pending_wait_until();
-        IMPORT_META_PARENT_DIR.with(|dir| {
-            *dir.borrow_mut() = PathBuf::from(&self.main_module_dir);
-        });
 
         // Drop setImmediate callbacks left over from a previous execute_code
         // (e.g. after an early error return). They capture V8 handles from the
@@ -17774,6 +17138,7 @@ impl MinimalRuntime {
                                 scope,
                                 &source_fingerprints,
                             );
+                        let namespace = Self::require_esm_exports(scope, namespace);
                         cache_obj.set(scope, cache_key.into(), namespace);
                         fingerprint_cache_obj.set(
                             scope,
@@ -18228,6 +17593,9 @@ require.resolve = function(specifier) {{
   if (!globalThis.module) return;
   globalThis.module.createRequire = function(filename) {
     var dir = '.';
+    if (typeof filename === 'string' && /^file:/i.test(filename)) {
+      filename = globalThis.require('url').fileURLToPath(filename);
+    }
     if (typeof filename === 'string') {
       var idx = Math.max(filename.lastIndexOf('/'), filename.lastIndexOf('\\'));
       dir = idx >= 0 ? (filename.slice(0, idx) || '/') : filename;
@@ -18251,91 +17619,6 @@ require.resolve = function(specifier) {{
                 let _ = script.run(scope);
             }
         }
-
-        // import.meta (progressive): bind url to the real main module path.
-        // Full HostInitializeImportMetaObjectCallback lands with rusty_v8 0.32.
-        let import_key = v8::String::new(scope, "import").unwrap().into();
-        let import_obj = v8::Object::new(scope);
-        let meta_key = v8::String::new(scope, "meta").unwrap().into();
-        let import_meta_obj = v8::Object::new(scope);
-
-        let url_key = v8::String::new(scope, "url").unwrap().into();
-        let meta_url = if main_module_filename.starts_with("file:") {
-            main_module_filename.to_string()
-        } else {
-            format!(
-                "file://{}",
-                std::path::Path::new(main_module_filename)
-                    .canonicalize()
-                    .unwrap_or_else(|_| std::path::PathBuf::from(main_module_filename))
-                    .display()
-            )
-        };
-        let url_val = v8::String::new(scope, &meta_url).unwrap().into();
-        import_meta_obj.set(scope, url_key, url_val);
-
-        // WinterTC import.meta registry: import.meta.main
-        let main_key = v8::String::new(scope, "main").unwrap().into();
-        let main_val = v8::Boolean::new(scope, true);
-        import_meta_obj.set(scope, main_key, main_val.into());
-
-        // WinterTC import.meta registry: import.meta.env
-        let env_key = v8::String::new(scope, "env").unwrap().into();
-        let env_obj = v8::Object::new(scope);
-        for (k, v) in std::env::vars() {
-            if let Some(vk) = v8::String::new(scope, &k) {
-                if let Some(vv) = v8::String::new(scope, &v) {
-                    env_obj.set(scope, vk.into(), vv.into());
-                }
-            }
-        }
-        import_meta_obj.set(scope, env_key, env_obj.into());
-
-        // WinterTC import.meta.resolve — real ESM resolver (wintercg/wintertc conditions).
-        let resolve_fn = v8::Function::new(
-            scope,
-            |scope: &mut v8::PinScope,
-             args: v8::FunctionCallbackArguments,
-             mut retval: v8::ReturnValue| {
-                if args.length() >= 1 {
-                    if let Some(s) = args.get(0).to_string(scope) {
-                        let specifier_str = s.to_rust_string_lossy(scope);
-                        let parent = IMPORT_META_PARENT_DIR.with(|d| d.borrow().clone());
-                        let resolved =
-                            match crate::nodejs_core::commonjs_resolver::resolve_esm_module(
-                                &specifier_str,
-                                &parent,
-                            ) {
-                                Ok(
-                                    crate::nodejs_core::commonjs_resolver::ResolvedModule::File(
-                                        path,
-                                    ),
-                                ) => {
-                                    let abs = path.canonicalize().unwrap_or(path);
-                                    format!("file://{}", abs.display())
-                                }
-                                Ok(
-                                    crate::nodejs_core::commonjs_resolver::ResolvedModule::Builtin(
-                                        name,
-                                    ),
-                                ) => name,
-                                Err(_) => specifier_str,
-                            };
-                        let resolved_str = v8::String::new(scope, &resolved).unwrap();
-                        retval.set(resolved_str.into());
-                        return;
-                    }
-                }
-                let empty_str = v8::String::new(scope, "").unwrap();
-                retval.set(empty_str.into());
-            },
-        )
-        .unwrap();
-        let resolve_key = v8::String::new(scope, "resolve").unwrap().into();
-        import_meta_obj.set(scope, resolve_key, resolve_fn.into());
-        import_obj.set(scope, meta_key, import_meta_obj.into());
-
-        global.set(scope, import_key, import_obj.into());
 
         Ok(())
     }

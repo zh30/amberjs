@@ -35,7 +35,7 @@ These are real behaviors of the Stable server surface, not cover for client/`htt
 - Listen starts the accept thread and briefly waits (~5 ms) before advertising the bound port; callers should still use `address()` / the listening callback, not assume sync readiness of peers.
 - Bind failures log and clear `listening`; they are not a fully Node-shaped `error` event contract on this page.
 - Permission broker: listen checks Network/Listen for the host+port. Denial throws before bind (message contains `permission denied`) and leaves `listening === false`.
-- ESM `import` from `'http'` / `'node:http'` is **not** wired in `normalized_esm_builtin_name` today — only CJS `require` is on this contract.
+- ESM `import` from `'http'` / `'node:http'` reaches the same object: the default export is the `require('http')` object and every property is a named export (`tests/esm_import_meta_builtin_tests.rs`).
 - Express-shaped helpers on `ServerResponse` (`status`, `json`, `send`, …) may exist on the object; they are **not** pinned Stable here. Only the buffered `writeHead` / `setHeader` / `write` / `end` path is.
 
 ## Non-goals
