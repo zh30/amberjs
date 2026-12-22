@@ -4876,6 +4876,8 @@ fn run_standalone_payload(standalone_script: &str) -> Result<()> {
 
 #[allow(clippy::needless_return)]
 fn main() -> Result<()> {
+    amberjs::host_io::prepare_file_descriptors();
+
     // SEA binaries produced by `amber compile` carry an AMBER_STANDALONE trailer.
     // A matching magic with a bad payload must fail closed; a normal amber has no trailer.
     match amberjs::tooling::compiler::detect_standalone_payload() {

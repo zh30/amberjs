@@ -39,21 +39,23 @@ fn fetch_invalid_http_url_does_not_return_fake_ok_200() {
     let result = runtime
         .execute_code(
             r#"
-let outcome;
-try {
-    const response = fetch("http://");
-    outcome = JSON.stringify({
-        threw: false,
-        ok: response.ok,
-        status: response.status
-    });
-} catch (error) {
-    outcome = JSON.stringify({
-        threw: true,
-        message: String(error && error.message ? error.message : error)
-    });
-}
-outcome;
+(async () => {
+    let outcome;
+    try {
+        const response = await fetch("http://");
+        outcome = JSON.stringify({
+            threw: false,
+            ok: response.ok,
+            status: response.status
+        });
+    } catch (error) {
+        outcome = JSON.stringify({
+            threw: true,
+            message: String(error && error.message ? error.message : error)
+        });
+    }
+    return outcome;
+})();
 "#,
         )
         .expect("script should execute");
@@ -78,12 +80,14 @@ fn fetch_local_5xx_response_does_not_use_fallback_response() {
     let result = runtime
         .execute_code(
             &r#"
-const response = fetch("__URL__");
-JSON.stringify({
-    ok: response.ok,
-    status: response.status,
-    fallback: response.headers["x-amberjs-fetch-fallback"] || null
-});
+(async () => {
+    const response = await fetch("__URL__");
+    return JSON.stringify({
+        ok: response.ok,
+        status: response.status,
+        fallback: response.headers["x-amberjs-fetch-fallback"] || null
+    });
+})();
 "#
             .replace("__URL__", &url),
         )

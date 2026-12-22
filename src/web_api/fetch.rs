@@ -2,16 +2,16 @@
 // Provides fetch(), Request, Response, Headers API
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::net::TcpStream;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use anyhow::Result;
+use futures::FutureExt as _;
 use rusty_v8 as v8;
 use std::sync::OnceLock;
-use tokio::runtime::Runtime;
+use tokio::sync::watch;
+
+use crate::host_io;
 
 // Re-export FormData functions for use in fetch
 use super::form_data::{
@@ -21,11 +21,11 @@ use super::form_data::{
 /// Thread-safe response cache for json() and text() methods.
 /// The cached value is a pull source. `text()` / `json()` read it; `fetch`
 /// does not copy the whole body into this map up front.
-static RESPONSE_CACHE: OnceLock<Mutex<HashMap<usize, Arc<Mutex<SharedBody>>>>> = OnceLock::new();
+static RESPONSE_CACHE: OnceLock<Mutex<HashMap<usize, Arc<SharedBody>>>> = OnceLock::new();
 static RESPONSE_ID_COUNTER: OnceLock<Mutex<usize>> = OnceLock::new();
 
 /// Get the response cache mutex
-fn get_response_cache() -> &'static Mutex<HashMap<usize, Arc<Mutex<SharedBody>>>> {
+fn get_response_cache() -> &'static Mutex<HashMap<usize, Arc<SharedBody>>> {
     RESPONSE_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -45,70 +45,55 @@ fn get_headers_cache() -> &'static Mutex<HashMap<usize, Vec<(String, String)>>> 
     HEADERS_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Shared Tokio runtime for fetch requests (avoids constructing runtimes per fetch)
-static FETCH_RUNTIME: OnceLock<Runtime> = OnceLock::new();
-
-fn get_fetch_runtime() -> &'static Runtime {
-    FETCH_RUNTIME.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .thread_name("amberjs-fetch-worker")
-            .build()
-            .expect("Failed to initialize fetch runtime")
-    })
-}
-
-/// Shared Reqwest Client with persistent connection pooling
+/// Shared Reqwest clients with persistent connection pooling.
 static FETCH_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-static FETCH_BLOCKING_CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+static LOOPBACK_FETCH_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
-fn get_fetch_client() -> &'static reqwest::Client {
-    FETCH_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .user_agent(format!("Amber/{}", env!("CARGO_PKG_VERSION")))
-            .timeout(std::time::Duration::from_secs(30))
-            .pool_idle_timeout(std::time::Duration::from_secs(90))
-            .pool_max_idle_per_host(32)
-            // Amber applies follow / error / manual itself so each hop is visible
-            // to the permission broker. Reqwest's default policy would follow
-            // before that check and would hide 3xx from manual and error modes.
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("Failed to initialize fetch client")
-    })
-}
-
-fn get_blocking_fetch_client() -> &'static reqwest::blocking::Client {
-    FETCH_BLOCKING_CLIENT.get_or_init(|| {
-        reqwest::blocking::Client::builder()
-            .user_agent(format!("Amber/{}", env!("CARGO_PKG_VERSION")))
-            .timeout(std::time::Duration::from_secs(30))
-            .pool_idle_timeout(std::time::Duration::from_secs(90))
-            .pool_max_idle_per_host(32)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("Failed to initialize blocking fetch client")
-    })
-}
-
-thread_local! {
-    static HTTP1_CONN: std::cell::RefCell<Option<(String, TcpStream)>> = const { std::cell::RefCell::new(None) };
-}
-
-fn connect_http_stream(host: &str, port: u16) -> Result<TcpStream> {
-    let stream = if host == "127.0.0.1" || host == "localhost" {
-        TcpStream::connect(std::net::SocketAddr::from(([127, 0, 0, 1], port)))?
+/// A proxy from `HTTP_PROXY` cannot reach a server on this machine, so loopback
+/// URLs always connect directly.
+fn get_fetch_client(url: &str) -> &'static reqwest::Client {
+    if is_loopback_url(url) {
+        LOOPBACK_FETCH_CLIENT.get_or_init(|| build_fetch_client(fetch_client_builder().no_proxy()))
     } else {
-        TcpStream::connect((host, port))?
-    };
-    stream.set_nodelay(true)?;
-    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
-    Ok(stream)
+        FETCH_CLIENT.get_or_init(|| build_fetch_client(fetch_client_builder()))
+    }
+}
+
+fn is_loopback_url(url: &str) -> bool {
+    match url::Url::parse(url).ok().as_ref().and_then(url::Url::host) {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
+    }
+}
+
+fn fetch_client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .user_agent(format!("Amber/{}", env!("CARGO_PKG_VERSION")))
+        // Bound the connect and each wait for data, not the whole transfer: a
+        // body that keeps streaming may take longer than 30 seconds.
+        .connect_timeout(std::time::Duration::from_secs(30))
+        .read_timeout(std::time::Duration::from_secs(30))
+        .pool_idle_timeout(std::time::Duration::from_secs(90))
+        // Enough that a burst of parallel requests reuses the last burst's
+        // connections instead of reconnecting.
+        .pool_max_idle_per_host(256)
+        // Amber applies follow / error / manual itself so each hop is visible
+        // to the permission broker. Reqwest's default policy would follow
+        // before that check and would hide 3xx from manual and error modes.
+        .redirect(reqwest::redirect::Policy::none())
+}
+
+fn build_fetch_client(builder: reqwest::ClientBuilder) -> reqwest::Client {
+    builder.build().expect("Failed to initialize fetch client")
 }
 
 /// Same cap as `FetchConfig::max_redirects`. One follow consumes one hop.
 const MAX_REDIRECTS: u32 = 20;
+
+/// How long a request waits for a free file descriptor, like a connect timeout.
+const DESCRIPTOR_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn is_redirect_status(status: u16) -> bool {
     matches!(status, 301 | 302 | 303 | 307 | 308)
@@ -201,260 +186,264 @@ fn strip_cross_origin_request_headers(headers: &mut HashMap<String, String>) {
     headers.retain(|name, _| !is_credential_request_header(name));
 }
 
-fn parse_http_url(url: &str) -> Option<(String, u16, String)> {
-    let parsed = url::Url::parse(url).ok()?;
-    if parsed.scheme() != "http" {
-        return None;
-    }
-    let host = parsed.host_str()?.to_string();
-    let port = parsed.port_or_known_default().unwrap_or(80);
-    let mut path = parsed.path().to_string();
-    if path.is_empty() {
-        path = "/".to_string();
-    }
-    if let Some(query) = parsed.query() {
-        path.push('?');
-        path.push_str(query);
-    }
-    Some((host, port, path))
-}
-
-fn http_host_header(host: &str, port: u16) -> String {
-    let bracketed = if host.contains(':') {
-        format!("[{host}]")
-    } else {
-        host.to_string()
-    };
-    if port == 80 {
-        bracketed
-    } else {
-        format!("{bracketed}:{port}")
-    }
-}
-
-/// Pull source for `response.body`. Bytes stay on the socket (or in the
-/// reqwest body) until something reads them.
+/// Pull source for `response.body`. Bytes stay in the reqwest body until
+/// something reads them. A Response and its clones share one source.
 #[derive(Debug)]
 pub struct SharedBody {
-    pulled: Vec<u8>,
-    net: Option<NetReader>,
-    finished: bool,
+    buffer: Mutex<BodyBuffer>,
+    /// `None` once the network body has ended or failed.
+    net: tokio::sync::Mutex<Option<reqwest::Response>>,
+    /// Bytes handed out by `getReader().read()`. A stream has one reader, and
+    /// each read holds this lock until its Promise settles, so reads that
+    /// overlap settle in call order.
+    reader_offset: Arc<tokio::sync::Mutex<usize>>,
 }
 
 #[derive(Debug)]
-enum NetReader {
-    Tcp {
-        stream: TcpStream,
-        remaining: Option<usize>,
-    },
-    Blocking(reqwest::blocking::Response),
-    Async(tokio::sync::Mutex<Option<reqwest::Response>>),
+struct BodyBuffer {
+    pulled: Vec<u8>,
+    state: BodyState,
 }
 
-fn memory_body(bytes: Vec<u8>) -> Arc<Mutex<SharedBody>> {
-    Arc::new(Mutex::new(SharedBody {
-        pulled: bytes,
-        net: None,
-        finished: true,
-    }))
+#[derive(Debug, Clone, PartialEq)]
+enum BodyState {
+    Open,
+    Finished,
+    Failed(String),
 }
 
-fn open_body(pulled: Vec<u8>, net: Option<NetReader>) -> Arc<Mutex<SharedBody>> {
-    let finished = net.is_none();
-    Arc::new(Mutex::new(SharedBody {
-        pulled,
-        net,
-        finished,
-    }))
-}
+impl SharedBody {
+    fn new(pulled: Vec<u8>, net: Option<reqwest::Response>) -> Arc<Self> {
+        let state = if net.is_some() {
+            BodyState::Open
+        } else {
+            BodyState::Finished
+        };
+        Arc::new(Self {
+            buffer: Mutex::new(BodyBuffer { pulled, state }),
+            net: tokio::sync::Mutex::new(net),
+            reader_offset: Arc::new(tokio::sync::Mutex::new(0)),
+        })
+    }
 
-fn read_net(net: &mut NetReader) -> Result<Option<Vec<u8>>> {
-    match net {
-        NetReader::Tcp { stream, remaining } => {
-            if remaining.as_ref() == Some(&0) {
-                return Ok(None);
+    fn from_bytes(bytes: Vec<u8>) -> Arc<Self> {
+        Self::new(bytes, None)
+    }
+
+    /// The whole body, when no network read is needed to get it.
+    fn complete(&self) -> Option<Vec<u8>> {
+        let buffer = self.buffer.lock().unwrap();
+        (buffer.state == BodyState::Finished).then(|| buffer.pulled.clone())
+    }
+
+    /// What a read at `offset` returns without the network: a chunk, `None` at
+    /// the end, or a failure. The outer `None` means more has to be pulled.
+    fn buffered(&self, offset: usize) -> Option<Result<Option<Vec<u8>>>> {
+        let buffer = self.buffer.lock().unwrap();
+        if offset < buffer.pulled.len() {
+            return Some(Ok(Some(buffer.pulled[offset..].to_vec())));
+        }
+        match &buffer.state {
+            BodyState::Open => None,
+            BodyState::Finished => Some(Ok(None)),
+            BodyState::Failed(error) => Some(Err(anyhow::anyhow!(error.clone()))),
+        }
+    }
+
+    /// The bytes after `offset`, pulling one network chunk if none are buffered.
+    async fn read_from(&self, offset: usize) -> Result<Option<Vec<u8>>> {
+        let mut net = self.net.lock().await;
+        loop {
+            // A clone may have pulled this chunk while the lock was contended.
+            if let Some(step) = self.buffered(offset) {
+                return step;
             }
-            let mut buf = [0u8; 8192];
-            let n = stream
-                .read(&mut buf)
-                .map_err(|error| anyhow::anyhow!("failed to read response body: {error}"))?;
-            if n == 0 {
+            let Some(response) = net.as_mut() else {
                 return Ok(None);
-            }
-            let take = if let Some(left) = remaining.as_mut() {
-                let take = n.min(*left);
-                *left -= take;
-                take
-            } else {
-                n
             };
-            if take == 0 {
-                Ok(None)
-            } else {
-                Ok(Some(buf[..take].to_vec()))
-            }
-        }
-        NetReader::Blocking(response) => {
-            let mut buf = [0u8; 8192];
-            let n = response
-                .read(&mut buf)
-                .map_err(|error| anyhow::anyhow!("failed to read response body: {error}"))?;
-            if n == 0 {
-                Ok(None)
-            } else {
-                Ok(Some(buf[..n].to_vec()))
-            }
-        }
-        NetReader::Async(slot) => loop {
-            let chunk = get_fetch_runtime()
-                .block_on(async {
-                    let mut guard = slot.lock().await;
-                    match guard.as_mut() {
-                        Some(response) => response.chunk().await,
-                        None => Ok(None),
-                    }
-                })
-                .map_err(|error| anyhow::anyhow!("failed to read response body: {error}"))?;
+            let chunk = response.chunk().await;
+            let mut buffer = self.buffer.lock().unwrap();
             match chunk {
-                Some(bytes) if bytes.is_empty() => continue,
-                Some(bytes) => return Ok(Some(bytes.to_vec())),
-                None => return Ok(None),
+                Ok(Some(bytes)) => buffer.pulled.extend_from_slice(&bytes),
+                Ok(None) => {
+                    buffer.state = BodyState::Finished;
+                    *net = None;
+                }
+                Err(error) => {
+                    // Remembered, so a clone does not take the bytes received
+                    // before the failure for a complete body.
+                    buffer.state =
+                        BodyState::Failed(format!("failed to read response body: {error}"));
+                    *net = None;
+                }
             }
-        },
-    }
-}
-
-fn next_chunk(body: &mut SharedBody) -> Result<Option<Vec<u8>>> {
-    if body.finished {
-        return Ok(None);
-    }
-    let chunk = match body.net.as_mut() {
-        Some(net) => read_net(net)?,
-        None => None,
-    };
-    match chunk {
-        Some(bytes) => {
-            body.pulled.extend_from_slice(&bytes);
-            Ok(Some(bytes))
-        }
-        None => {
-            body.finished = true;
-            body.net = None;
-            Ok(None)
         }
     }
-}
 
-fn read_to_end(shared: &Arc<Mutex<SharedBody>>) -> Result<Vec<u8>> {
-    let mut body = shared.lock().unwrap();
-    loop {
-        if next_chunk(&mut body)?.is_none() {
-            break;
+    async fn read_to_end(&self) -> Result<Vec<u8>> {
+        let mut offset = 0;
+        while let Some(chunk) = self.read_from(offset).await? {
+            offset += chunk.len();
         }
+        Ok(self.buffer.lock().unwrap().pulled.clone())
     }
-    Ok(body.pulled.clone())
 }
 
-fn drain_shared_body(shared: &Arc<Mutex<SharedBody>>) -> Result<()> {
-    let _ = read_to_end(shared)?;
-    Ok(())
+/// A flag that `AbortController.abort` flips and that a pending request can wait on.
+#[derive(Debug, Clone)]
+pub struct AbortFlag(Arc<watch::Sender<bool>>);
+
+impl AbortFlag {
+    fn new() -> Self {
+        Self(Arc::new(watch::Sender::new(false)))
+    }
+
+    fn abort(&self) {
+        self.0.send_replace(true);
+    }
+
+    fn is_aborted(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    /// Resolves once aborted. `self` keeps the sender alive, so the wait cannot
+    /// end because the channel closed.
+    async fn aborted(self) {
+        let _ = self.0.subscribe().wait_for(|aborted| *aborted).await;
+    }
 }
 
-static ABORT_FLAGS: OnceLock<Mutex<HashMap<u64, Arc<AtomicBool>>>> = OnceLock::new();
+static ABORT_FLAGS: OnceLock<Mutex<HashMap<u64, AbortFlag>>> = OnceLock::new();
 static ABORT_ID: AtomicU64 = AtomicU64::new(1);
-static ACTIVE_FETCH_ABORT: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 
-fn abort_flag_map() -> &'static Mutex<HashMap<u64, Arc<AtomicBool>>> {
+fn abort_flag_map() -> &'static Mutex<HashMap<u64, AbortFlag>> {
     ABORT_FLAGS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// Register a flag `AbortController.abort` can flip. The id is stored on the signal.
-pub fn register_abort_flag() -> (u64, Arc<AtomicBool>) {
+pub fn register_abort_flag() -> (u64, AbortFlag) {
     let id = ABORT_ID.fetch_add(1, Ordering::Relaxed);
-    let flag = Arc::new(AtomicBool::new(false));
-    abort_flag_map()
-        .lock()
-        .unwrap()
-        .insert(id, Arc::clone(&flag));
+    let flag = AbortFlag::new();
+    abort_flag_map().lock().unwrap().insert(id, flag.clone());
     (id, flag)
 }
 
 pub fn abort_fetch_signal(id: u64) {
     if let Some(flag) = abort_flag_map().lock().unwrap().get(&id) {
-        flag.store(true, Ordering::Release);
+        flag.abort();
     }
 }
 
-/// Abort the fetch that is inside its redirect loop. Safe to call from another thread.
-pub fn abort_in_flight_fetch() {
-    if let Some(flag) = ACTIVE_FETCH_ABORT.lock().unwrap().clone() {
-        flag.store(true, Ordering::Release);
+/// The `signal` of one request, and of the body reads that follow it.
+struct RequestSignal {
+    flag: AbortFlag,
+    object: v8::Global<v8::Object>,
+}
+
+impl RequestSignal {
+    fn from_value(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> Option<Self> {
+        let signal = v8::Local::<v8::Object>::try_from(value).ok()?;
+        let id_key = v8::String::new(scope, "__amberAbortId").unwrap().into();
+        let registered = signal
+            .get(scope, id_key)
+            .and_then(|value| value.to_number(scope))
+            .and_then(|id| {
+                let flags = abort_flag_map().lock().unwrap();
+                flags.get(&(id.value() as u64)).cloned()
+            });
+        let flag = registered.unwrap_or_else(|| {
+            let (id, flag) = register_abort_flag();
+            let id_val = v8::Number::new(scope, id as f64).into();
+            signal.set(scope, id_key, id_val);
+            flag
+        });
+        let aborted_key = v8::String::new(scope, "aborted").unwrap().into();
+        if signal
+            .get(scope, aborted_key)
+            .is_some_and(|value| value.is_true())
+        {
+            flag.abort();
+        }
+        Some(Self {
+            flag,
+            object: v8::Global::new(scope, signal),
+        })
+    }
+
+    fn reason<'s>(&self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value> {
+        let signal = v8::Local::new(scope, &self.object);
+        let reason_key = v8::String::new(scope, "reason").unwrap().into();
+        match signal.get(scope, reason_key) {
+            Some(reason) if !reason.is_undefined() => reason,
+            _ => super::abort::dom_exception(scope, "The operation was aborted", "AbortError"),
+        }
     }
 }
 
-struct AbortGuard;
-
-impl Drop for AbortGuard {
-    fn drop(&mut self) {
-        *ACTIVE_FETCH_ABORT.lock().unwrap() = None;
-    }
-}
-
-fn arm_fetch_abort(flag: &Arc<AtomicBool>) -> AbortGuard {
-    *ACTIVE_FETCH_ABORT.lock().unwrap() = Some(Arc::clone(flag));
-    AbortGuard
-}
-
-fn ensure_not_aborted(flag: &AtomicBool) -> Result<()> {
-    if flag.load(Ordering::Acquire) {
-        Err(anyhow::anyhow!("The operation was aborted"))
-    } else {
-        Ok(())
-    }
-}
-
-fn abort_flag_from_signal(
+/// Run fetch I/O off the isolate thread and settle it on the isolate. An abort
+/// drops the future, which closes its connection, and settles with the signal's
+/// reason. Other failures settle with a `TypeError`.
+fn spawn_fetch_io<T, F, C>(
     scope: &mut v8::PinScope,
-    signal_val: v8::Local<v8::Value>,
-) -> Arc<AtomicBool> {
-    let Some(signal) = signal_val.to_object(scope) else {
-        return Arc::new(AtomicBool::new(false));
+    signal: Option<RequestSignal>,
+    future: F,
+    settle: C,
+) where
+    T: Send + 'static,
+    F: std::future::Future<Output = Result<T>> + Send + 'static,
+    C: for<'s, 'i> FnOnce(
+            &mut v8::PinScope<'s, 'i>,
+            std::result::Result<T, v8::Local<'s, v8::Value>>,
+        ) + 'static,
+{
+    let flag = signal.as_ref().map(|signal| signal.flag.clone());
+    let abortable = async move {
+        let Some(flag) = flag else {
+            return future.await;
+        };
+        tokio::select! {
+            biased;
+            () = flag.aborted() => Err(anyhow::anyhow!("The operation was aborted")),
+            result = future => result,
+        }
     };
-    let id_key = v8::String::new(scope, "__amberAbortId").unwrap().into();
-    let flag = if let Some(id) = signal
-        .get(scope, id_key)
-        .and_then(|value| value.to_number(scope))
-        .map(|value| value.value() as u64)
-        .filter(|id| *id != 0)
-    {
-        abort_flag_map()
-            .lock()
-            .unwrap()
-            .get(&id)
-            .cloned()
-            .unwrap_or_else(|| {
-                let flag = Arc::new(AtomicBool::new(false));
-                abort_flag_map()
-                    .lock()
-                    .unwrap()
-                    .insert(id, Arc::clone(&flag));
-                flag
-            })
-    } else {
-        let (id, flag) = register_abort_flag();
-        let id_val = v8::Number::new(scope, id as f64).into();
-        signal.set(scope, id_key, id_val);
-        flag
+    host_io::spawn(scope, abortable, move |scope, result| {
+        // The flag also covers an abort that ran after the I/O finished and
+        // before this callback.
+        let result = match signal.filter(|signal| signal.flag.is_aborted()) {
+            Some(signal) => Err(signal.reason(scope)),
+            None => result.map_err(|error| type_error(scope, &format!("Fetch error: {error}"))),
+        };
+        settle(scope, result);
+    });
+}
+
+fn type_error<'s>(scope: &mut v8::PinScope<'s, '_>, message: &str) -> v8::Local<'s, v8::Value> {
+    let message = v8::String::new(scope, message).unwrap();
+    v8::Exception::type_error(scope, message)
+}
+
+/// Create the Promise a callback returns. The resolver is a `Global` so that it
+/// can move into a completion callback.
+fn return_promise(
+    scope: &mut v8::PinScope,
+    retval: &mut v8::ReturnValue,
+) -> Option<v8::Global<v8::PromiseResolver>> {
+    let resolver = v8::PromiseResolver::new(scope)?;
+    retval.set(resolver.get_promise(scope).into());
+    Some(v8::Global::new(scope, resolver))
+}
+
+fn settle_promise<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    resolver: &v8::Global<v8::PromiseResolver>,
+    result: std::result::Result<v8::Local<'s, v8::Value>, v8::Local<'s, v8::Value>>,
+) {
+    let resolver = v8::Local::new(scope, resolver);
+    match result {
+        Ok(value) => resolver.resolve(scope, value),
+        Err(error) => resolver.reject(scope, error),
     };
-    let aborted_key = v8::String::new(scope, "aborted").unwrap().into();
-    if signal
-        .get(scope, aborted_key)
-        .map(|value| value.is_true())
-        .unwrap_or(false)
-    {
-        flag.store(true, Ordering::Release);
-    }
-    flag
 }
 
 /// Missing, null, and JavaScript `undefined` arrive as `""`, `"null"`, or
@@ -579,7 +568,7 @@ fn apply_response_mode(response: &mut FetchResponse, mode: &str) {
             response.status_text.clear();
             response.ok = false;
             response.headers.clear();
-            response.body = memory_body(Vec::new());
+            response.body = SharedBody::from_bytes(Vec::new());
             response.url.clear();
             response.response_type = "opaque".to_string();
             response.redirected = false;
@@ -592,128 +581,6 @@ fn apply_response_mode(response: &mut FetchResponse, mode: &str) {
     }
 }
 
-/// One pull for `response.body.getReader().read()`. Does not read past the
-/// bytes already taken off the wire plus a single following socket read.
-fn read_from_offset(body: &mut SharedBody, offset: usize) -> Result<(Option<Vec<u8>>, usize)> {
-    if offset < body.pulled.len() {
-        let chunk = body.pulled[offset..].to_vec();
-        return Ok((Some(chunk), body.pulled.len()));
-    }
-    match next_chunk(body)? {
-        Some(chunk) => Ok((Some(chunk), body.pulled.len())),
-        None => Ok((None, offset)),
-    }
-}
-
-fn http1_keepalive_get(url: &str) -> Result<FetchResponse> {
-    let (host, port, path) = parse_http_url(url)
-        .ok_or_else(|| anyhow::anyhow!("http1 fast path requires http:// URL"))?;
-    let endpoint = format!("{}:{}", host, port);
-    let host_header = http_host_header(&host, port);
-    let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: keep-alive\r\nAccept: */*\r\n\r\n"
-    );
-
-    HTTP1_CONN.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        let mut stream = match slot.take() {
-            Some((ep, s)) if ep == endpoint => s,
-            Some((_, old)) => {
-                drop(old);
-                connect_http_stream(&host, port)?
-            }
-            None => connect_http_stream(&host, port)?,
-        };
-        if stream.write_all(request.as_bytes()).is_err() {
-            stream = connect_http_stream(&host, port)?;
-            stream.write_all(request.as_bytes())?;
-        }
-        stream.flush()?;
-
-        let mut buf = Vec::with_capacity(1024);
-        let mut tmp = [0u8; 512];
-        let header_end;
-        loop {
-            let n = stream.read(&mut tmp)?;
-            if n == 0 {
-                return Err(anyhow::anyhow!("connection closed before headers"));
-            }
-            buf.extend_from_slice(&tmp[..n]);
-            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                header_end = pos + 4;
-                break;
-            }
-            if buf.len() > 64 * 1024 {
-                return Err(anyhow::anyhow!("headers too large"));
-            }
-        }
-        let header_text = String::from_utf8_lossy(&buf[..header_end]);
-        let mut status: u16 = 200;
-        let mut status_text = String::new();
-        let mut content_length: Option<usize> = None;
-        let mut headers = Vec::new();
-        for (i, line) in header_text.split("\r\n").enumerate() {
-            if i == 0 {
-                let mut parts = line.split_whitespace();
-                let _ = parts.next();
-                if let Some(code) = parts.next() {
-                    status = code.parse().unwrap_or(200);
-                }
-                status_text = parts.collect::<Vec<_>>().join(" ");
-                continue;
-            }
-            if line.is_empty() {
-                continue;
-            }
-            if let Some((k, v)) = line.split_once(':') {
-                let key = k.trim().to_ascii_lowercase();
-                let val = v.trim().to_string();
-                if key == "content-length" {
-                    content_length = val.parse().ok();
-                }
-                headers.push((key, val));
-            }
-        }
-        // Only bytes that arrived with the header block. The rest stays on
-        // the socket until `response.body` or `text()` pulls it.
-        let mut leftover = buf[header_end..].to_vec();
-        if let Some(len) = content_length {
-            if leftover.len() > len {
-                leftover.truncate(len);
-            }
-        }
-        let remaining = content_length.map(|len| len.saturating_sub(leftover.len()));
-        let body_done = remaining.map(|left| left == 0).unwrap_or(true);
-        let body = if body_done {
-            let reuse = headers
-                .iter()
-                .find(|(name, _)| name == "connection")
-                .map(|(_, value)| !value.eq_ignore_ascii_case("close"))
-                .unwrap_or(true);
-            if reuse {
-                *slot = Some((endpoint, stream));
-            } else {
-                *slot = None;
-            }
-            memory_body(leftover)
-        } else {
-            *slot = None;
-            open_body(leftover, Some(NetReader::Tcp { stream, remaining }))
-        };
-        Ok(FetchResponse {
-            url: url.to_string(),
-            status,
-            status_text,
-            ok: (200..300).contains(&status),
-            headers,
-            body,
-            body_used: false,
-            redirected: false,
-            response_type: "basic".to_string(),
-        })
-    })
-}
-
 fn check_fetch_permission(url: &str) -> Result<()> {
     if crate::permissions::has_restrictions() {
         crate::permissions::check_global_permission(
@@ -724,68 +591,6 @@ fn check_fetch_permission(url: &str) -> Result<()> {
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     }
     Ok(())
-}
-
-fn fetch_once_without_redirect(url: &str) -> Result<FetchResponse> {
-    if url.starts_with("http://") {
-        if let Ok(response) = http1_keepalive_get(url) {
-            return Ok(response);
-        }
-    }
-    let response = get_blocking_fetch_client()
-        .get(url)
-        .send()
-        .map_err(|error| anyhow::anyhow!("failed to fetch {url}: {error}"))?;
-    let status = response.status().as_u16();
-    let status_text = response
-        .status()
-        .canonical_reason()
-        .unwrap_or("Unknown")
-        .to_string();
-    let ok = response.status().is_success();
-    let final_url = response.url().to_string();
-    let headers = headers_from_reqwest(response.headers());
-    let body = open_body(Vec::new(), Some(NetReader::Blocking(response)));
-    Ok(FetchResponse {
-        url: final_url,
-        status,
-        status_text,
-        ok,
-        headers,
-        body,
-        body_used: false,
-        redirected: false,
-        response_type: "basic".to_string(),
-    })
-}
-
-/// Default `fetch(url)` GET. Stays on the HTTP/1.1 fast path and follows
-/// `Location` itself so a 3xx is not returned as the final response.
-fn execute_simple_get(url: &str) -> Result<FetchResponse> {
-    let mut current_url = url.to_string();
-    let mut redirected = false;
-    let mut followed = 0u32;
-    loop {
-        check_fetch_permission(&current_url)?;
-        let mut response = fetch_once_without_redirect(&current_url)?;
-        let location = header_lookup(&response.headers, "location")
-            .map(str::trim)
-            .filter(|location| !location.is_empty())
-            .map(str::to_string);
-        if !is_redirect_status(response.status) || location.is_none() {
-            response.url = current_url;
-            response.redirected = redirected;
-            return Ok(response);
-        }
-        drain_shared_body(&response.body)?;
-        if followed >= MAX_REDIRECTS {
-            return Err(anyhow::anyhow!("Too many redirects"));
-        }
-        let location = location.expect("location checked above");
-        current_url = resolve_redirect_location(&current_url, &location)?;
-        followed += 1;
-        redirected = true;
-    }
 }
 
 /// Fetch API configuration
@@ -871,7 +676,7 @@ pub struct FetchResponse {
     pub headers: Vec<(String, String)>,
     /// Unread network body. Not a fully buffered `Vec` unless the caller
     /// already had the bytes (for example `new Response(bytes)`).
-    pub body: Arc<Mutex<SharedBody>>,
+    pub body: Arc<SharedBody>,
     pub body_used: bool,
     pub redirected: bool,
     pub response_type: String, // "default", "error", "opaque", "opaqueredirect"
@@ -951,12 +756,11 @@ pub fn setup_fetch_api(
 
     Ok(())
 }
-/// Main fetch function callback
-fn set_fetch_response_retval(
-    scope: &mut v8::PinScope,
-    retval: &mut v8::ReturnValue,
+fn create_fetch_response<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
     response: FetchResponse,
-) {
+    signal: Option<v8::Global<v8::Object>>,
+) -> v8::Local<'s, v8::Object> {
     let response_obj: _ = v8::Object::new(scope);
     let ok_key: _ = v8::String::new(scope, "ok").unwrap();
     let ok_key_val: _ = v8::Boolean::new(scope, response.ok).into();
@@ -974,7 +778,12 @@ fn set_fetch_response_retval(
     let url_val: _ = v8::String::new(scope, &response.url).unwrap().into();
     response_obj.set(scope, url_key.into(), url_val);
 
-    store_shared_body(scope, response_obj, Arc::clone(&response.body));
+    let stream = store_shared_body(scope, response_obj, Arc::clone(&response.body));
+    if let Some(signal) = signal {
+        let key = body_signal_key(scope);
+        let signal = v8::Local::new(scope, signal);
+        stream.set_private(scope, key, signal.into());
+    }
     attach_response_body_methods(scope, response_obj);
 
     let type_key: _ = v8::String::new(scope, "type").unwrap();
@@ -1000,15 +809,69 @@ fn set_fetch_response_retval(
         create_headers_object_with_entries(scope, response.headers.into_iter().collect::<Vec<_>>());
     let headers_key: _ = v8::String::new(scope, "headers").unwrap();
     response_obj.set(scope, headers_key.into(), headers_obj.into());
-    retval.set(response_obj.into());
+    response_obj
 }
 
+/// A request read out of JavaScript, ready to run without the isolate.
+struct FetchPlan {
+    url: String,
+    method: HttpMethod,
+    headers: HashMap<String, String>,
+    body: Option<Vec<u8>>,
+    redirect: String,
+    integrity: String,
+    mode: String,
+}
+
+/// `fetch(input, init)`. Always returns a Promise: bad arguments, a denied
+/// network permission, and network failures reject it.
 fn fetch_callback(
     scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,
     mut retval: v8::ReturnValue,
 ) {
-    // Parse fetch arguments
+    let Some(resolver) = return_promise(scope, &mut retval) else {
+        return;
+    };
+    let parsed = {
+        v8::tc_scope!(let tc, scope);
+        let parsed = parse_fetch_arguments(tc, &args);
+        // A getter on `init` or on the Request may throw while it is read.
+        match (tc.exception(), parsed) {
+            (Some(exception), _) => Err(v8::Global::new(tc, exception)),
+            (None, Ok(plan)) => Ok(plan),
+            (None, Err(message)) => {
+                let error = type_error(tc, &message);
+                Err(v8::Global::new(tc, error))
+            }
+        }
+    };
+    let (plan, signal) = match parsed {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            let error = v8::Local::new(scope, error);
+            settle_promise(scope, &resolver, Err(error));
+            return;
+        }
+    };
+    if let Some(signal) = signal.as_ref().filter(|signal| signal.flag.is_aborted()) {
+        let reason = signal.reason(scope);
+        settle_promise(scope, &resolver, Err(reason));
+        return;
+    }
+
+    let signal_object = signal.as_ref().map(|signal| signal.object.clone());
+    spawn_fetch_io(scope, signal, execute_fetch(plan), move |scope, result| {
+        let result =
+            result.map(|response| create_fetch_response(scope, response, signal_object).into());
+        settle_promise(scope, &resolver, result);
+    });
+}
+
+fn parse_fetch_arguments(
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+) -> std::result::Result<(FetchPlan, Option<RequestSignal>), String> {
     let input: _ = args.get(0);
     let init: _ = args.get(1);
 
@@ -1021,7 +884,7 @@ fn fetch_callback(
     let mut request_redirect = String::from("follow");
     let mut request_integrity = String::new();
     let mut request_mode: Option<String> = None;
-    let mut request_abort = Arc::new(AtomicBool::new(false));
+    let mut request_signal = None;
 
     if input.is_string() {
         // Input is a URL string
@@ -1104,31 +967,13 @@ fn fetch_callback(
             let signal_key = v8::String::new(scope, "signal").unwrap().into();
             if let Some(signal_val) = input_obj.get(scope, signal_key) {
                 if signal_val.is_object() {
-                    request_abort = abort_flag_from_signal(scope, signal_val);
+                    request_signal = RequestSignal::from_value(scope, signal_val);
                 }
             }
         }
     }
     if url_str.is_empty() {
-        let error: _ = v8::String::new(scope, "Invalid URL").unwrap();
-        let error_obj: _ = v8::Exception::error(scope, error);
-        scope.throw_exception(error_obj.into());
-        return;
-    }
-
-    // Fast path: string URL, default GET, no init object — avoid Tokio block_on.
-    if input.is_string() && !init.is_object() {
-        match execute_simple_get(&url_str) {
-            Ok(response) => {
-                set_fetch_response_retval(scope, &mut retval, response);
-            }
-            Err(e) => {
-                let error: _ = v8::String::new(scope, &format!("Fetch error: {}", e)).unwrap();
-                let error_obj: _ = v8::Exception::error(scope, error);
-                scope.throw_exception(error_obj.into());
-            }
-        }
-        return;
+        return Err("Invalid URL".to_string());
     }
 
     // Parse init options - start with values from Request object (if provided)
@@ -1139,7 +984,7 @@ fn fetch_callback(
     let mut redirect = request_redirect;
     let mut integrity = request_integrity;
     let mut mode = request_mode;
-    let mut abort_flag = request_abort;
+    let mut signal = request_signal;
 
     // Parse init object for method, headers, body, redirect (overrides Request properties)
     if init.is_object() {
@@ -1219,7 +1064,7 @@ fn fetch_callback(
             let signal_key = v8::String::new(scope, "signal").unwrap().into();
             if let Some(signal_val) = init_obj.get(scope, signal_key) {
                 if signal_val.is_object() {
-                    abort_flag = abort_flag_from_signal(scope, signal_val);
+                    signal = RequestSignal::from_value(scope, signal_val);
                 }
             }
         }
@@ -1234,50 +1079,22 @@ fn fetch_callback(
     }
 
     if !is_redirect_mode(&redirect) {
-        let message =
-            v8::String::new(scope, &format!("Invalid redirect mode: {redirect}")).unwrap();
-        let error = v8::Exception::type_error(scope, message);
-        scope.throw_exception(error.into());
-        return;
+        return Err(format!("Invalid redirect mode: {redirect}"));
     }
-    if let Some(mode_value) = mode.as_deref() {
-        if !is_request_mode(mode_value) {
-            let message =
-                v8::String::new(scope, &format!("Invalid request mode: {mode_value}")).unwrap();
-            let error = v8::Exception::type_error(scope, message);
-            scope.throw_exception(error.into());
-            return;
-        }
+    if let Some(mode) = mode.as_deref().filter(|mode| !is_request_mode(mode)) {
+        return Err(format!("Invalid request mode: {mode}"));
     }
 
-    // Execute fetch synchronously in a blocking task
-    let url: _ = url_str.clone();
-    let method_clone = method.clone();
-    let headers_clone = headers.clone();
-    let body_clone = body.clone();
-    let redirect_clone = redirect.clone();
-    let integrity_clone = integrity.clone();
-    let mode_clone = mode.unwrap_or_default();
-    let _abort_guard = arm_fetch_abort(&abort_flag);
-
-    let result = get_fetch_runtime().block_on(execute_fetch(
-        &url,
-        method_clone,
-        headers_clone,
-        body_clone,
-        &redirect_clone,
-        &integrity_clone,
-        &abort_flag,
-        &mode_clone,
-    ));
-    match result {
-        Ok(response) => set_fetch_response_retval(scope, &mut retval, response),
-        Err(e) => {
-            let error: _ = v8::String::new(scope, &format!("Fetch error: {}", e)).unwrap();
-            let error_obj: _ = v8::Exception::error(scope, error);
-            scope.throw_exception(error_obj.into());
-        }
-    }
+    let plan = FetchPlan {
+        url: url_str,
+        method,
+        headers,
+        body,
+        redirect,
+        integrity,
+        mode: mode.unwrap_or_default(),
+    };
+    Ok((plan, signal))
 }
 fn method_to_reqwest(method: &HttpMethod) -> reqwest::Method {
     match method {
@@ -1301,46 +1118,10 @@ fn headers_from_reqwest(headers: &reqwest::header::HeaderMap) -> Vec<(String, St
     response_headers
 }
 
-async fn collect_fetch_response(
-    response: reqwest::Response,
-    url: String,
-    redirected: bool,
-) -> Result<FetchResponse> {
-    let status = response.status().as_u16();
-    let status_text = response
-        .status()
-        .canonical_reason()
-        .unwrap_or("Unknown")
-        .to_string();
-    let ok = response.status().is_success();
-    let headers = headers_from_reqwest(response.headers());
-    // Leave the reqwest body unread. `response.body` pulls `chunk()` later.
-    let body = open_body(
-        Vec::new(),
-        Some(NetReader::Async(tokio::sync::Mutex::new(Some(response)))),
-    );
-    Ok(FetchResponse {
-        url,
-        status,
-        status_text,
-        ok,
-        headers,
-        body,
-        body_used: false,
-        redirected,
-        response_type: "basic".to_string(),
-    })
-}
-
-async fn consume_hop_body(
-    response: &mut reqwest::Response,
-    integrity: &str,
-    aborted: &AtomicBool,
-) -> Result<Vec<u8>> {
+async fn consume_hop_body(response: &mut reqwest::Response, integrity: &str) -> Result<Vec<u8>> {
     let mut collected = Vec::new();
     let check = !integrity_is_absent(integrity);
     loop {
-        ensure_not_aborted(aborted)?;
         match response.chunk().await {
             Ok(Some(chunk)) => {
                 if check {
@@ -1360,48 +1141,85 @@ async fn consume_hop_body(
     }
 }
 
+/// The process or the system has no free file descriptor for another socket.
+fn is_out_of_descriptors(error: &reqwest::Error) -> bool {
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        if let Some(io_error) = cause.downcast_ref::<std::io::Error>() {
+            if cfg!(unix)
+                && matches!(
+                    io_error.raw_os_error(),
+                    Some(libc::EMFILE) | Some(libc::ENFILE)
+                )
+            {
+                return true;
+            }
+        }
+        source = cause.source();
+    }
+    false
+}
+
+/// Send one request. When no descriptor is free, wait for another request to
+/// release its connection. The request never left this process, so sending it
+/// again is safe for every method.
+async fn send_request(
+    client: &reqwest::Client,
+    method: &HttpMethod,
+    url: &str,
+    headers: &HashMap<String, String>,
+    body: Option<&Vec<u8>>,
+) -> Result<reqwest::Response> {
+    let deadline = tokio::time::Instant::now() + DESCRIPTOR_WAIT;
+    let mut delay = std::time::Duration::from_millis(5);
+    loop {
+        let mut request = client.request(method_to_reqwest(method), url);
+        if let Some(body) = body.filter(|_| !matches!(method, HttpMethod::GET | HttpMethod::HEAD)) {
+            request = request.body(body.clone());
+        }
+        for (key, value) in headers {
+            request = request.header(key, value);
+        }
+        let error = match request.send().await {
+            Ok(response) => return Ok(response),
+            Err(error) => error,
+        };
+        if !is_out_of_descriptors(&error) {
+            return Err(anyhow::anyhow!("failed to fetch {url}: {error}"));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(anyhow::anyhow!(
+                "failed to fetch {url}: too many open files"
+            ));
+        }
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(std::time::Duration::from_millis(100));
+    }
+}
+
 /// Execute actual HTTP fetch using reqwest. Redirect policy is Amber's:
 /// `follow` resolves Location and rewrites 301/302/303 methods, `manual`
-/// returns the 3xx, and `error` rejects. Abort and integrity run on every hop.
-async fn execute_fetch(
-    url: &str,
-    mut method: HttpMethod,
-    mut headers: HashMap<String, String>,
-    mut body: Option<Vec<u8>>,
-    redirect: &str,
-    integrity: &str,
-    aborted: &AtomicBool,
-    mode: &str,
-) -> Result<FetchResponse> {
-    if !is_redirect_mode(redirect) {
-        return Err(anyhow::anyhow!("invalid redirect mode: {redirect}"));
-    }
-    let mut current_url = url.to_string();
+/// returns the 3xx, and `error` rejects. Permission and integrity checks run on
+/// every hop. The caller cancels by dropping the future.
+async fn execute_fetch(plan: FetchPlan) -> Result<FetchResponse> {
+    let FetchPlan {
+        url,
+        mut method,
+        mut headers,
+        mut body,
+        redirect,
+        integrity,
+        mode,
+    } = plan;
+    let mut current_url = url;
     let mut redirected = false;
     let mut followed = 0u32;
 
     loop {
-        ensure_not_aborted(aborted)?;
         check_fetch_permission(&current_url)?;
 
-        let client = get_fetch_client();
-        let request = client.request(method_to_reqwest(&method), &current_url);
-        let request = if matches!(method, HttpMethod::GET | HttpMethod::HEAD) || body.is_none() {
-            request
-        } else {
-            request.body(body.clone().unwrap())
-        };
-        let mut req_builder = request;
-        for (key, value) in &headers {
-            req_builder = req_builder.header(key, value);
-        }
-
-        let response = match req_builder.send().await {
-            Ok(response) => response,
-            Err(error) => {
-                return Err(anyhow::anyhow!("failed to fetch {current_url}: {error}"));
-            }
-        };
+        let client = get_fetch_client(&current_url);
+        let response = send_request(client, &method, &current_url, &headers, body.as_ref()).await?;
 
         let status = response.status().as_u16();
         let location = response
@@ -1425,8 +1243,7 @@ async fn execute_fetch(
                 }
                 apply_redirect_method(status, &mut method, &mut body, &mut headers);
                 let mut response = response;
-                let _hop_body = consume_hop_body(&mut response, integrity, aborted).await?;
-                ensure_not_aborted(aborted)?;
+                consume_hop_body(&mut response, &integrity).await?;
                 followed += 1;
                 redirected = true;
                 current_url = next_url;
@@ -1435,33 +1252,31 @@ async fn execute_fetch(
         }
 
         let mut response = response;
-        let built = if integrity_is_absent(integrity) {
-            collect_fetch_response(response, current_url, redirected).await?
+        let status_text = response
+            .status()
+            .canonical_reason()
+            .unwrap_or("Unknown")
+            .to_string();
+        let ok = response.status().is_success();
+        let headers = headers_from_reqwest(response.headers());
+        let body = if integrity_is_absent(&integrity) {
+            // Leave the body unread. `response.body` pulls it later.
+            SharedBody::new(Vec::new(), Some(response))
         } else {
-            let status = response.status().as_u16();
-            let status_text = response
-                .status()
-                .canonical_reason()
-                .unwrap_or("Unknown")
-                .to_string();
-            let ok = response.status().is_success();
-            let headers = headers_from_reqwest(response.headers());
-            let bytes = consume_hop_body(&mut response, integrity, aborted).await?;
-            FetchResponse {
-                url: current_url,
-                status,
-                status_text,
-                ok,
-                headers,
-                body: memory_body(bytes),
-                body_used: false,
-                redirected,
-                response_type: "basic".to_string(),
-            }
+            SharedBody::from_bytes(consume_hop_body(&mut response, &integrity).await?)
         };
-        ensure_not_aborted(aborted)?;
-        let mut built = built;
-        apply_response_mode(&mut built, mode);
+        let mut built = FetchResponse {
+            url: current_url,
+            status,
+            status_text,
+            ok,
+            headers,
+            body,
+            body_used: false,
+            redirected,
+            response_type: "basic".to_string(),
+        };
+        apply_response_mode(&mut built, &mode);
         return Ok(built);
     }
 }
@@ -2041,7 +1856,7 @@ fn response_constructor_callback(
     response_obj.set(scope, redirected_key.into(), redirected_val);
 
     let body_vec = body_value_to_bytes(scope, body);
-    store_response_body(scope, response_obj, String::new(), body_vec);
+    store_shared_body(scope, response_obj, SharedBody::from_bytes(body_vec));
     attach_response_body_methods(scope, response_obj);
 
     let body_used_key: _ = v8::String::new(scope, "bodyUsed").unwrap();
@@ -2650,65 +2465,102 @@ fn bytes_to_uint8_array<'a>(
     v8::Uint8Array::new(scope, buffer, 0, bytes.len()).unwrap()
 }
 
+/// `reader.read()`: a Promise for `{ done, value }`. Pulls at most one network
+/// chunk past the bytes already received.
 fn body_reader_read_callback(
     scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,
     mut retval: v8::ReturnValue,
 ) {
-    let reader = args.this();
-    let id_key = v8::String::new(scope, "__amberjsResponseId")
-        .unwrap()
-        .into();
-    let offset_key = v8::String::new(scope, "__amberBodyOffset").unwrap().into();
-    let response_id = reader
-        .get(scope, id_key)
-        .and_then(|value| value.to_integer(scope))
-        .map(|value| value.value() as usize)
-        .unwrap_or(usize::MAX);
-    let offset = reader
-        .get(scope, offset_key)
-        .and_then(|value| value.to_number(scope))
-        .map(|value| value.value() as usize)
-        .unwrap_or(0);
-    let shared = {
-        let cache = get_response_cache().lock().unwrap();
-        cache.get(&response_id).cloned()
-    };
-    let Some(shared) = shared else {
-        let message = v8::String::new(scope, "Response body not available").unwrap();
-        scope.throw_exception(v8::Exception::error(scope, message).into());
+    let Some(resolver) = return_promise(scope, &mut retval) else {
         return;
     };
-    let pulled = {
-        let mut body = shared.lock().unwrap();
-        read_from_offset(&mut body, offset)
+    let reader = args.this();
+    let Some(body) = shared_body_of(scope, reader) else {
+        let error = type_error(scope, "Response body not available");
+        settle_promise(scope, &resolver, Err(error));
+        return;
     };
-    let (chunk, new_offset) = match pulled {
-        Ok(pair) => pair,
-        Err(error) => {
-            let message = v8::String::new(scope, &format!("Fetch error: {error}")).unwrap();
-            scope.throw_exception(v8::Exception::error(scope, message).into());
+
+    // Polling once here queues this read behind earlier ones in call order. Task
+    // scheduling would not guarantee that.
+    let mut turn = Box::pin(Arc::clone(&body.reader_offset).lock_owned());
+    let mut held = (&mut turn).now_or_never();
+    if let Some(offset) = held.as_mut() {
+        if let Some(Ok(chunk)) = body.buffered(**offset) {
+            **offset += chunk.as_ref().map_or(0, Vec::len);
+            let step = create_read_result(scope, chunk);
+            settle_promise(scope, &resolver, Ok(step));
             return;
         }
-    };
-    let offset_val = v8::Number::new(scope, new_offset as f64).into();
-    reader.set(scope, offset_key, offset_val);
+    }
 
+    let stream_key = v8::String::new(scope, "__amberOwner").unwrap().into();
+    let signal = reader
+        .get(scope, stream_key)
+        .and_then(|stream| signal_of_stream(scope, stream));
+    let read = async move {
+        let mut offset = match held {
+            Some(offset) => offset,
+            None => turn.await,
+        };
+        let chunk = body.read_from(*offset).await?;
+        *offset += chunk.as_ref().map_or(0, Vec::len);
+        // The guard travels with the chunk and is released once this read settles.
+        Ok((chunk, offset))
+    };
+    spawn_fetch_io(scope, signal, read, move |scope, result| {
+        let result = result.map(|(chunk, _turn)| create_read_result(scope, chunk));
+        settle_promise(scope, &resolver, result);
+    });
+}
+
+fn create_read_result<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    chunk: Option<Vec<u8>>,
+) -> v8::Local<'s, v8::Value> {
     let result = v8::Object::new(scope);
     let done_key = v8::String::new(scope, "done").unwrap().into();
     let value_key = v8::String::new(scope, "value").unwrap().into();
-    match chunk {
-        Some(bytes) => {
-            let value = bytes_to_uint8_array(scope, &bytes).into();
-            result.set(scope, done_key, v8::Boolean::new(scope, false).into());
-            result.set(scope, value_key, value);
-        }
-        None => {
-            result.set(scope, done_key, v8::Boolean::new(scope, true).into());
-            result.set(scope, value_key, v8::undefined(scope).into());
-        }
-    }
-    retval.set(result.into());
+    let done = v8::Boolean::new(scope, chunk.is_none()).into();
+    let value = match chunk {
+        Some(bytes) => bytes_to_uint8_array(scope, &bytes).into(),
+        None => v8::undefined(scope).into(),
+    };
+    result.set(scope, done_key, done);
+    result.set(scope, value_key, value);
+    result.into()
+}
+
+/// Private slot on `response.body` for the request's signal. Clones share the
+/// stream object, so they share the signal too.
+fn body_signal_key<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Private> {
+    let name = v8::String::new(scope, "amber#fetchSignal");
+    v8::Private::for_api(scope, name)
+}
+
+fn signal_of_stream(
+    scope: &mut v8::PinScope,
+    stream: v8::Local<v8::Value>,
+) -> Option<RequestSignal> {
+    let stream = v8::Local::<v8::Object>::try_from(stream).ok()?;
+    let key = body_signal_key(scope);
+    let signal = stream.get_private(scope, key)?;
+    RequestSignal::from_value(scope, signal)
+}
+
+/// The body source of a Response, its `body` stream, or a reader of it.
+fn shared_body_of(
+    scope: &mut v8::PinScope,
+    object: v8::Local<v8::Object>,
+) -> Option<Arc<SharedBody>> {
+    let id_key = v8::String::new(scope, "__amberjsResponseId")
+        .unwrap()
+        .into();
+    // `undefined` would convert to 0, which is the id of a real response.
+    let id = object.get(scope, id_key).filter(|id| id.is_number())?;
+    let id = id.integer_value(scope)? as usize;
+    get_response_cache().lock().unwrap().get(&id).cloned()
 }
 
 fn body_get_reader_callback(
@@ -2749,19 +2601,18 @@ fn body_get_reader_callback(
         reader.set(scope, id_key, id_val);
     }
     reader.set(scope, owner_key, stream.into());
-    let offset_key = v8::String::new(scope, "__amberBodyOffset").unwrap().into();
-    reader.set(scope, offset_key, v8::Number::new(scope, 0.0).into());
     let read_key = v8::String::new(scope, "read").unwrap().into();
     let read_fn = v8::Function::new(scope, body_reader_read_callback).unwrap();
     reader.set(scope, read_key, read_fn.into());
     retval.set(reader.into());
 }
 
-fn store_shared_body(
-    scope: &mut v8::PinScope,
+/// Give `response_obj` its body source and `body` stream. Returns the stream.
+fn store_shared_body<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
     response_obj: v8::Local<v8::Object>,
-    body: Arc<Mutex<SharedBody>>,
-) {
+    body: Arc<SharedBody>,
+) -> v8::Local<'s, v8::Object> {
     let response_id = next_response_id();
     get_response_cache()
         .lock()
@@ -2784,15 +2635,7 @@ fn store_shared_body(
 
     let body_key: _ = v8::String::new(scope, "body").unwrap();
     response_obj.set(scope, body_key.into(), stream.into());
-}
-
-fn store_response_body(
-    scope: &mut v8::PinScope,
-    response_obj: v8::Local<v8::Object>,
-    _url: String,
-    body_vec: Vec<u8>,
-) {
-    store_shared_body(scope, response_obj, memory_body(body_vec));
+    stream
 }
 
 fn attach_response_body_methods(scope: &mut v8::PinScope, response_obj: v8::Local<v8::Object>) {
@@ -2873,183 +2716,157 @@ fn attach_response_clone_method(scope: &mut v8::PinScope, response_obj: v8::Loca
     response_obj.set(scope, clone_key.into(), clone_func.into());
 }
 
-/// json() method callback for Response objects
+/// Consume `this` and settle the returned Promise with `convert(bytes)`.
+fn return_consumed_body<C>(
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+    retval: &mut v8::ReturnValue,
+    convert: C,
+) where
+    C: for<'s, 'i> FnOnce(
+            &mut v8::PinScope<'s, 'i>,
+            Vec<u8>,
+        ) -> std::result::Result<
+            v8::Local<'s, v8::Value>,
+            v8::Local<'s, v8::Value>,
+        > + 'static,
+{
+    let Some(resolver) = return_promise(scope, retval) else {
+        return;
+    };
+    consume_response_body(scope, args.this(), move |scope, result| {
+        let result = match result {
+            Ok(Some(bytes)) => convert(scope, bytes),
+            Ok(None) => Err(type_error(scope, "Response body not available")),
+            Err(error) => Err(error),
+        };
+        settle_promise(scope, &resolver, result);
+    });
+}
+
 fn json_callback(
     scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,
     mut retval: v8::ReturnValue,
 ) {
-    // Get the this object (response object)
-    let this_obj: v8::Local<v8::Object> = args.this();
-
-    let body = match consume_response_body_for_object(scope, this_obj) {
-        Ok(Some(body)) => body,
-        Ok(None) => {
-            // No cached response found
-            let error: v8::Local<v8::Value> = v8::String::new(scope, "Response body not available")
-                .unwrap()
-                .into();
-            retval.set(error);
-            return;
+    return_consumed_body(scope, &args, &mut retval, |scope, bytes| {
+        let text = v8::String::new(scope, &String::from_utf8_lossy(&bytes)).unwrap();
+        v8::tc_scope!(let tc, scope);
+        match v8::json::parse(tc, text) {
+            Some(value) => Ok(value),
+            None => Err(tc.exception().unwrap_or_else(|| v8::undefined(tc).into())),
         }
-        Err(()) => return,
-    };
-
-    {
-        // Try to parse and format JSON prettily
-        let body_str = String::from_utf8_lossy(&body);
-
-        // Try to parse as JSON and format prettily
-        if let Ok(json_value) = serde_json::from_str::<serde_json::Value>(&body_str) {
-            let formatted =
-                serde_json::to_string_pretty(&json_value).unwrap_or(body_str.to_string());
-            let result: v8::Local<v8::Value> = v8::String::new(scope, &formatted).unwrap().into();
-            retval.set(result);
-        } else {
-            // Not valid JSON, return as-is
-            let result: v8::Local<v8::Value> = v8::String::new(scope, &body_str).unwrap().into();
-            retval.set(result);
-        }
-    }
+    });
 }
 
-/// text() method callback for Response objects
 fn text_callback(
     scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,
     mut retval: v8::ReturnValue,
 ) {
-    // Get the this object (response object)
-    let this_obj: v8::Local<v8::Object> = args.this();
-
-    let body = match consume_response_body_for_object(scope, this_obj) {
-        Ok(Some(body)) => body,
-        Ok(None) => {
-            // No cached response found
-            let error: v8::Local<v8::Value> = v8::String::new(scope, "Response body not available")
-                .unwrap()
-                .into();
-            retval.set(error);
-            return;
-        }
-        Err(()) => return,
-    };
-
-    let body_str = String::from_utf8_lossy(&body);
-    let result: v8::Local<v8::Value> = v8::String::new(scope, &body_str).unwrap().into();
-    retval.set(result);
+    return_consumed_body(scope, &args, &mut retval, |scope, bytes| {
+        Ok(v8::String::new(scope, &String::from_utf8_lossy(&bytes))
+            .unwrap()
+            .into())
+    });
 }
 
-/// arrayBuffer() method callback for Response objects (Body mixin)
-/// Returns the response body as an ArrayBuffer
 fn array_buffer_callback(
     scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,
     mut retval: v8::ReturnValue,
 ) {
-    // Get the this object (response object)
-    let this_obj: v8::Local<v8::Object> = args.this();
-
-    let body = match consume_response_body_for_object(scope, this_obj) {
-        Ok(Some(body)) => body,
-        Ok(None) => {
-            // No cached response found - return empty ArrayBuffer
-            let buffer = v8::ArrayBuffer::new(scope, 0);
-            retval.set(buffer.into());
-            return;
-        }
-        Err(()) => return,
-    };
-
-    // Create an ArrayBuffer from the body bytes
-    let buffer = v8::ArrayBuffer::new(scope, body.len());
-    let store = buffer.get_backing_store();
-    let store_ptr = store.as_ref().as_ptr() as *mut u8;
-    if !body.is_empty() && !store_ptr.is_null() {
-        unsafe {
-            std::ptr::copy_nonoverlapping(body.as_ptr(), store_ptr, body.len());
-        }
-    }
-
-    retval.set(buffer.into());
+    return_consumed_body(scope, &args, &mut retval, |scope, bytes| {
+        Ok(bytes_to_uint8_array(scope, &bytes)
+            .buffer(scope)
+            .unwrap()
+            .into())
+    });
 }
 
-/// blob() method callback for Response objects (Body mixin)
-/// Returns the response body as a Blob-like object
+/// `blob()` resolves to a `Blob` typed with the response's `content-type`.
 fn blob_callback(
     scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,
     mut retval: v8::ReturnValue,
 ) {
-    // Get the this object (response object)
-    let this_obj: v8::Local<v8::Object> = args.this();
-
-    let body = match consume_response_body_for_object(scope, this_obj) {
-        Ok(Some(body)) => body,
-        Ok(None) => {
-            // No cached response found - return empty blob
-            let blob_obj = v8::Object::new(scope);
-            let size_key = v8::String::new(scope, "size").unwrap().into();
-            let size_val = v8::Integer::new_from_unsigned(scope, 0).into();
-            blob_obj.set(scope, size_key, size_val);
-
-            let type_key = v8::String::new(scope, "type").unwrap().into();
-            let type_val = v8::String::new(scope, "application/octet-stream")
-                .unwrap()
-                .into();
-            blob_obj.set(scope, type_key, type_val);
-
-            retval.set(blob_obj.into());
-            return;
-        }
-        Err(()) => return,
-    };
-
-    // Create a blob-like object with size and type properties
-    let blob_obj = v8::Object::new(scope);
-
-    // Set size property
-    let size_key = v8::String::new(scope, "size").unwrap().into();
-    let size_val = v8::Integer::new_from_unsigned(scope, body.len() as u32).into();
-    blob_obj.set(scope, size_key, size_val);
-
-    // Set type property (content-type)
-    let type_key = v8::String::new(scope, "type").unwrap().into();
-    let type_val = v8::String::new(scope, "application/octet-stream")
-        .unwrap()
-        .into();
-    blob_obj.set(scope, type_key, type_val);
-
-    // Set arrayBuffer method that returns the body as ArrayBuffer
-    let array_buffer_template = v8::FunctionTemplate::new(scope, array_buffer_callback);
-    let array_buffer_func = array_buffer_template.get_function(scope).unwrap();
-    let array_buffer_key = v8::String::new(scope, "arrayBuffer").unwrap().into();
-    blob_obj.set(scope, array_buffer_key, array_buffer_func.into());
-
-    retval.set(blob_obj.into());
+    let headers_key = v8::String::new(scope, "headers").unwrap().into();
+    let content_type = args
+        .this()
+        .get(scope, headers_key)
+        .map(|headers| header_entries_from_value(scope, headers))
+        .and_then(|headers| header_lookup(&headers, "content-type").map(str::to_string))
+        .unwrap_or_default();
+    return_consumed_body(scope, &args, &mut retval, move |scope, bytes| {
+        let blob_key = v8::String::new(scope, "Blob").unwrap().into();
+        let global = scope.get_current_context().global(scope);
+        let Some(constructor) = global
+            .get(scope, blob_key)
+            .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
+        else {
+            return Err(type_error(scope, "Blob is not available in this context"));
+        };
+        let part = bytes_to_uint8_array(scope, &bytes).into();
+        let parts = v8::Array::new_with_elements(scope, &[part]);
+        let options = v8::Object::new(scope);
+        let type_key = v8::String::new(scope, "type").unwrap().into();
+        let type_val = v8::String::new(scope, &content_type).unwrap().into();
+        options.set(scope, type_key, type_val);
+        constructor
+            .new_instance(scope, &[parts.into(), options.into()])
+            .map(Into::into)
+            .ok_or_else(|| type_error(scope, "Blob could not be created"))
+    });
 }
 
-pub(crate) fn consume_response_body_for_object(
+/// Read a Response body to its end and mark it used. `settle` gets the bytes,
+/// `None` for an object without a body, or the value to reject with. It runs
+/// right away when the body is already in memory.
+pub(crate) fn consume_response_body<C>(
     scope: &mut v8::PinScope,
     response_obj: v8::Local<v8::Object>,
-) -> std::result::Result<Option<Vec<u8>>, ()> {
+    settle: C,
+) where
+    C: for<'s, 'i> FnOnce(
+            &mut v8::PinScope<'s, 'i>,
+            std::result::Result<Option<Vec<u8>>, v8::Local<'s, v8::Value>>,
+        ) + 'static,
+{
     if response_body_is_used(scope, response_obj) {
-        throw_response_body_already_consumed(scope);
-        return Err(());
+        let error = type_error(scope, BODY_ALREADY_CONSUMED);
+        settle(scope, Err(error));
+        return;
     }
-
-    let body = match response_body_for_object(scope, response_obj) {
-        Ok(body) => body,
-        Err(()) => return Err(()),
+    let body_key = v8::String::new(scope, "body").unwrap().into();
+    let stream = response_obj.get(scope, body_key);
+    let body = shared_body_of(scope, response_obj).or_else(|| {
+        let text = stream.filter(|body| body.is_string())?;
+        Some(SharedBody::from_bytes(
+            text.to_rust_string_lossy(scope).into_bytes(),
+        ))
+    });
+    let Some(body) = body else {
+        settle(scope, Ok(None));
+        return;
     };
-    if body.is_some() {
-        let body_used_key = v8::String::new(scope, "bodyUsed").unwrap().into();
-        let body_used_val = v8::Boolean::new(scope, true).into();
-        response_obj.set(scope, body_used_key, body_used_val);
-    }
+    let body_used_key = v8::String::new(scope, "bodyUsed").unwrap().into();
+    let body_used_val = v8::Boolean::new(scope, true).into();
+    response_obj.set(scope, body_used_key, body_used_val);
 
-    Ok(body)
+    if let Some(bytes) = body.complete() {
+        settle(scope, Ok(Some(bytes)));
+        return;
+    }
+    let signal = stream.and_then(|stream| signal_of_stream(scope, stream));
+    spawn_fetch_io(
+        scope,
+        signal,
+        async move { body.read_to_end().await.map(Some) },
+        settle,
+    );
 }
+
+const BODY_ALREADY_CONSUMED: &str = "Response body already consumed";
 
 fn response_body_is_used(scope: &mut v8::PinScope, response_obj: v8::Local<v8::Object>) -> bool {
     let body_used_key = v8::String::new(scope, "bodyUsed").unwrap().into();
@@ -3060,45 +2877,8 @@ fn response_body_is_used(scope: &mut v8::PinScope, response_obj: v8::Local<v8::O
 }
 
 fn throw_response_body_already_consumed(scope: &mut v8::PinScope) {
-    let message = v8::String::new(scope, "Response body already consumed").unwrap();
-    let error = v8::Exception::type_error(scope, message);
-    scope.throw_exception(error.into());
-}
-
-fn response_body_for_object(
-    scope: &mut v8::PinScope,
-    response_obj: v8::Local<v8::Object>,
-) -> std::result::Result<Option<Vec<u8>>, ()> {
-    let response_id_key = v8::String::new(scope, "__amberjsResponseId")
-        .unwrap()
-        .into();
-    if let Some(response_id_val) = response_obj.get(scope, response_id_key) {
-        if let Some(response_id_int) = response_id_val.to_integer(scope) {
-            let response_id = response_id_int.value() as usize;
-            let shared = {
-                let cache = get_response_cache().lock().unwrap();
-                cache.get(&response_id).cloned()
-            };
-            if let Some(shared) = shared {
-                return match read_to_end(&shared) {
-                    Ok(bytes) => Ok(Some(bytes)),
-                    Err(error) => {
-                        let message =
-                            v8::String::new(scope, &format!("Fetch error: {error}")).unwrap();
-                        scope.throw_exception(v8::Exception::error(scope, message).into());
-                        Err(())
-                    }
-                };
-            }
-        }
-    }
-
-    let body_key = v8::String::new(scope, "body").unwrap().into();
-    Ok(response_obj
-        .get(scope, body_key)
-        .filter(|body| body.is_string())
-        .and_then(|body| body.to_string(scope))
-        .map(|body| body.to_rust_string_lossy(scope).into_bytes()))
+    let error = type_error(scope, BODY_ALREADY_CONSUMED);
+    scope.throw_exception(error);
 }
 
 #[cfg(test)]

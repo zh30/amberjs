@@ -353,6 +353,17 @@ fn sw_has_pending_intercepted_fetches(scope: &mut v8::PinScope) -> bool {
     result.number_value(scope).map(|n| n > 0.0).unwrap_or(false)
 }
 
+/// Sleep until host I/O completes or a timer fires. A server in this process may
+/// have to answer that I/O, and its requests do not wake this thread, so poll
+/// for them while one listens.
+fn wait_for_host_io() {
+    let in_process_peer = crate::nodejs_core::http::has_listening_http_servers()
+        || crate::nodejs_core::net::has_listening_net_servers();
+    let wait_ms = if in_process_peer { 1 } else { 10 };
+    crate::event_loop::get_async_timer_manager()
+        .wait_timeout(std::time::Duration::from_millis(wait_ms));
+}
+
 /// How long a quiet HTTP/net keep-alive turn may sleep.
 ///
 /// Accept and request paths call `wake_http_dispatch_thread`, so a listener with
@@ -1512,6 +1523,7 @@ fn value_to_string_after_microtasks<'s>(
         crate::nodejs_core::http::pump_pending_http_requests_in_scope(scope, &context);
         crate::nodejs_core::net::pump_pending_net_connections_in_scope(scope, &context);
         crate::nodejs_core::net::pump_pending_socket_events_in_scope(scope, &context);
+        crate::host_io::pump(scope);
         execute_next_tick_callbacks(scope);
         scope.perform_microtask_checkpoint();
         uncaught::check_all(scope)?;
@@ -5719,6 +5731,17 @@ impl MinimalRuntime {
                     return Err("uncaught exception".to_string());
                 }
             }
+            let awaits_host_io = crate::host_io::has_pending(scope);
+            if awaits_host_io {
+                // `await fetch()` at the top level, possibly to a server that
+                // this module started.
+                let context = scope.get_current_context();
+                crate::nodejs_core::http::pump_pending_http_requests_in_scope(scope, &context);
+                crate::nodejs_core::net::pump_pending_net_connections_in_scope(scope, &context);
+                crate::nodejs_core::net::pump_pending_socket_events_in_scope(scope, &context);
+                execute_immediate_callbacks(scope);
+                crate::host_io::pump(scope);
+            }
             match promise.state() {
                 v8::PromiseState::Fulfilled => return Ok(()),
                 v8::PromiseState::Rejected => match uncaught::rejection_state(scope, promise) {
@@ -5762,6 +5785,12 @@ impl MinimalRuntime {
             if has_fired_timers {
                 microtask_only_iterations = 0;
                 execute_fired_timers(scope);
+                continue;
+            }
+
+            if remaining_ms > 0 && awaits_host_io {
+                microtask_only_iterations = 0;
+                wait_for_host_io();
                 continue;
             }
 
@@ -8921,6 +8950,10 @@ impl MinimalRuntime {
                 execute_next_tick_callbacks(scope);
                 scope.perform_microtask_checkpoint();
             }
+            if crate::host_io::pump(scope) > 0 {
+                execute_next_tick_callbacks(scope);
+                scope.perform_microtask_checkpoint();
+            }
 
             uncaught::settle(scope);
             uncaught::check_all(scope)?;
@@ -8936,7 +8969,10 @@ impl MinimalRuntime {
                 let has_wait_until = crate::web_api::background_sync::has_pending_wait_until()
                     || crate::web_api::events::has_pending_wait_until();
                 let has_wait_until_timers = has_scheduled_timers && has_wait_until;
-                crate::nodejs_core::timers::has_fired_timers_for_current_thread()
+                let has_host_io = crate::host_io::has_pending(scope)
+                    && remaining_timer_drain_ms(timer_drain_started_at, timer_drain_limit_ms) > 0;
+                has_host_io
+                    || crate::nodejs_core::timers::has_fired_timers_for_current_thread()
                     || has_zero_delay_timers
                     || has_drainable_timers
                     || has_wait_until_timers
@@ -8985,12 +9021,21 @@ impl MinimalRuntime {
                     || has_zero_delay_timers
                     || has_next_ticks
                     || has_pending_immediates()
+                    // A worker may be waiting for a server on this thread.
+                    || crate::nodejs_core::http::has_pending_http_requests()
                     || crate::web_api::worker_host::WorkerHost::has_parent_messages()
                     || crate::nodejs_core::process::pump_pending_stdin_events_in_scope(
                         scope, &context,
                     ) > 0
                     || crate::nodejs_core::child_process::pump_pending_child_process_jobs(scope) > 0
                 {
+                    break;
+                }
+
+                if crate::host_io::has_pending(scope) {
+                    // One wait per turn. The outer loop pumps the servers that
+                    // may have to answer the request.
+                    wait_for_host_io();
                     break;
                 }
 
@@ -9157,12 +9202,15 @@ impl MinimalRuntime {
             // v0.3.339: Don't include has_pending_work in break condition since it's a stored value
             // that may be stale. Instead, check the actual state of timers and nextTicks.
             let has_pending_sw_fetches = sw_has_pending_intercepted_fetches(scope);
+            let has_pending_host_io = crate::host_io::has_pending(scope)
+                && remaining_timer_drain_ms(timer_drain_started_at, timer_drain_limit_ms) > 0;
             if !has_pending_next_ticks_now
                 && !has_new_timers
                 && !has_scheduled_timers
                 && !has_pending_immediates()
                 && !has_active_workers
                 && !has_pending_sw_fetches
+                && !has_pending_host_io
                 && !crate::web_api::websocket::has_pending_websocket_work()
                 && !has_pending_child
                 && !crate::nodejs_core::process::has_pending_stdin_work()
@@ -9248,6 +9296,7 @@ impl MinimalRuntime {
                         scope, &context,
                     );
                     let websocket_events = crate::web_api::websocket::pump_websocket_events(scope);
+                    let host_io_p = crate::host_io::pump(scope);
                     execute_next_tick_callbacks(scope);
                     scope.perform_microtask_checkpoint();
                     execute_fired_timers(scope);
@@ -9256,7 +9305,10 @@ impl MinimalRuntime {
                     mark_immediate_callbacks_deferred();
                     execute_next_tick_callbacks(scope);
                     scope.perform_microtask_checkpoint();
-                    (p + net_p + sock_p + fs_watch_p + stdin_p, websocket_events)
+                    (
+                        p + net_p + sock_p + fs_watch_p + stdin_p + host_io_p,
+                        websocket_events,
+                    )
                 };
                 uncaught::settle(scope);
                 uncaught::check_all(scope)?;
@@ -9281,6 +9333,7 @@ impl MinimalRuntime {
                     && !has_pending_immediates()
                     && !crate::web_api::websocket::has_pending_websocket_work()
                     && !crate::nodejs_core::process::has_pending_stdin_work()
+                    && !crate::host_io::has_pending(scope)
                 {
                     break;
                 }

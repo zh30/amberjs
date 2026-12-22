@@ -67,11 +67,12 @@ console.log('crypto.randomUUID():', crypto.randomUUID());
 
 // 6. Fetch API (真实 HTTP)
 console.log('\n--- 6. Fetch API (真实 HTTP) ---');
-let response = fetch('https://httpbin.org/json');
-console.log('HTTP 状态码:', response.status);
-console.log('响应 OK:', response.ok);
-console.log('JSON 方法:', response.json());
-console.log('文本方法:', response.text());
+fetch('https://httpbin.org/json').then(async (response) => {
+    console.log('HTTP 状态码:', response.status);
+    console.log('响应 OK:', response.ok);
+    console.log('文本方法:', await response.clone().text());
+    console.log('JSON 方法:', await response.json());
+}).catch((error) => console.log('请求失败:', error.message));
 
 // 7. 异步定时器
 console.log('\n--- 7. 异步定时器 ---');

@@ -27,7 +27,7 @@ After registration resolves with an **activated** worker (`skipWaiting` + activa
 If the activated service worker has **no** `'fetch'` listener:
 
 - Page `fetch` is **not** wrapped (`fetch` remains the G9 function identity).
-- `fetch(url)` keeps G9 behavior: **synchronous `Response` return** for the network hop (not a Promise wrapper from intercept).
+- `fetch(url)` keeps G9 behavior: the native network `fetch`, not the intercepting wrapper. Both return a Promise.
 - The request hits the network as G9 specifies.
 
 Pinned by `tests/service_worker_fetch_intercept_tests.rs` (`no_fetch_listener_keeps_g9_fetch_and_hits_network`) and by G16’s non-intercept registration tests.
@@ -39,7 +39,7 @@ These limits are part of the Stable contract:
 - **Activated + listener only.** Waiting / installed (non-activated) workers do not intercept. Unregister restores non-intercepting `fetch` when no other activated fetch-capable registration remains.
 - **No scope matching.** `registration.scope` is recorded (G16) but is **not** matched against the request URL for intercept.
 - **Cross-isolate JSON / text.** Request and response cross the worker as JSON control messages; response body is transferred as text. This is not structured clone of a live `Response` / `ReadableStream`.
-- **Intercepted `fetch` returns a Promise.** Only the no-listener path keeps G9’s sync `Response`. Callers must `Promise.resolve(fetch(...))` or `await` when a fetch listener may be present.
+- **`fetch` returns a Promise with or without a listener.** The return type does not show whether a request was intercepted.
 - **Not navigation / CORS / opaque.** No navigation preload, no CORS special-case, no opaque filtered responses as Stable behavior.
 - Double `respondWith` or missing argument throws `TypeError` in the worker. Settling to a non-Response rejects the page Promise with an ordinary `Error`.
 

@@ -215,7 +215,9 @@ mod http_tests {
         // 测试真实的 HTTP fetch
         let result = runtime.execute_code(
             &r#"
-            fetch('__URL__').status;
+            (async () => {
+                return (await fetch('__URL__')).status;
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -238,9 +240,11 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const response = fetch('__URL__');
-            const json = response.json();
-            json;
+            (async () => {
+                const response = await fetch('__URL__');
+                const json = await response.json();
+                return JSON.stringify(json);
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -266,8 +270,10 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const response = fetch('__URL__');
-            response.text();
+            (async () => {
+                const response = await fetch('__URL__');
+                return await response.text();
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -301,8 +307,10 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const response = fetch('__URL__');
-            response.ok;
+            (async () => {
+                const response = await fetch('__URL__');
+                return response.ok;
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -329,8 +337,10 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const response = fetch('__URL__');
-            response.url;
+            (async () => {
+                const response = await fetch('__URL__');
+                return response.url;
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -352,19 +362,21 @@ mod http_tests {
 
         let result = runtime.execute_code(
             r#"
-            try {
-                const response = fetch('https://invalid-url-that-does-not-exist.test xyz');
-                JSON.stringify({
-                    threw: false,
-                    ok: response.ok,
-                    status: response.status
-                });
-            } catch (error) {
-                JSON.stringify({
-                    threw: true,
-                    message: String(error && error.message ? error.message : error)
-                });
-            }
+            (async () => {
+                try {
+                    const response = await fetch('https://invalid-url-that-does-not-exist.test xyz');
+                    return JSON.stringify({
+                        threw: false,
+                        ok: response.ok,
+                        status: response.status
+                    });
+                } catch (error) {
+                    return JSON.stringify({
+                        threw: true,
+                        message: String(error && error.message ? error.message : error)
+                    });
+                }
+            })();
         "#,
         );
 
@@ -392,8 +404,10 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const response = fetch('__URL__');
-            typeof response.arrayBuffer;
+            (async () => {
+                const response = await fetch('__URL__');
+                return typeof response.arrayBuffer;
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -417,8 +431,10 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const response = fetch('__URL__');
-            typeof response.blob;
+            (async () => {
+                const response = await fetch('__URL__');
+                return typeof response.blob;
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -441,9 +457,11 @@ mod http_tests {
         let url = spawn_bytes_server();
 
         let result = runtime.execute_code(&r#"
-            const response = fetch('__URL__');
-            const blob = response.blob();
-            typeof blob === 'object' && typeof blob.size === 'number' && typeof blob.type === 'string';
+            (async () => {
+                const response = await fetch('__URL__');
+                const blob = await response.blob();
+                return typeof blob === 'object' && typeof blob.size === 'number' && typeof blob.type === 'string';
+            })();
         "#
         .replace("__URL__", &url));
 
@@ -669,11 +687,13 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const headers = new Headers({
-                'X-Amber-Trace': 'from-headers'
-            });
-            const response = fetch('__URL__', { headers });
-            response.text();
+            (async () => {
+                const headers = new Headers({
+                    'X-Amber-Trace': 'from-headers'
+                });
+                const response = await fetch('__URL__', { headers });
+                return await response.text();
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -695,12 +715,14 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const response = fetch('__URL__', {
-                headers: [
-                    ['X-Amber-Trace', 'from-array']
-                ]
-            });
-            response.text();
+            (async () => {
+                const response = await fetch('__URL__', {
+                    headers: [
+                        ['X-Amber-Trace', 'from-array']
+                    ]
+                });
+                return await response.text();
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -722,13 +744,15 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const request = new Request('__URL__', {
-                headers: new Headers({
-                    'X-Amber-Trace': 'from-request'
-                })
-            });
-            const response = fetch(request);
-            response.text();
+            (async () => {
+                const request = new Request('__URL__', {
+                    headers: new Headers({
+                        'X-Amber-Trace': 'from-request'
+                    })
+                });
+                const response = await fetch(request);
+                return await response.text();
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -1264,18 +1288,20 @@ mod http_tests {
 
         let result = runtime.execute_code(
             r#"
-            const response = new Response('created body', {
-                status: 201,
-                statusText: 'Created',
-                headers: {
-                    'Content-Type': 'text/plain',
-                    'X-Amber-Trace': 'constructor'
-                }
-            });
-            const before = response.bodyUsed;
-            const body = response.text();
-            const after = response.bodyUsed;
-            `${response.status}:${response.ok}:${response.statusText}:${response.headers.get('content-type')}:${response.headers.get('x-amber-trace')}:${before}:${body}:${after}`;
+            (async () => {
+                const response = new Response('created body', {
+                    status: 201,
+                    statusText: 'Created',
+                    headers: {
+                        'Content-Type': 'text/plain',
+                        'X-Amber-Trace': 'constructor'
+                    }
+                });
+                const before = response.bodyUsed;
+                const body = await response.text();
+                const after = response.bodyUsed;
+                return `${response.status}:${response.ok}:${response.statusText}:${response.headers.get('content-type')}:${response.headers.get('x-amber-trace')}:${before}:${body}:${after}`;
+            })();
         "#,
         );
 
@@ -1299,8 +1325,10 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const response = fetch('__URL__');
-            typeof response.statusText;
+            (async () => {
+                const response = await fetch('__URL__');
+                return typeof response.statusText;
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -1323,8 +1351,10 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const response = fetch('__URL__');
-            response.url;
+            (async () => {
+                const response = await fetch('__URL__');
+                return response.url;
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -1357,8 +1387,10 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const response = fetch('__URL__');
-            response.type;
+            (async () => {
+                const response = await fetch('__URL__');
+                return response.type;
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -1381,8 +1413,10 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const response = fetch('__URL__');
-            typeof response.headers;
+            (async () => {
+                const response = await fetch('__URL__');
+                return typeof response.headers;
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -1411,9 +1445,11 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const response = fetch('__URL__');
-            const headers = response.headers;
-            `${typeof headers.get}:${typeof headers.has}:${headers.get ? headers.get('x-amber-trace') : 'missing'}:${headers.has ? headers.has('content-type') : false}`;
+            (async () => {
+                const response = await fetch('__URL__');
+                const headers = response.headers;
+                return `${typeof headers.get}:${typeof headers.has}:${headers.get ? headers.get('x-amber-trace') : 'missing'}:${headers.has ? headers.has('content-type') : false}`;
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -1435,8 +1471,10 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const response = fetch('__URL__');
-            typeof response.clone;
+            (async () => {
+                const response = await fetch('__URL__');
+                return typeof response.clone;
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -1459,9 +1497,11 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const response = fetch('__URL__');
-            const cloned = response.clone();
-            cloned.status === response.status && cloned.ok === response.ok;
+            (async () => {
+                const response = await fetch('__URL__');
+                const cloned = response.clone();
+                return cloned.status === response.status && cloned.ok === response.ok;
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -1484,8 +1524,10 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const response = fetch('__URL__');
-            response.redirected;
+            (async () => {
+                const response = await fetch('__URL__');
+                return response.redirected;
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -1966,16 +2008,18 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const formData = new FormData();
-            formData.append('note', 'alpha');
-            formData.append('blobField', new Blob(['blob payload'], { type: 'text/plain' }), 'blob.txt');
-            formData.append('fileField', new File(['file payload'], 'file.txt', { type: 'text/custom' }));
-            formData.append('bytesField', new Blob([new Uint8Array([0, 255, 65])], { type: 'application/octet-stream' }), 'bytes.bin');
-            const response = fetch('__URL__', {
-                method: 'POST',
-                body: formData
-            });
-            response.text();
+            (async () => {
+                const formData = new FormData();
+                formData.append('note', 'alpha');
+                formData.append('blobField', new Blob(['blob payload'], { type: 'text/plain' }), 'blob.txt');
+                formData.append('fileField', new File(['file payload'], 'file.txt', { type: 'text/custom' }));
+                formData.append('bytesField', new Blob([new Uint8Array([0, 255, 65])], { type: 'application/octet-stream' }), 'bytes.bin');
+                const response = await fetch('__URL__', {
+                    method: 'POST',
+                    body: formData
+                });
+                return await response.text();
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -2001,9 +2045,11 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const request = new Request('__URL__');
-            const response = fetch(request);
-            response.status;
+            (async () => {
+                const request = new Request('__URL__');
+                const response = await fetch(request);
+                return response.status;
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -2025,9 +2071,11 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const request = new Request('__URL__');
-            const response = fetch(request);
-            response.url;
+            (async () => {
+                const request = new Request('__URL__');
+                const response = await fetch(request);
+                return response.url;
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -2050,13 +2098,15 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const request = new Request('__URL__', {
-                method: 'POST'
-            });
-            const response = fetch(request, {
-                method: 'PUT'
-            });
-            response.status;
+            (async () => {
+                const request = new Request('__URL__', {
+                    method: 'POST'
+                });
+                const response = await fetch(request, {
+                    method: 'PUT'
+                });
+                return response.status;
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -2077,10 +2127,12 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const response = fetch('__URL__', {
-                redirect: 'follow'
-            });
-            `${response.status}:${response.redirected}:${response.ok}:${response.url}:${response.text()}`;
+            (async () => {
+                const response = await fetch('__URL__', {
+                    redirect: 'follow'
+                });
+                return `${response.status}:${response.redirected}:${response.ok}:${response.url}:${await response.text()}`;
+            })();
         "#
             .replace("__URL__", &redirect_url),
         );
@@ -2103,8 +2155,10 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const response = fetch('__URL__');
-            typeof response.redirected;
+            (async () => {
+                const response = await fetch('__URL__');
+                return typeof response.redirected;
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -2127,8 +2181,10 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const response = fetch('__URL__');
-            typeof response.bodyUsed;
+            (async () => {
+                const response = await fetch('__URL__');
+                return typeof response.bodyUsed;
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -2152,18 +2208,20 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const response = fetch('__URL__');
-            const before = response.bodyUsed;
-            response.text();
-            const after = response.bodyUsed;
-            let secondRead;
-            try {
-                response.json();
-                secondRead = 'allowed';
-            } catch (error) {
-                secondRead = String(error.message || error);
-            }
-            `${before}:${after}:${secondRead.includes('already consumed')}`;
+            (async () => {
+                const response = await fetch('__URL__');
+                const before = response.bodyUsed;
+                await response.text();
+                const after = response.bodyUsed;
+                let secondRead;
+                try {
+                    await response.json();
+                    secondRead = 'allowed';
+                } catch (error) {
+                    secondRead = String(error.message || error);
+                }
+                return `${before}:${after}:${secondRead.includes('already consumed')}`;
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -2185,16 +2243,18 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const response = fetch('__URL__');
-            response.text();
-            let clonedAfterRead;
-            try {
-                response.clone();
-                clonedAfterRead = 'allowed';
-            } catch (error) {
-                clonedAfterRead = String(error.message || error);
-            }
-            clonedAfterRead.includes('already consumed');
+            (async () => {
+                const response = await fetch('__URL__');
+                await response.text();
+                let clonedAfterRead;
+                try {
+                    response.clone();
+                    clonedAfterRead = 'allowed';
+                } catch (error) {
+                    clonedAfterRead = String(error.message || error);
+                }
+                return clonedAfterRead.includes('already consumed');
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -2321,8 +2381,10 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const response = fetch('__URL__');
-            `${response.status}:${response.redirected}:${response.type}:${response.url}:${response.text().includes('Amber fixture')}`;
+            (async () => {
+                const response = await fetch('__URL__');
+                return `${response.status}:${response.redirected}:${response.type}:${response.url}:${(await response.text()).includes('Amber fixture')}`;
+            })();
         "#
             .replace("__URL__", &redirect_url),
         );
@@ -2356,8 +2418,10 @@ mod http_tests {
         let result = runtime.execute_code(
             &format!(
                 r#"
-                const response = fetch('{url}/start');
-                `${{response.status}}:${{response.redirected}}:${{response.url}}:${{response.text()}}`;
+                (async () => {{
+                    const response = await fetch('{url}/start');
+                    return `${{response.status}}:${{response.redirected}}:${{response.url}}:${{await response.text()}}`;
+                }})();
                 "#
             ),
         );
@@ -2384,8 +2448,10 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const response = fetch('__URL__', { redirect: 'manual' });
-            `${response.status}:${response.redirected}:${response.ok}:${response.headers.get('location')}`;
+            (async () => {
+                const response = await fetch('__URL__', { redirect: 'manual' });
+                return `${response.status}:${response.redirected}:${response.ok}:${response.headers.get('location')}`;
+            })();
         "#
             .replace("__URL__", &redirect_url),
         );
@@ -2412,14 +2478,16 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            let message = '';
-            try {
-                fetch('__URL__', { redirect: 'error' });
-                message = 'no-throw';
-            } catch (error) {
-                message = String(error && error.message ? error.message : error);
-            }
-            message;
+            (async () => {
+                let message = '';
+                try {
+                    await fetch('__URL__', { redirect: 'error' });
+                    message = 'no-throw';
+                } catch (error) {
+                    message = String(error && error.message ? error.message : error);
+                }
+                return message;
+            })();
         "#
             .replace("__URL__", &redirect_url),
         );
@@ -2438,19 +2506,21 @@ mod http_tests {
 
     #[test]
     #[serial_test::serial]
-    fn test_fetch_invalid_redirect_mode_throws_before_connect() {
+    fn test_fetch_invalid_redirect_mode_rejects_before_connect() {
         let mut runtime = MinimalRuntime::new().unwrap();
 
         let result = runtime.execute_code(
             r#"
-            let message = '';
-            try {
-                fetch('http://127.0.0.1:9/', { redirect: 'sideways' });
-                message = 'no-throw';
-            } catch (error) {
-                message = String(error && error.message ? error.message : error);
-            }
-            message;
+            (async () => {
+                let message = '';
+                try {
+                    await fetch('http://127.0.0.1:9/', { redirect: 'sideways' });
+                    message = 'no-throw';
+                } catch (error) {
+                    message = String(error && error.message ? error.message : error);
+                }
+                return message;
+            })();
         "#,
         );
 
@@ -2462,7 +2532,7 @@ mod http_tests {
         let output = output.trim();
         assert!(
             output.contains("Invalid redirect mode"),
-            "Expected an invalid redirect mode to throw TypeError, got: {output}"
+            "Expected an invalid redirect mode to reject with TypeError, got: {output}"
         );
     }
 
@@ -2475,9 +2545,11 @@ mod http_tests {
 
         let result = runtime.execute_code(
             &r#"
-            const request = new Request('__URL__', { redirect: 'manual' });
-            const response = fetch(request);
-            `${request.redirect}:${response.status}:${response.redirected}:${response.headers.get('location')}`;
+            (async () => {
+                const request = new Request('__URL__', { redirect: 'manual' });
+                const response = await fetch(request);
+                return `${request.redirect}:${response.status}:${response.redirected}:${response.headers.get('location')}`;
+            })();
         "#
             .replace("__URL__", &redirect_url),
         );
@@ -2514,12 +2586,14 @@ mod http_tests {
 
         let result = runtime.execute_code(&format!(
             r#"
-                const response = fetch('{url}/start', {{
-                    method: 'POST',
-                    body: 'secret',
-                    redirect: 'follow'
-                }});
-                `${{response.status}}:${{response.redirected}}:${{response.text()}}`;
+                (async () => {{
+                    const response = await fetch('{url}/start', {{
+                        method: 'POST',
+                        body: 'secret',
+                        redirect: 'follow'
+                    }});
+                    return `${{response.status}}:${{response.redirected}}:${{await response.text()}}`;
+                }})();
                 "#
         ));
 
@@ -2554,12 +2628,14 @@ mod http_tests {
 
         let result = runtime.execute_code(&format!(
             r#"
-                const response = fetch('{url}/start', {{
-                    method: 'POST',
-                    body: 'secret',
-                    redirect: 'follow'
-                }});
-                `${{response.status}}:${{response.redirected}}:${{response.text()}}`;
+                (async () => {{
+                    const response = await fetch('{url}/start', {{
+                        method: 'POST',
+                        body: 'secret',
+                        redirect: 'follow'
+                    }});
+                    return `${{response.status}}:${{response.redirected}}:${{await response.text()}}`;
+                }})();
                 "#
         ));
 
@@ -2598,11 +2674,13 @@ mod http_tests {
         let result = runtime.execute_code(
             &format!(
                 r#"
-                const response = fetch('{start}/start', {{
-                    headers: {{ Authorization: 'Bearer secret' }},
-                    redirect: 'follow'
-                }});
-                `${{response.status}}:${{response.redirected}}:${{response.url}}:${{response.text()}}`;
+                (async () => {{
+                    const response = await fetch('{start}/start', {{
+                        headers: {{ Authorization: 'Bearer secret' }},
+                        redirect: 'follow'
+                    }});
+                    return `${{response.status}}:${{response.redirected}}:${{response.url}}:${{await response.text()}}`;
+                }})();
                 "#
             ),
         );
@@ -2628,14 +2706,16 @@ mod http_tests {
 
         let result = runtime.execute_code(&format!(
             r#"
-                let message = '';
-                try {{
-                    fetch('{url}/loop');
-                    message = 'no-throw';
-                }} catch (error) {{
-                    message = String(error && error.message ? error.message : error);
-                }}
-                message;
+                (async () => {{
+                    let message = '';
+                    try {{
+                        await fetch('{url}/loop');
+                        message = 'no-throw';
+                    }} catch (error) {{
+                        message = String(error && error.message ? error.message : error);
+                    }}
+                    return message;
+                }})();
                 "#
         ));
 
@@ -2700,14 +2780,16 @@ mod http_tests {
 
         let result = runtime.execute_code(&format!(
             r#"
-                let message = '';
-                try {{
-                    const response = fetch('{url}/start');
-                    message = `no-throw:${{response.status}}:${{response.url}}`;
-                }} catch (error) {{
-                    message = String(error && error.message ? error.message : error);
-                }}
-                message;
+                (async () => {{
+                    let message = '';
+                    try {{
+                        const response = await fetch('{url}/start');
+                        message = `no-throw:${{response.status}}:${{response.url}}`;
+                    }} catch (error) {{
+                        message = String(error && error.message ? error.message : error);
+                    }}
+                    return message;
+                }})();
                 "#
         ));
 

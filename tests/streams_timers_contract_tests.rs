@@ -209,24 +209,26 @@ fn compression_rejects_an_unknown_format() {
 #[serial]
 fn fetch_response_body_stays_outside_readable_stream() {
     let output = run(r#"
-        const response = new Response('ab');
-        const body = response.body;
-        const reader = body.getReader();
-        const first = reader.read();
-        let text = '';
-        const bytes = first.value;
-        if (bytes && typeof bytes.length === 'number') {
-            for (let i = 0; i < bytes.length; i++) text += String.fromCharCode(bytes[i]);
-        }
-        let locked = '';
-        try { body.getReader(); } catch (e) { locked = e.message; }
-        [
-            body instanceof ReadableStream,
-            typeof body.pipeTo,
-            first.done,
-            text,
-            locked
-        ].join('|');
+        (async () => {
+            const response = new Response('ab');
+            const body = response.body;
+            const reader = body.getReader();
+            const first = await reader.read();
+            let text = '';
+            const bytes = first.value;
+            if (bytes && typeof bytes.length === 'number') {
+                for (let i = 0; i < bytes.length; i++) text += String.fromCharCode(bytes[i]);
+            }
+            let locked = '';
+            try { body.getReader(); } catch (e) { locked = e.message; }
+            return [
+                body instanceof ReadableStream,
+                typeof body.pipeTo,
+                first.done,
+                text,
+                locked
+            ].join('|');
+        })();
         "#);
     assert_eq!(
         output, "false|undefined|false|ab|body stream is locked",

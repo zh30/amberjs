@@ -40,7 +40,7 @@ These limits are part of the Stable contract:
 - **Not HTTP cache.** No freshness / TTL, no `Vary`, no conditional revalidation, no stale-while-revalidate.
 - **No match options.** `ignoreSearch`, `ignoreMethod`, `ignoreVary`, and CacheStorage-level `match` are not implemented (not present as Stable APIs).
 - **Request key is URL + method.** Fragments are stripped. Query strings are part of the URL string as stored; they are not normalized beyond that.
-- **Body snapshot at `put`.** The Response body is consumed into bytes for storage; later `match` reconstructs a new Response. This is not a streaming cache.
+- **Body snapshot at `put`.** The Response body is consumed into bytes for storage. The entry appears once the whole body has arrived, and a failed body rejects `put` and keeps the previous entry; later `match` reconstructs a new Response. This is not a streaming cache.
 - Rejects use ordinary `TypeError` messages (empty name, bad request, non-GET/HEAD `put`, `206`, missing fetch for `add` / `addAll`), not `DOMException` / `QuotaExceededError`.
 
 ## Non-goals

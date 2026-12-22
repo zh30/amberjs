@@ -468,9 +468,10 @@ impl AsyncTimerManager {
         let waker = Arc::new(EventLoopWaker::new());
         let waker_clone = waker.clone();
 
+        // 在调用线程上创建运行时：它需要文件描述符，不能与随后打开的 socket 竞争
+        let rt = tokio::runtime::Runtime::new().expect("Failed to create tokio runtime");
         // 创建工作线程
         let worker_thread = thread::spawn(move || {
-            let rt = tokio::runtime::Runtime::new().expect("Failed to create tokio runtime");
             let mut scheduled_timers: HashMap<u64, TimerEntry> = HashMap::new();
             let mut timer_heap: BTreeSet<(Instant, u64, u64)> = BTreeSet::new();
 
