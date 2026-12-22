@@ -16,8 +16,8 @@ fn reverse_lookup(ip: &str) -> Result<Vec<String>, String> {
 fn reverse_lookup_addr(addr: IpAddr, ip: &str) -> Result<Vec<String>, String> {
     use std::ffi::CStr;
 
-    let mut hostbuf = [0i8; libc::NI_MAXHOST as usize];
-    let mut servbuf = [0i8; 32];
+    let mut hostbuf = [0 as libc::c_char; libc::NI_MAXHOST as usize];
+    let mut servbuf = [0 as libc::c_char; 32];
 
     let rc = match addr {
         IpAddr::V4(v4) => {
