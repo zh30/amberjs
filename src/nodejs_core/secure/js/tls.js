@@ -995,6 +995,8 @@
   function createSecureContext(options) {
     const o = Object.assign({}, options || {});
     tlsPayload(o, true);
+    // Node keeps the key inside OpenSSL; this copy must not show up in logs.
+    Object.defineProperty(o, Symbol.for('nodejs.util.inspect.custom'), { value: () => 'SecureContext {}' });
     return { context: o };
   }
 

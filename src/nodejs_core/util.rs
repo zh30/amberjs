@@ -12,157 +12,26 @@ pub fn setup_util_api(
     // Create util object
     let util_obj = v8::Object::new(scope);
 
-    // inspect function
-    let inspect_func = v8::FunctionTemplate::new(
-        scope,
-        |scope: &mut v8::PinScope,
-         args: v8::FunctionCallbackArguments,
-         mut retval: v8::ReturnValue| {
-            let object = args.get(0);
-            let result = if object.is_null() {
-                "null".to_string()
-            } else if object.is_undefined() {
-                "undefined".to_string()
-            } else if object.is_string() {
-                format!(
-                    "'{}'",
-                    object.to_string(scope).unwrap().to_rust_string_lossy(scope)
-                )
-            } else if object.is_number() {
-                object
-                    .to_number(scope)
-                    .unwrap()
-                    .to_string(scope)
-                    .unwrap()
-                    .to_rust_string_lossy(scope)
-            } else if object.is_boolean() {
-                object.to_boolean(scope).is_true().to_string()
-            } else if object.is_array() {
-                let arr = v8::Local::<v8::Array>::try_from(object).unwrap();
-                format!("Array({})", arr.length())
-            } else if object.is_object() {
-                let obj = object.to_object(scope).unwrap();
-                if let Some(keys) = obj.get_own_property_names(scope, Default::default()) {
-                    let mut entries = Vec::new();
-                    for i in 0..keys.length() {
-                        if let Some(key) = keys.get_index(scope, i) {
-                            let key_str = key
-                                .to_string(scope)
-                                .map(|s| s.to_rust_string_lossy(scope))
-                                .unwrap_or_default();
-                            let value = obj
-                                .get(scope, key.into())
-                                .unwrap_or_else(|| v8::undefined(scope).into());
-                            let value_str = if value.is_string() {
-                                format!(
-                                    "'{}'",
-                                    value.to_string(scope).unwrap().to_rust_string_lossy(scope)
-                                )
-                            } else {
-                                value
-                                    .to_string(scope)
-                                    .map(|s| s.to_rust_string_lossy(scope))
-                                    .unwrap_or_else(|| "[Object]".to_string())
-                            };
-                            entries.push(format!("{}: {}", key_str, value_str));
-                        }
-                    }
-                    format!("{{ {} }}", entries.join(", "))
-                } else {
-                    "Object {}".to_string()
-                }
-            } else {
-                "[Unknown]".to_string()
-            };
-            retval.set(v8::String::new(scope, &result).unwrap().into());
-        },
-    );
-    let inspect_instance = inspect_func.get_function(scope).unwrap();
+    // console.* uses the same formatter; see `inspect.rs`.
+    let inspect_instance = super::inspect::inspect_function(scope)
+        .ok_or_else(|| anyhow::anyhow!("Failed to create util.inspect"))?;
     let inspect_key = v8::String::new(scope, "inspect").unwrap();
     util_obj.set(scope, inspect_key.into(), inspect_instance.into());
 
-    // format function
-    let format_func = v8::FunctionTemplate::new(
-        scope,
-        |scope: &mut v8::PinScope,
-         args: v8::FunctionCallbackArguments,
-         mut retval: v8::ReturnValue| {
-            let format_str = args
-                .get(0)
-                .to_string(scope)
-                .map(|s| s.to_rust_string_lossy(scope))
-                .unwrap_or_default();
-            let mut result = String::new();
-            let mut arg_index = 1;
-            let mut i = 0;
-            while i < format_str.len() {
-                if format_str.chars().nth(i) == Some('%') && i + 1 < format_str.len() {
-                    let format_char = format_str.chars().nth(i + 1).unwrap();
-                    match format_char {
-                        's' | 'd' | 'i' | 'f' => {
-                            if arg_index < args.length() {
-                                let arg = args.get(arg_index);
-                                let arg_str = if arg.is_string() {
-                                    arg.to_string(scope).unwrap().to_rust_string_lossy(scope)
-                                } else if arg.is_number() {
-                                    arg.to_number(scope)
-                                        .unwrap()
-                                        .to_string(scope)
-                                        .unwrap()
-                                        .to_rust_string_lossy(scope)
-                                } else if arg.is_boolean() {
-                                    arg.to_boolean(scope).is_true().to_string()
-                                } else if arg.is_null() {
-                                    "null".to_string()
-                                } else if arg.is_undefined() {
-                                    "undefined".to_string()
-                                } else {
-                                    "[Object]".to_string()
-                                };
-                                result.push_str(&arg_str);
-                                arg_index += 1;
-                            }
-                            i += 2;
-                        }
-                        'j' => {
-                            result.push_str("[Object]");
-                            arg_index += 1;
-                            i += 2;
-                        }
-                        '%' => {
-                            result.push('%');
-                            i += 2;
-                        }
-                        _ => {
-                            result.push(format_char);
-                            i += 1;
-                        }
-                    }
-                } else {
-                    result.push(format_str.chars().nth(i).unwrap());
-                    i += 1;
-                }
-            }
-            // Add remaining arguments
-            while arg_index < args.length() {
-                if !result.is_empty() {
-                    result.push(' ');
-                }
-                result.push_str(
-                    &args
-                        .get(arg_index)
-                        .to_string(scope)
-                        .unwrap()
-                        .to_rust_string_lossy(scope),
-                );
-                arg_index += 1;
-            }
-            retval.set(v8::String::new(scope, &result).unwrap().into());
-        },
-    );
-    let format_instance = format_func.get_function(scope).unwrap();
+    let format_instance = v8::Function::new(scope, super::inspect::format_callback)
+        .ok_or_else(|| anyhow::anyhow!("Failed to create util.format"))?;
     let format_key = v8::String::new(scope, "format").unwrap();
     util_obj.set(scope, format_key.into(), format_instance.into());
+
+    let format_with_options_instance =
+        v8::Function::new(scope, super::inspect::format_with_options_callback)
+            .ok_or_else(|| anyhow::anyhow!("Failed to create util.formatWithOptions"))?;
+    let format_with_options_key = v8::String::new(scope, "formatWithOptions").unwrap();
+    util_obj.set(
+        scope,
+        format_with_options_key.into(),
+        format_with_options_instance.into(),
+    );
 
     // types object
     let types_obj = v8::Object::new(scope);

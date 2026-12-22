@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Uncaught exceptions exit 1**: an exception thrown in a timer, `setImmediate`, `process.nextTick`, `queueMicrotask`, or a callback the event loop delivers (including an unhandled `EventEmitter` `'error'`) now stops the script, prints the position and stack to stderr, and exits 1. It used to be dropped with exit code 0. `amber run --timeout` firing inside such a callback also exits 1.
 - **`process.exitCode`**: honored by `amber run`, `amber eval`, `amber compile` binaries, and `process.exit()`. It starts as `undefined` and rejects invalid values like Node.
 - **Errors that used to be dropped**: destroying a TLS socket no longer resets its peer, and a burst of `setTimeout` calls no longer fails with `timer command queue is full`.
+- **`console` and `util.inspect` output**: `console.log` and the other printing methods show objects, arrays, `Map`, `Set`, symbols, `-0`, cycles, and errors as Node 22 does instead of `[object Object]`, and apply `%s %d %i %f %j %o %O %c`. `console` (main thread and workers), `util.inspect`, `util.format`, and the new `util.formatWithOptions` share one implementation. Crypto objects leave their key material out of this output.
 
 ### Added
 

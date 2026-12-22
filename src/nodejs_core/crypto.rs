@@ -1165,6 +1165,7 @@ fn create_hmac_callback(
     if !key_arg.is_undefined() {
         let key_key = v8::String::new(scope, "_key").unwrap();
         hmac_obj.set(scope, key_key.into(), key_arg);
+        super::inspect::conceal(scope, hmac_obj, "_key");
     }
 
     let hmac_instance = StreamingHmac::new(&algorithm, &key_bytes).unwrap();
@@ -1693,6 +1694,7 @@ fn create_cipher_callback(
         }
     }
     cipher_obj.set(scope, key_key.into(), key_buffer.into());
+    super::inspect::conceal(scope, cipher_obj, "_key");
 
     let iv_key: _ = v8::String::new(scope, "_iv").unwrap();
     // 只在有 IV 数据时才创建和设置 IV 缓冲区
@@ -1854,6 +1856,7 @@ fn create_decipher_callback(
         }
     }
     decipher_obj.set(scope, key_key.into(), key_buffer.into());
+    super::inspect::conceal(scope, decipher_obj, "_key");
 
     let iv_key: _ = v8::String::new(scope, "_iv").unwrap();
     // 只在有 IV 数据时才创建和设置 IV 缓冲区
@@ -2038,6 +2041,7 @@ fn create_cipheriv_callback(
         }
     }
     cipher_obj.set(scope, key_key.into(), key_buffer.into());
+    super::inspect::conceal(scope, cipher_obj, "_key");
 
     // 保存 IV
     let iv_key: _ = v8::String::new(scope, "_iv").unwrap();
@@ -2215,6 +2219,7 @@ fn create_decipheriv_callback(
         }
     }
     decipher_obj.set(scope, key_key.into(), key_buffer.into());
+    super::inspect::conceal(scope, decipher_obj, "_key");
 
     // 保存 IV
     let iv_key: _ = v8::String::new(scope, "_iv").unwrap();

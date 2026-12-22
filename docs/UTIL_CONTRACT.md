@@ -12,8 +12,10 @@ The rest of `src/nodejs_core/` stays Preview except surfaces with their own Stab
 
 | Call | Behavior |
 | :--- | :--- |
-| `format(fmt, ...args)` | Substitutes `%s`, `%d`, `%i`, and `%f` from following arguments (string / number / boolean / null / undefined stringified; other values become `"[Object]"`). `%%` becomes a single `%`. `%j` appends the literal `"[Object]"` and consumes one argument. Remaining arguments after the format string are appended, separated by spaces. |
-| `inspect(value)` | Returns a string. `null` → `"null"`, `undefined` → `"undefined"`, strings are single-quoted, numbers and booleans are their usual string forms, arrays are `"Array(n)"` (elements are not expanded), plain objects are `"{ k: v, ... }"` from own enumerable keys (string values quoted; nested objects are not deeply inspected). Options (`depth`, `colors`, `showHidden`, and the rest) are ignored when present. |
+| `format(fmt, ...args)` | Node 22 `util.format`. `%s`, `%d`, `%i`, `%f`, `%j`, `%o`, `%O`, `%c` (consumes its argument, prints nothing), and `%%`. A specifier without an argument stays in the text. Remaining arguments are appended, separated by spaces: strings as they are, everything else through `inspect`. |
+| `formatWithOptions(options, fmt, ...args)` | `format` with `inspect` options. A non-object `options` throws `ERR_INVALID_ARG_TYPE`. |
+| `inspect(value[, options])` | Node 22 `util.inspect`, including the legacy `(value, showHidden, depth, colors)` form. Expands objects, arrays, `Map`, `Set`, typed arrays, class instances, boxed primitives, errors (with `cause`), promises, and proxies; marks cycles with `<ref *1>` / `[Circular *1]`; prints `-0` and symbols as Node does. Options: `depth`, `colors`, `showHidden`, `customInspect`, `showProxy`, `maxArrayLength`, `maxStringLength`, `breakLength`, `compact`, `sorted`, `getters`, `numericSeparator`. |
+| `inspect.custom` / `inspect.defaultOptions` | `Symbol.for('nodejs.util.inspect.custom')`, and the defaults that `inspect` and `console` use. |
 | `promisify(fn)` | Returns a function that returns a `Promise`. The wrapped call appends a Node-style `(err, ...values)` callback. Rejection uses `err`. Resolution uses `values[0]` when there is at most one value, otherwise the `values` array. A non-function throws `TypeError` whose message contains `must be of type function`. |
 | `promisify.custom` | The symbol `Symbol.for('nodejs.util.promisify.custom')`. When `fn[promisify.custom]` is set, `promisify(fn)` returns that value. |
 | `callbackify(asyncFn)` | Returns a function whose last argument must be a callback `(err, value)`. Settling the promise calls `cb(null, ret)` or `cb(rej)`. A non-function original, or a call whose last argument is not a function, throws `TypeError`. |
@@ -45,15 +47,20 @@ These are real behaviors of the Stable surface, not cover for missing APIs:
 
 - `isArrayBuffer` does **not** treat `SharedArrayBuffer` as an `ArrayBuffer` (use `isAnyArrayBuffer`).
 - `isArrayBuffer` / `isRegExp` use V8 type tags, not duck-typing (`{ buffer: … }` / `{ test() {} }` stay `false`).
-- Shallow `inspect` does not honor `depth`, colors, or custom inspect symbols.
+- `inspect.colors` and `inspect.styles` are not provided; `colors: true` uses Node's default palette.
+- Coloured or very long error stacks print every frame: Node greys out internal frames and collapses repeated ones.
+- Amber's own classes (`Headers`, `Response`, `URL`, `Blob`, crypto and socket objects, …) print the fields Amber gives them, which are not Node's. Key material held by crypto objects is left out, even with `showHidden`.
+- Nesting deeper than the native stack budget prints `[Object: Inspection interrupted prematurely. Maximum call stack size exceeded.]`, as Node does, at a different depth.
 
 ## Non-goals
 
 - Full Node `util` (`parseArgs`, `styleText`, `transferableAbortController`, `TextEncoder` / `TextDecoder` re-exports, and the rest).
-- Deep `inspect` with `depth`, custom inspect symbols, or colored output.
 - `deprecate` and `debuglog` (present for experiments; not pinned here).
-- Matching every Node format specifier or inspect edge case.
 - Every other `util.types.*` helper beyond the Stable members table above.
+
+## Console
+
+`console.log`, `info`, `debug`, `warn`, `error`, `trace`, `assert`, and `dir` format their arguments with this same implementation, on the main thread and in workers. `console` never colors its output. `console.table`, `time*`, `count*`, and `group*` keep Amber's own text.
 
 ## Reachability
 
@@ -63,6 +70,7 @@ The CLI `amber` binary installs `globalThis.util` from `src/runtime_minimal.rs` 
 
 ```bash
 cargo test --test util_contract_tests -- --test-threads=1
+cargo test --test console_format_tests
 ```
 
-CI runs that command as `node util Stable contract`.
+CI runs the first command as `node util Stable contract`. `console_format_tests` compares CLI output with output recorded from Node 22 (`tests/fixtures/console_format/`).

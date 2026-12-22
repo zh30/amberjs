@@ -11599,6 +11599,7 @@ impl MinimalRuntime {
                 let key_key = v8::String::new(scope, "_privateKey").unwrap();
                 let key_val = v8::String::new(scope, &private_key).unwrap();
                 sign_obj.set(scope, key_key.into(), key_val.into());
+                crate::nodejs_core::inspect::conceal(scope, sign_obj, "_privateKey");
 
                 // Store data buffer
                 let data_key = v8::String::new(scope, "_data").unwrap();
@@ -14667,6 +14668,7 @@ impl MinimalRuntime {
                 let private_key_key = v8::String::new(scope, "privateKey").unwrap();
                 let private_key_val = v8::String::new(scope, &private_key_hex).unwrap().into();
                 ecdh_obj.set(scope, private_key_key.into(), private_key_val);
+                crate::nodejs_core::inspect::conceal(scope, ecdh_obj, "privateKey");
 
                 let public_key_key = v8::String::new(scope, "publicKey").unwrap();
                 let public_key_val = v8::String::new(scope, &public_key_hex).unwrap().into();
@@ -15133,6 +15135,7 @@ impl MinimalRuntime {
                 let pem_key_val = v8::String::new(scope, &pem_key).unwrap().into();
                 let pem_key_prop = v8::String::new(scope, "pem").unwrap().into();
                 private_key_obj.set(scope, pem_key_prop, pem_key_val);
+                crate::nodejs_core::inspect::conceal(scope, private_key_obj, "pem");
 
                 // Create export method for PrivateKey
                 let export_fn_opt = v8::Function::new(
@@ -15600,6 +15603,7 @@ impl MinimalRuntime {
                 let pem_key_val = v8::String::new(scope, &key_base64).unwrap().into();
                 let pem_key_prop = v8::String::new(scope, "pem").unwrap().into();
                 secret_key_obj.set(scope, pem_key_prop, pem_key_val);
+                crate::nodejs_core::inspect::conceal(scope, secret_key_obj, "pem");
 
                 // Export method
                 let export_fn_opt = v8::Function::new(

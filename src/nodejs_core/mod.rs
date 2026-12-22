@@ -20,6 +20,7 @@ pub mod fs_watch; // G64: fs.watch / watchFile (notify + poll)
 pub mod http;
 pub mod http2;
 pub mod https;
+pub mod inspect;
 pub mod net;
 pub mod os;
 pub mod path;
