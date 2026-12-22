@@ -1,7 +1,7 @@
 # Not submitted to microsoft/winget-pkgs, so `winget install` does not work.
 # InstallerSha256 is a placeholder; fill it from the release zip before submitting.
 PackageIdentifier: zh30.amber
-PackageVersion: 1.17.0
+PackageVersion: 1.18.0
 PackageName: Amber
 Publisher: Henry Zhang
 License: MIT
@@ -10,7 +10,7 @@ PackageUrl: https://github.com/zh30/amberjs
 InstallerType: zip
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/zh30/amberjs/releases/download/v1.17.0/amber-v1.17.0-x86_64-pc-windows-msvc.zip
+    InstallerUrl: https://github.com/zh30/amberjs/releases/download/v1.18.0/amber-v1.18.0-x86_64-pc-windows-msvc.zip
     InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
     NestedInstallerType: portable
     NestedInstallerFiles:
