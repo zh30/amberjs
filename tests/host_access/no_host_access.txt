@@ -295,6 +295,7 @@ process.abort
 process.cpuUsage
 process.cwd
 process.exit
+process.exitCode
 process.getMaxListeners
 process.hrtime
 process.hrtime.bigint
