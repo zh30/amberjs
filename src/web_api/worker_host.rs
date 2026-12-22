@@ -300,6 +300,7 @@ fn run_worker_thread(
     // Independent isolate lifetime for this OS thread.
     crate::initialize_v8()?;
     let mut isolate = v8::Isolate::new(Default::default());
+    crate::heap_limit::install_handlers(&mut isolate);
     *isolate_handle_slot.lock().unwrap() = Some(isolate.thread_safe_handle());
 
     WORKER_THREAD_CHANNEL.with(|cell| {

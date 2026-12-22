@@ -42,6 +42,7 @@ pub mod performance_reporter;
 pub mod agent; // Tool export, JSON-RPC session, MCP stdio
 pub mod engine_shims; // legacy-regexp accessors + native-source mask for host polyfills
 pub mod event_loop;
+pub mod heap_limit; // Process-wide V8 heap limit (`--max-memory`)
 pub mod https_serve; // `amber serve` / `amber serve --https` HTTP/1.1 framing (G41 / G7)
 pub mod isolate_prewarmer; // Modern Isolate pre-warming and pool system
 pub mod mcp; // Official Model Context Protocol (MCP) Server & Client
@@ -332,6 +333,9 @@ pub fn initialize_v8() -> Result<()> {
         }
         if let Ok(extra) = std::env::var("AMBER_V8_FLAGS") {
             v8_flags.push(extra);
+        }
+        if let Some(limit) = heap_limit::v8_flags() {
+            v8_flags.push(limit);
         }
         let v8_flags_str: _ = v8_flags.join(" ");
         v8::V8::set_flags_from_string(&v8_flags_str);

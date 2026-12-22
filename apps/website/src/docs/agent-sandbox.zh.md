@@ -74,7 +74,7 @@ amber run --seed 42 --freeze-time 2026-01-01T00:00:00Z agent.js
 amber run --timeout 5000 --max-memory 256 tool.js
 ```
 
-`--timeout` 在指定毫秒数后终止脚本，`--max-memory` 以 MB 为单位限制 isolate 堆大小。
+`--timeout` 在指定毫秒数后终止脚本，`--max-memory` 以 MB 为单位限制每个 isolate 的 JavaScript 堆大小，达到上限时进程报错退出。V8 堆以外的内存（如 `ArrayBuffer` 的内容）不计入，子进程也不继承该限制。
 
 ## 它不是什么
 

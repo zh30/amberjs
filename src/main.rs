@@ -106,7 +106,7 @@ struct PermissionCliOptions {
     /// Maximum script execution time in milliseconds before watchdog termination
     #[arg(long = "timeout", value_name = "MILLISECONDS")]
     timeout: Option<u64>,
-    /// Maximum isolate heap memory in megabytes
+    /// Maximum JavaScript heap per isolate in megabytes (excludes ArrayBuffer and other native memory)
     #[arg(long = "max-memory", value_name = "MB")]
     max_memory: Option<usize>,
     /// Path to an import map JSON file for bare specifier remapping
@@ -749,6 +749,10 @@ fn apply_permission_cli_options(options: &PermissionCliOptions) -> Result<()> {
     use amberjs::permissions::{
         global_resource_broker, PermissionAction, PermissionKind, ResourceBroker, ResourceId,
     };
+
+    if let Some(megabytes) = options.max_memory {
+        amberjs::heap_limit::set_max_heap_mb(megabytes)?;
+    }
 
     let mut broker = global_resource_broker()
         .write()
@@ -5119,13 +5123,8 @@ fn main() -> Result<()> {
                 let startup_t0 = Instant::now();
                 startup_mark(startup_t0, "cli_ready");
                 amberjs::v8_snapshot::enable_startup_snapshot_for_cli();
-                let mut runtime = if let Some(mem_mb) = permissions.max_memory {
-                    amberjs::runtime_minimal::MinimalRuntime::with_memory_limit(mem_mb)
-                        .expect("Failed to create runtime with memory limit")
-                } else {
-                    amberjs::runtime_minimal::MinimalRuntime::new()
-                        .expect("Failed to create runtime")
-                };
+                let mut runtime = amberjs::runtime_minimal::MinimalRuntime::new()
+                    .expect("Failed to create runtime");
                 startup_mark(startup_t0, "runtime_created");
                 runtime.set_process_argv(build_process_argv(&file, &args));
                 runtime.set_main_module_path(&file);
@@ -5912,10 +5911,10 @@ fn main() -> Result<()> {
             check_network_listen_permission(&bind_target)?;
 
             if https {
-                return run_https_serve(&permissions, file, port, &host, cert, key);
+                return run_https_serve(file, port, &host, cert, key);
             }
 
-            return run_http_serve(&permissions, file, port, &host);
+            return run_http_serve(file, port, &host);
         }
         Some(Command::Init { permissions, name }) => {
             apply_permission_cli_options(&permissions)?;
@@ -6711,12 +6710,7 @@ fn serve_cli_exit(err: impl std::fmt::Display) -> ! {
 }
 
 /// Plain `amber serve` (no `--https`) — cleartext HTTP/1.1 health / fetch handler.
-fn run_http_serve(
-    permissions: &PermissionCliOptions,
-    file: Option<PathBuf>,
-    port: u16,
-    host: &str,
-) -> Result<()> {
+fn run_http_serve(file: Option<PathBuf>, port: u16, host: &str) -> Result<()> {
     let effective_file = if let Some(path) = file {
         Some(path)
     } else {
@@ -6742,11 +6736,7 @@ fn run_http_serve(
                 err.to_string(),
             )),
         };
-        let runtime = match permissions.max_memory {
-            Some(mem_mb) => amberjs::runtime_minimal::MinimalRuntime::with_memory_limit(mem_mb),
-            None => amberjs::runtime_minimal::MinimalRuntime::new(),
-        };
-        let mut runtime = match runtime {
+        let mut runtime = match amberjs::runtime_minimal::MinimalRuntime::new() {
             Ok(runtime) => runtime,
             Err(err) => serve_cli_exit(amberjs::https_serve::ServeHttpsError::Script(
                 err.to_string(),
@@ -6826,7 +6816,6 @@ fn run_http_serve(
 }
 
 fn run_https_serve(
-    permissions: &PermissionCliOptions,
     file: Option<PathBuf>,
     port: u16,
     host: &str,
@@ -6872,11 +6861,7 @@ fn run_https_serve(
                 err.to_string(),
             )),
         };
-        let runtime = match permissions.max_memory {
-            Some(mem_mb) => amberjs::runtime_minimal::MinimalRuntime::with_memory_limit(mem_mb),
-            None => amberjs::runtime_minimal::MinimalRuntime::new(),
-        };
-        let mut runtime = match runtime {
+        let mut runtime = match amberjs::runtime_minimal::MinimalRuntime::new() {
             Ok(runtime) => runtime,
             Err(err) => serve_cli_exit(amberjs::https_serve::ServeHttpsError::Script(
                 err.to_string(),

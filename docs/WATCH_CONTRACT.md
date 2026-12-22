@@ -73,7 +73,7 @@ A notify rescan/overflow with no concrete paths emits one `modified` event for t
 
 - Not in-place HMR. No module accept/dispose, no preserved isolate state, no browser script injection. `amber serve` is unrelated.
 - The entry or test run is not interrupted. A script that stays inside the runtime (listening HTTP server, pending timers) is not restarted when a file changes, because the watch loop waits for that execution to return.
-- `--workers`, `--timeout`, and `--max-memory` are not applied to watch re-executions. `amber run --inspect` / `--inspect-brk` cannot be combined with `--watch`; the process exits before watch starts.
+- `--workers` and `--timeout` are not applied to watch re-executions. `--max-memory` is applied, and a run that reaches the limit ends the watch process ([`MAX_MEMORY.md`](MAX_MEMORY.md)). `amber run --inspect` / `--inspect-brk` cannot be combined with `--watch`; the process exits before watch starts.
 - A `package.json` script name (`amber run --watch <script>`) runs that shell script once and does not enter watch mode.
 - Test watch does not rediscover files added after startup. If discovery finds nothing, the built-in snippet suite runs and `--watch` is not entered.
 - Rename labels follow the OS notify backend. Clients must reload on every `change_type`.
