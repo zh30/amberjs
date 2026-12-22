@@ -1,6 +1,6 @@
 //! Stable G35 Service Worker fetch intercept (`FetchEvent.respondWith`) contract pins.
-//! See `docs/SW_FETCH_CONTRACT.md`. G16 stays registration-only; G9 sync Response when
-//! there is no fetch listener.
+//! See `docs/SW_FETCH_CONTRACT.md`. G16 stays registration-only; `fetch` keeps its
+//! G9 identity when there is no fetch listener.
 
 use amberjs::runtime_minimal::MinimalRuntime;
 use serial_test::serial;
@@ -129,22 +129,18 @@ fn run_script(script: &str) -> std::process::Output {
 fn amber_run_drains_initial_worker_message_microtasks() {
     let server = tiny_http::Server::http("127.0.0.1:0").expect("bind rendezvous");
     let url = format!("http://{}", server.server_addr());
-    // The worker posts before calling /worker. Release the page's synchronous
-    // /page fetch only once that frame is queued, before the first loop turn.
+    let flag_dir = tempfile::tempdir().unwrap();
+    let flag = flag_dir.path().join("worker-posted");
+    let flag_path = flag.to_string_lossy().into_owned();
+    // The worker posts before calling /worker. The page spins on this file, so its
+    // first loop turn starts only once that frame is queued.
     let rendezvous = thread::spawn(move || {
-        let mut requests = Vec::new();
-        for _ in 0..2 {
-            requests.push(
-                server
-                    .recv_timeout(Duration::from_secs(5))
-                    .expect("receive rendezvous")
-                    .expect("page and worker must both reach rendezvous"),
-            );
-        }
-        assert_ne!(requests[0].url(), requests[1].url());
-        for request in requests {
-            request.respond(tiny_http::Response::empty(204)).unwrap();
-        }
+        let request = server
+            .recv_timeout(Duration::from_secs(5))
+            .expect("receive rendezvous")
+            .expect("the worker must reach rendezvous");
+        fs::write(&flag, "posted").unwrap();
+        request.respond(tiny_http::Response::empty(204)).unwrap();
     });
     let output = run_script(
         &r#"
@@ -160,10 +156,15 @@ fn amber_run_drains_initial_worker_message_microtasks() {
             console.log('worker reaction:' + message);
           });
         });
-        if (fetch('__URL__/page').status !== 204) throw new Error('rendezvous failed');
+        const { existsSync } = require('fs');
+        const deadline = Date.now() + 5000;
+        while (!existsSync('__FLAG__')) {
+          if (Date.now() > deadline) throw new Error('rendezvous failed');
+        }
         console.log('startup message queued');
         "#
-        .replace("__URL__", &url),
+        .replace("__URL__", &url)
+        .replace("__FLAG__", &flag_path),
     );
     rendezvous.join().expect("rendezvous server");
     assert!(
@@ -223,9 +224,8 @@ fn respond_with_supplies_response_and_skips_network() {
         navigator.serviceWorker.register(swUrl).then((reg) => {
           registration = reg;
           const wrapped = fetch !== fetchBefore;
-          return Promise.resolve(fetch('__URL__')).then((response) => {
-            const body = typeof response.text === 'function' ? response.text() : String(response);
-            const text = typeof body === 'string' ? body : String(body);
+          return fetch('__URL__').then(async (response) => {
+            const text = await response.text();
             const header = response.headers && typeof response.headers.get === 'function'
               ? response.headers.get('x-sw')
               : '';
@@ -285,9 +285,8 @@ fn respond_with_caches_match() {
           }));
         }).then(() => navigator.serviceWorker.register(swUrl)).then((reg) => {
           registration = reg;
-          return Promise.resolve(fetch('https://example.test/sw-cached')).then((response) => {
-            const body = typeof response.text === 'function' ? response.text() : String(response);
-            const text = typeof body === 'string' ? body : String(body);
+          return fetch('https://example.test/sw-cached').then(async (response) => {
+            const text = await response.text();
             clearTimeout(timer);
             globalThis.__amberSwFetchResult = text;
             return reg.unregister();
@@ -323,12 +322,11 @@ fn no_fetch_listener_keeps_g9_fetch_and_hits_network() {
           globalThis.__amberSwFetchResult = 'timeout';
           if (registration) registration.unregister();
         }, 2000);
-        navigator.serviceWorker.register(swUrl).then((reg) => {
+        navigator.serviceWorker.register(swUrl).then(async (reg) => {
           registration = reg;
           const same = fetch === fetchBefore;
-          const response = fetch('__URL__');
-          const body = typeof response.text === 'function' ? response.text() : String(response);
-          const text = typeof body === 'string' ? body : String(body);
+          const response = await fetch('__URL__');
+          const text = await response.text();
           clearTimeout(timer);
           globalThis.__amberSwFetchResult = [text, String(same)].join('|');
           return reg.unregister();
@@ -370,9 +368,8 @@ fn fetch_listener_without_respond_with_falls_through_to_network() {
         }, 2000);
         navigator.serviceWorker.register(swUrl).then((reg) => {
           registration = reg;
-          return Promise.resolve(fetch('__URL__')).then((response) => {
-            const body = typeof response.text === 'function' ? response.text() : String(response);
-            const text = typeof body === 'string' ? body : String(body);
+          return fetch('__URL__').then(async (response) => {
+            const text = await response.text();
             clearTimeout(timer);
             globalThis.__amberSwFetchResult = text;
             return reg.unregister();
@@ -459,15 +456,14 @@ fn waiting_worker_does_not_intercept_fetch() {
           globalThis.__amberSwFetchResult = 'timeout';
           if (registration) registration.unregister();
         }, 2000);
-        navigator.serviceWorker.register(swUrl).then((reg) => {
+        navigator.serviceWorker.register(swUrl).then(async (reg) => {
           registration = reg;
           const state = reg.waiting && reg.waiting.state
             ? reg.waiting.state
             : (reg.active && reg.active.state) || 'none';
           const same = fetch === fetchBefore;
-          const response = fetch('__URL__');
-          const body = typeof response.text === 'function' ? response.text() : String(response);
-          const text = typeof body === 'string' ? body : String(body);
+          const response = await fetch('__URL__');
+          const text = await response.text();
           clearTimeout(timer);
           globalThis.__amberSwFetchResult = [text, String(same), state].join('|');
           return reg.unregister();
@@ -518,9 +514,8 @@ fn scope_is_not_matched_for_intercept() {
         // Scope is recorded (G16) but must not gate intercept against the request URL.
         navigator.serviceWorker.register(swUrl, { scope: '/only-this-scope/' }).then((reg) => {
           registration = reg;
-          return Promise.resolve(fetch('https://example.test/outside-scope')).then((response) => {
-            const body = typeof response.text === 'function' ? response.text() : String(response);
-            const text = typeof body === 'string' ? body : String(body);
+          return fetch('https://example.test/outside-scope').then(async (response) => {
+            const text = await response.text();
             clearTimeout(timer);
             globalThis.__amberSwFetchResult = [text, reg.scope].join('|');
             return reg.unregister();
@@ -560,9 +555,8 @@ fn intercepted_fetch_returns_a_promise() {
           registration = reg;
           const value = fetch('https://example.test/promise-pin');
           const isPromise = !!value && typeof value.then === 'function';
-          return Promise.resolve(value).then((response) => {
-            const body = typeof response.text === 'function' ? response.text() : String(response);
-            const text = typeof body === 'string' ? body : String(body);
+          return value.then(async (response) => {
+            const text = await response.text();
             clearTimeout(timer);
             globalThis.__amberSwFetchResult = [String(isPromise), text].join('|');
             return reg.unregister();
@@ -604,9 +598,8 @@ fn respond_with_transfers_json_text_body_across_isolate() {
         }, 2000);
         navigator.serviceWorker.register(swUrl).then((reg) => {
           registration = reg;
-          return Promise.resolve(fetch('https://example.test/json-cross')).then((response) => {
-            const body = typeof response.text === 'function' ? response.text() : String(response);
-            const text = typeof body === 'string' ? body : String(body);
+          return fetch('https://example.test/json-cross').then(async (response) => {
+            const text = await response.text();
             const header = response.headers && typeof response.headers.get === 'function'
               ? response.headers.get('x-cross')
               : '';
@@ -632,4 +625,44 @@ fn respond_with_transfers_json_text_body_across_isolate() {
         read_result(&mut runtime),
         "text-cross|https://example.test/json-cross|1|string"
     );
+}
+
+#[test]
+#[serial]
+fn respond_with_can_forward_a_network_response() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let url = spawn_http("from-origin", Arc::clone(&hits));
+    let mut runtime = runtime();
+    exec(
+        &mut runtime,
+        &r#"
+        globalThis.__amberSwFetchResult = 'pending';
+        const source = [
+          "self.addEventListener('install', () => { self.skipWaiting(); });",
+          "self.addEventListener('activate', () => { self.clients.claim(); });",
+          "self.addEventListener('fetch', (event) => {",
+          "  event.respondWith(event.request.url.endsWith('/used')",
+          "    ? Promise.resolve(new Response('x')).then(async (r) => { await r.text(); return r; })",
+          "    : fetch('__URL__'));",
+          "});"
+        ].join('\n');
+        navigator.serviceWorker.register('data:text/javascript,' + encodeURIComponent(source)).then(async (reg) => {
+          try {
+            const response = await fetch('https://example.test/forwarded');
+            const used = await fetch('https://example.test/used').catch((error) => error.message);
+            globalThis.__amberSwFetchResult = [await response.text(), response.status, used].join('|');
+          } finally {
+            await reg.unregister();
+          }
+        }).catch((err) => {
+          globalThis.__amberSwFetchResult = 'error:' + String(err && err.message || err);
+        });
+        "#
+        .replace("__URL__", &url),
+    );
+    assert_eq!(
+        read_result(&mut runtime),
+        "from-origin|200|Response body already consumed"
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
 }

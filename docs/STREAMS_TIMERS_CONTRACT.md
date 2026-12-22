@@ -4,7 +4,7 @@ This is the user-facing contract for the Stable subset of Web streams, `Compress
 
 These globals are reachable from `amber run` / `amber eval`. The rest of `src/web_api/` stays Preview. This is not the WHATWG Streams, Compression Streams, HTML timers, or Performance Timeline standards.
 
-`fetch`'s `response.body` is unchanged. It is the pull reader in [`docs/FETCH_CONTRACT.md`](FETCH_CONTRACT.md). It is not `instanceof ReadableStream`, it has no `pipeTo`, and a second `getReader()` throws `body stream is locked`. `read()` on that reader returns `{ done, value }` synchronously.
+`fetch`'s `response.body` is the pull reader in [`docs/FETCH_CONTRACT.md`](FETCH_CONTRACT.md). It is not `instanceof ReadableStream`, it has no `pipeTo`, and a second `getReader()` throws `body stream is locked`. `read()` on that reader returns a Promise of `{ done, value }`.
 
 ## ReadableStream
 

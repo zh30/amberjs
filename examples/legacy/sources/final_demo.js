@@ -32,7 +32,10 @@ try {
     console.log('URL.host: error', error);
 }
 console.log('crypto.randomUUID():', crypto.randomUUID());
-console.log('fetch 状态:', fetch('https://httpbin.org/json').status);
+fetch('https://httpbin.org/json').then(
+    (response) => console.log('fetch 状态:', response.status),
+    (error) => console.log('fetch 失败:', error.message)
+);
 console.log();
 
 // 3. 成就总结

@@ -238,38 +238,29 @@ globalThis.__amber_before_user_message = function(data) {
           });
           return;
         }
-        let body = '';
-        try {
-          if (typeof response.text === 'function') {
-            const text = response.text();
-            body = typeof text === 'string' ? text : String(text);
-          }
-        } catch (err) {
-          parentPort.postMessage({
-            __amberSw: 'fetchError',
-            id: fetchId,
-            message: err && err.message ? String(err.message) : String(err)
-          });
-          return;
-        }
+        // Read the head now and the body, which may still be downloading, after.
         const headers = [];
         if (response.headers && typeof response.headers.forEach === 'function') {
           response.headers.forEach(function(value, name) {
             headers.push([String(name), String(value)]);
           });
         }
-        parentPort.postMessage({
-          __amberSw: 'fetchResponse',
-          id: fetchId,
-          status: typeof response.status === 'number' ? response.status : 200,
-          statusText: response.statusText != null ? String(response.statusText) : '',
-          url: response.url != null ? String(response.url) : request.url,
-          ok: response.ok !== false,
-          type: response.type != null ? String(response.type) : 'default',
-          headers: headers,
-          body: body
+        const text = typeof response.text === 'function' ? response.text() : '';
+        return Promise.resolve(text).then(function(body) {
+          parentPort.postMessage({
+            __amberSw: 'fetchResponse',
+            id: fetchId,
+            status: typeof response.status === 'number' ? response.status : 200,
+            statusText: response.statusText != null ? String(response.statusText) : '',
+            url: response.url != null ? String(response.url) : request.url,
+            ok: response.ok !== false,
+            type: response.type != null ? String(response.type) : 'default',
+            headers: headers,
+            body: String(body)
+          });
         });
-      },
+      }
+    ).catch(
       function(err) {
         parentPort.postMessage({
           __amberSw: 'fetchError',
@@ -416,7 +407,7 @@ parentPort.postMessage({
     const native = nativeFetch;
     if (!target || typeof native !== 'function') {{
       if (typeof native === 'function') return native(input, init);
-      throw new TypeError('fetch is not available');
+      return Promise.reject(new TypeError('fetch is not available'));
     }}
     const id = fetchSeq++;
     const req = snapshotRequest(input, init);

@@ -115,14 +115,16 @@ console.log('随机字节:', randomValues);
 
 ### Fetch API (真实 HTTP)
 ```javascript
-// 发起 HTTP 请求
-const response = fetch('https://httpbin.org/json');
+// 发起 HTTP 请求（在 .mjs 或 async 函数中使用 await）
+const response = await fetch('https://httpbin.org/json');
 console.log('状态码:', response.status);
 console.log('是否成功:', response.ok);
 
 // 获取响应数据
-console.log('JSON 数据:', response.json());
-console.log('文本数据:', response.text());
+// 响应体只能读取一次；需要读两次时先 clone()
+const copy = response.clone();
+console.log('JSON 数据:', await response.json());
+console.log('文本数据:', await copy.text());
 ```
 
 ### 异步定时器 (基础支持)

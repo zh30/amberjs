@@ -346,16 +346,18 @@ fn fetch_form_data_body_is_multipart() {
     let url = format!("http://{address}");
     let output = run(&format!(
         r#"
-        const formData = new FormData();
-        formData.append('note', 'alpha');
-        formData.append('named', 'body', 'x.txt');
-        formData.append('blobField', new Blob(['blob payload'], {{ type: 'text/plain' }}), 'blob.txt');
-        formData.append('fileField', new File(['file payload'], 'file.txt', {{ type: 'text/custom' }}));
-        formData.append('bytesField', new Blob([new Uint8Array([0, 255, 65])], {{ type: 'application/octet-stream' }}), 'bytes.bin');
-        formData.append('plainBlob', new Blob(['p']));
-        formData.append('emptyFile', new File(['z'], ''));
-        const response = fetch({url:?}, {{ method: 'POST', body: formData }});
-        response.text();
+        (async () => {{
+            const formData = new FormData();
+            formData.append('note', 'alpha');
+            formData.append('named', 'body', 'x.txt');
+            formData.append('blobField', new Blob(['blob payload'], {{ type: 'text/plain' }}), 'blob.txt');
+            formData.append('fileField', new File(['file payload'], 'file.txt', {{ type: 'text/custom' }}));
+            formData.append('bytesField', new Blob([new Uint8Array([0, 255, 65])], {{ type: 'application/octet-stream' }}), 'bytes.bin');
+            formData.append('plainBlob', new Blob(['p']));
+            formData.append('emptyFile', new File(['z'], ''));
+            const response = await fetch({url:?}, {{ method: 'POST', body: formData }});
+            return await response.text();
+        }})();
         "#
     ));
     assert_eq!(output, "ok", "FormData fetch body: {output}");
@@ -388,14 +390,16 @@ fn fetch_form_data_keeps_caller_content_type() {
     let url = format!("http://{address}");
     let output = run(&format!(
         r#"
-        const formData = new FormData();
-        formData.append('note', 'alpha');
-        const response = fetch({url:?}, {{
-            method: 'POST',
-            headers: {{ 'Content-Type': 'text/plain' }},
-            body: formData
-        }});
-        response.text();
+        (async () => {{
+            const formData = new FormData();
+            formData.append('note', 'alpha');
+            const response = await fetch({url:?}, {{
+                method: 'POST',
+                headers: {{ 'Content-Type': 'text/plain' }},
+                body: formData
+            }});
+            return await response.text();
+        }})();
         "#
     ));
     assert_eq!(

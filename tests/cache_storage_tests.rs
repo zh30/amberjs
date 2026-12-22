@@ -48,7 +48,7 @@ caches.open('stable-cache-roundtrip').then((cache) => {
     cache.match('https://example.test/item'),
     caches.has('stable-cache-roundtrip'),
     cache.keys()
-  ])).then((values) => {
+  ])).then(async (values) => {
     const hit = values[0];
     const has = values[1];
     const keys = values[2];
@@ -56,8 +56,7 @@ caches.open('stable-cache-roundtrip').then((cache) => {
       globalThis.__amberCacheResult = 'miss';
       return;
     }
-    const body = hit.text();
-    const text = typeof body === 'string' ? body : String(body);
+    const text = await hit.text();
     const header = hit.headers && typeof hit.headers.get === 'function'
       ? hit.headers.get('x-amber')
       : '';
@@ -258,4 +257,40 @@ fn runtime_minimal_cache_open_put_match_round_trip() {
         .trim()
         .to_string();
     assert_eq!(result, "hello-cache|201|true|1|1");
+}
+
+#[test]
+#[serial]
+fn cache_put_stores_a_body_that_is_still_downloading() {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("addr"));
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let _ = stream.read(&mut [0u8; 1024]);
+        let head = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nAAA";
+        let _ = stream.write_all(head.as_bytes());
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let _ = stream.write_all(b"BBB");
+    });
+    let output = runtime()
+        .execute_code(
+            &r#"
+            (async () => {
+                const cache = await caches.open('stable-cache-network-body');
+                await cache.put('/slow', new Response('old'));
+                const response = await fetch('__URL__');
+                const stored = cache.put('/slow', response);
+                const during = await (await cache.match('/slow')).text();
+                await stored;
+                const after = await (await cache.match('/slow')).text();
+                await caches.delete('stable-cache-network-body');
+                return [during, after, response.bodyUsed].join('|');
+            })();
+            "#
+            .replace("__URL__", &url),
+        )
+        .expect("cache a network response");
+    assert_eq!(output.trim(), "old|AAABBB|true");
 }

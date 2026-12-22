@@ -148,10 +148,12 @@ mod async_runtime_tests {
         // 测试真实的 HTTP fetch
         let result = runtime.execute_code(
             r#"
-            const response = fetch('https://httpbin.org/json');
-            typeof response === 'object' &&
-            typeof response.json === 'function' &&
-            typeof response.status === 'number';
+            (async () => {
+                const response = await fetch('https://httpbin.org/json');
+                return typeof response === 'object' &&
+                typeof response.json === 'function' &&
+                typeof response.status === 'number';
+            })();
         "#,
         );
 
@@ -229,19 +231,21 @@ mod async_runtime_tests {
         // 测试带选项的 fetch
         let result = runtime.execute_code(
             &r#"
-            const response = fetch('__URL__', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({test: true})
-            });
-            JSON.stringify({
-                object: typeof response === 'object',
-                status: response.status,
-                ok: response.ok,
-                body: response.text()
-            });
+            (async () => {
+                const response = await fetch('__URL__', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({test: true})
+                });
+                return JSON.stringify({
+                    object: typeof response === 'object',
+                    status: response.status,
+                    ok: response.ok,
+                    body: await response.text()
+                });
+            })();
         "#
             .replace("__URL__", &url),
         );
@@ -402,17 +406,19 @@ mod async_runtime_tests {
         // 测试 fetch 超时
         let result = runtime.execute_code(
             r#"
-            let observable = false;
-            try {
-                const controller = new AbortController();
-                const response = fetch('https://httpbin.org/delay/5', {
-                    signal: controller.signal
-                });
-                observable = typeof response === 'object' && typeof response.status === 'number';
-            } catch (error) {
-                observable = String(error && error.message ? error.message : error).includes('fetch');
-            }
-            observable;
+            (async () => {
+                let observable = false;
+                try {
+                    const controller = new AbortController();
+                    const response = await fetch('https://httpbin.org/delay/5', {
+                        signal: controller.signal
+                    });
+                    observable = typeof response === 'object' && typeof response.status === 'number';
+                } catch (error) {
+                    observable = String(error && error.message ? error.message : error).includes('fetch');
+                }
+                return observable;
+            })();
         "#,
         );
 
