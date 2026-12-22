@@ -81,4 +81,4 @@ KDF、签名与验签、密钥对、`KeyObject`、brotli 和流式 `createGzip` 
 
 ## 一致性
 
-`tests/conformance/` 中的 Node 一致性记分卡在 main 上为 62/62。这个数字的含义与局限见 [稳定性分级](/docs/stability)。
+`tests/conformance/` 中的 Node 一致性记分卡在 main 上为 64/64。这个数字的含义与局限见 [稳定性分级](/docs/stability)。

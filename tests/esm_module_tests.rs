@@ -1,8 +1,7 @@
 // ESM Module System Tests
 // Tests for true ES Module support in Amber runtime
 //
-// NOTE: import.meta requires true ES Module context (V8 Module API), not Script context.
-// These tests verify the runtime's module system capabilities.
+// `import.meta` and builtin imports are covered in esm_import_meta_builtin_tests.rs.
 
 use amberjs::runtime_minimal::MinimalRuntime;
 use serial_test::serial;
@@ -84,21 +83,6 @@ fn test_module_id() {
     "#;
     let result = runtime.execute_code(code).expect("Execution failed");
     assert!(result.trim() == "string");
-}
-
-/// Progressive import.meta.url on the default isolate (0.22 host callback).
-#[test]
-#[serial]
-fn test_import_meta_url_is_file_url() {
-    let mut runtime = MinimalRuntime::new().expect("Failed to create runtime");
-    runtime.set_main_module_path("eval.mjs");
-    let result = runtime
-        .execute_code("String(globalThis.import && globalThis.import.meta && globalThis.import.meta.url || '')")
-        .expect("Execution failed");
-    assert!(
-        result.contains("file:"),
-        "import.meta.url should be a file URL, got {result}"
-    );
 }
 
 /// Test module.exports exists

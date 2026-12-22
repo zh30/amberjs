@@ -401,35 +401,32 @@ fn test_wintertc_runtime_keys_and_import_meta() {
         _ => panic!("Expected File resolution"),
     }
 
-    // 2. Test import.meta.main / env / resolve (wintercg export must win)
-    let mut runtime = MinimalRuntime::new().expect("MinimalRuntime");
-    let entry = dir.path().join("app.js");
-    fs::write(&entry, "export default 1;\n").expect("write entry");
-    runtime.set_main_module_path(&entry);
-    let code = r#"
-    const meta = (typeof globalThis.import !== 'undefined' && globalThis.import.meta) ? globalThis.import.meta : null;
-    if (!meta) throw new Error('import.meta is undefined');
-    if (typeof meta.main !== 'boolean') throw new Error('import.meta.main must be a boolean');
-    if (typeof meta.env !== 'object') throw new Error('import.meta.env must be an object');
-    if (typeof meta.resolve !== 'function') throw new Error('import.meta.resolve must be a function');
-    const href = meta.resolve('winter-lib');
-    if (typeof href !== 'string' || href.indexOf('winter.js') < 0) {
-        throw new Error('import.meta.resolve did not honor wintercg export: ' + href);
-    }
-
-    JSON.stringify({
-        success: true,
-        main: meta.main,
-        hasEnv: typeof meta.env === 'object',
-        href: href
-    });
-    "#;
-
-    let res = runtime.execute_code(code).expect("Execution failed");
-    assert!(res.contains("\"success\":true"));
+    // 2. import.meta in a real module; the wintercg export must win
+    let entry = dir.path().join("app.mjs");
+    fs::write(
+        &entry,
+        "console.log(JSON.stringify({ main: import.meta.main, env: typeof import.meta.env, \
+         href: import.meta.resolve('winter-lib') }));",
+    )
+    .expect("write entry");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_amber"))
+        .arg("run")
+        .arg(&entry)
+        .output()
+        .expect("run amber");
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        res.contains("winter.js"),
-        "import.meta.resolve should return winter.js path, got {res}"
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.contains(r#""main":true,"env":"object""#),
+        "import.meta.main / env, got {stdout}"
+    );
+    assert!(
+        stdout.contains("node_modules/winter-lib/winter.js"),
+        "import.meta.resolve should honor the wintercg export, got {stdout}"
     );
 }
 

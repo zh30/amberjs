@@ -36,7 +36,7 @@ These are real behaviors of the Stable client surface, not cover for missing emi
 - `setEncoding` stores the string but does **not** change `'data'` delivery codec — chunks stay UTF-8 lossy strings regardless of the stored value.
 - Failed connect (timeout / refused) returns a Socket with `connecting === true` and does **not** enqueue `'connect'`; a full Node-shaped `'error'` event contract is not pinned here.
 - Open client sockets keep CLI `amber run` keep-alive until `destroy()`, write-ended + read-finished, or process exit.
-- ESM `import` from `'net'` / `'node:net'` is **not** wired — only CJS `require` is on this contract.
+- ESM `import` from `'net'` / `'node:net'` reaches the same object: the default export is the `require('net')` object and every property is a named export (`tests/esm_import_meta_builtin_tests.rs`).
 - `new net.Socket()` without `connect` is not pinned.
 
 ## Non-goals

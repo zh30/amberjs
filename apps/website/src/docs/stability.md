@@ -34,7 +34,7 @@ Checklist progress in the planning documents does not promote anything by itself
 
 ## Conformance scorecard
 
-`tests/conformance/` holds Node-style fixtures that run on every CI build. The current scorecard is **62/62 PASS**, and CI fails if fewer than 55 pass or any fixture fails or is skipped.
+`tests/conformance/` holds Node-style fixtures that run on every CI build. The current scorecard is **64/64 PASS**, and CI fails if fewer than 55 pass or any fixture fails or is skipped.
 
 ```bash
 cargo build

@@ -15,6 +15,7 @@ This is **not** full Node `assert`. Methods that are not listed under Stable sur
 | `assert(value[, message])` (callable) | Same as `assert.ok`. Throws when `value` is not truthy. |
 | `assert.ok(value[, message])` | Throws an Error when `value` is falsy: `null`, `undefined`, `false`, `0`, `NaN`, or `""`. Other values pass. Optional `message` becomes the Error message (default `"Assertion failed"`). |
 | `assert.strictEqual(actual, expected)` | Passes when `actual` and `expected` are strictly equal (`===`). On failure throws an Error whose message contains `strictly equal` and string forms of both sides. |
+| `assert.notStrictEqual(actual, expected[, message])` | Passes when `Object.is(actual, expected)` is false, so `NaN` and `NaN` fail and `0` and `-0` pass. On failure throws an Error (optional `message`, else a message containing `strictly unequal`). |
 | `assert.deepStrictEqual(actual, expected)` | Passes when values are strictly equal, or when `JSON.stringify` of both sides is strictly equal (plain objects / arrays). On failure throws an Error whose message contains `deeply equal`. |
 | `assert.throws(fn)` | `fn` must be a function. Invokes `fn` with no arguments; passes if the call throws. If `fn` does not throw, throws an Error whose message contains `Missing expected exception`. A non-function throws with message containing `requires a function`. |
 | `assert.fail([message])` | Always throws. Optional `message` (stringified) is the Error message; default `"Failed"`. |
@@ -33,7 +34,7 @@ These are real behaviors of the Stable surface, not cover for missing Node APIs:
 - `throws` only checks that a function threw. Error class / RegExp / validator second arguments are not pinned.
 - `rejects` / `doesNotReject` only check settlement (reject vs fulfill). Error class / RegExp / validator / message second arguments are not pinned.
 - Failure messages are Amber-shaped strings (often with `AssertionError [ERR_ASSERTION]` text). They are not a full Node `AssertionError` class with `actual` / `expected` / `operator` / `code` fields.
-- ESM `import` from `'assert'` / `'node:assert'` is not wired in `normalized_esm_builtin_name` today — only CJS `require` is on this contract.
+- ESM `import` from `'assert'` / `'node:assert'` reaches the same object: the default export is the `require('assert')` object and every property is a named export (`tests/esm_import_meta_builtin_tests.rs`).
 
 ## Non-goals
 
@@ -41,7 +42,7 @@ Outside this contract (Preview / unimplemented). Do **not** treat these as Stabl
 
 - **`assert.equal` coercion quirks** — present on the object but **not Stable**. Today's implementation is coercion-shaped (number epsilon / stringification), not Node `==` parity. Do not graduate it under Limits fiction.
 - **`assert.deepEqual` alias** — today aliases the same function as `deepStrictEqual`. That alias is **not Stable**; only `deepStrictEqual` is pinned.
-- `assert.doesNotThrow`, `assert.notEqual`, `assert.notStrictEqual`, `assert.notDeepEqual`, `assert.notDeepStrictEqual`, `partialDeepStrictEqual`, and the rest of Node `assert`.
+- `assert.doesNotThrow`, `assert.notEqual`, `assert.notDeepEqual`, `assert.notDeepStrictEqual`, `partialDeepStrictEqual`, and the rest of Node `assert`.
 - Error-shape validators on `throws` / `rejects` / `doesNotReject` (class / RegExp / predicate / message overload).
 - Promoting `equal` / `deepEqual` by listing incomplete coercion or alias behavior as Stable Limits.
 - Full Node `assert` parity.

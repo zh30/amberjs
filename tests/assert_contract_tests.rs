@@ -100,6 +100,28 @@ fn strict_equal_pass_and_fail() {
 
 #[test]
 #[serial]
+fn not_strict_equal_uses_object_is() {
+    let code = r#"
+        const assert = require('assert');
+        assert.notStrictEqual(1, 2);
+        assert.notStrictEqual(1, '1');
+        assert.notStrictEqual({}, {});
+        assert.notStrictEqual(0, -0);
+        const messages = [];
+        for (const args of [[1, 1], [NaN, NaN], ['a', 'a', 'custom'], [Symbol.iterator, Symbol.iterator]]) {
+          try { assert.notStrictEqual(...args); messages.push('no-throw'); }
+          catch (e) { messages.push(e.message.replace(/^.*unequal to: /, 'unequal:')); }
+        }
+        messages.join('|');
+        "#;
+    assert_eq!(
+        run(code),
+        "unequal:1|unequal:NaN|custom|unequal:Symbol(Symbol.iterator)"
+    );
+}
+
+#[test]
+#[serial]
 fn deep_strict_equal_json_objects() {
     let code = r#"
         const assert = require('assert');

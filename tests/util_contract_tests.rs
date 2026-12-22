@@ -64,6 +64,27 @@ fn format_and_inspect_basics() {
 
 #[test]
 #[serial]
+fn strip_vt_control_characters_matches_node() {
+    let code = r#"
+        const { stripVTControlCharacters: strip } = require('util');
+        const out = [
+          strip('\u001B[31mred\u001B[0m'),
+          strip('\u001B]8;;http://x.y/a?b=1\u0007link\u001B]8;;\u0007'),
+          strip('\u009B1;2Hx'),
+          strip('a\u001B[2Kb\u001B[1;33;44mc'),
+          strip('plain'),
+        ];
+        try { strip(1); } catch (e) { out.push(e.name + ':' + e.code); }
+        out.join('|');
+        "#;
+    assert_eq!(
+        run(code),
+        "red|link|x|abc|plain|TypeError:ERR_INVALID_ARG_TYPE"
+    );
+}
+
+#[test]
+#[serial]
 fn types_stable_members() {
     let code = r#"
         const t = require('util').types;

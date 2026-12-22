@@ -2,7 +2,7 @@
 
 This is the user-facing contract for the Stable subset of Node `path` in Amber. It is derived from `src/nodejs_core/path.rs`, `src/runtime_minimal.rs` (`require('path')` returns the global installed by `setup_path_api`), and `tests/path_contract_tests.rs`. Historical `docs/STAGE_*` reports are not part of this contract.
 
-`require('path')`, `require('node:path')`, and `import` from `'path'` / `'node:path'` reach that same object. The default ESM export is that object. Named ESM exports are `join`, `resolve`, `basename`, `dirname`, `extname`, and `normalize`.
+`require('path')`, `require('node:path')`, and `import` from `'path'` / `'node:path'` reach that same object. The default ESM export is that object. Every property of that object is also a named ESM export.
 
 This is a **POSIX** path contract for the host build used in CI (Linux). It is not full Node `path` and not a Windows path implementation.
 
@@ -30,7 +30,6 @@ This is a **POSIX** path contract for the host build used in CI (Linux). It is n
 - This contract is the POSIX host behavior. It does not implement Windows drive letters, UNC roots, or backslash-separated semantics in the methods.
 - `path.win32.join`, `resolve`, `normalize`, `dirname`, `basename`, `extname`, `relative`, `isAbsolute`, `parse`, and `format` are the POSIX implementations. Only `path.win32.sep` and `path.win32.delimiter` differ from `path` / `path.posix`.
 - `parse` of a basename that starts with `.` (for example `.gitignore`) sets both `ext` and `name` to that basename (and `base` matches). `extname` for that basename is still `""`.
-- Named ESM exports do not include `relative`, `parse`, `format`, `isAbsolute`, `sep`, `delimiter`, `posix`, or `win32`. Those remain properties on the default export / `require('path')` object.
 
 ## Non-goals
 

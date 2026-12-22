@@ -12,6 +12,7 @@ pub use compiler::{
     TypeScriptError, TypeScriptModule, TypeScriptTarget,
 };
 pub use detect::{looks_like_jsx_source, looks_like_typescript_source};
+pub use oxc_backend::has_module_syntax;
 
 /// `//# sourceMappingURL=data:...` comment so V8 can attribute stacks to `.ts`.
 pub fn source_mapping_url_comment(map_json: &str) -> String {

@@ -1,6 +1,6 @@
 # Amber Node conformance scorecard
 
-Generated: 2026-12-14T05:10Z
+Generated: 2026-12-22T01:44Z
 
 | Fixture | Result | Notes |
 |---------|--------|-------|
@@ -66,7 +66,9 @@ Generated: 2026-12-14T05:10Z
 | web_worker_basics.js | PASS |
 | worker_threads_basics.js | PASS |
 | zlib_sync.js | PASS |
+| commander_smoke.mjs | PASS |
+| yargs_smoke.mjs | PASS |
 
-**Pass rate: 62/62 (100%)**
+**Pass rate: 64/64 (100%)**
 
 **CI gate: PASS (>= 55 PASS, 0 FAIL, 0 SKIP)**

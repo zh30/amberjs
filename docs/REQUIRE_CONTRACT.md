@@ -18,7 +18,7 @@ This is not the full Node.js Module loader. Builtin module **APIs** stay on thei
 | `__dirname` / `__filename` | Strings for the entry directory and path. Nested file modules get their own values inside the wrapper; sibling `require("./…")` uses the requiring module's directory even if script code mutates the global `__dirname`. |
 | `require.main` | The entry `module` object. |
 | `require.resolve` | Resolves a specifier from the current `__dirname` and returns a string (absolute file path, or the builtin name). |
-| `module.createRequire` / `require('module').createRequire` | Same function. Given a filename string or a `{ href }` file URL, returns a require that resolves relative to that file's directory. The returned function has no `.resolve` and no `.main`. |
+| `module.createRequire` / `require('module').createRequire` | Same function. Given a filename string, a `file:` URL string such as `import.meta.url`, or a `{ href }` file URL, returns a require that resolves relative to that file's directory. The returned function has no `.resolve` and no `.main`. |
 
 The contract is not feature-gated. Library users that construct `MinimalRuntime` get the same installer.
 
@@ -40,7 +40,7 @@ After resolution, a file module is loaded as follows:
 | JSON | `.json` | The parsed JSON value |
 | TypeScript | `.ts` | `module.exports` after oxc transpile |
 | TSX / JSX | `.tsx` / `.jsx` | `module.exports` after oxc transpile |
-| ES module | `.mjs`, or `.js` when nearest `"type"` is `"module"` | The ESM namespace object (named exports as properties) |
+| ES module | `.mjs`, or `.js` when nearest `"type"` is `"module"` | The ESM namespace object (named exports as properties). If the module has an export named `"module.exports"` (`export { x as 'module.exports' }`), `require` returns that value instead, as in Node |
 
 CommonJS wrappers receive `(module, exports, __dirname, __filename)` and a local `require` / `require.resolve` bound to that module directory. Assigning `module.exports = value` replaces what later `require` calls receive. Property writes on `exports` work when `module.exports` was not replaced.
 
@@ -86,7 +86,7 @@ Under `amber run --sandbox` (and any other permission-broker deny of filesystem 
 - `createRequire(…).resolve` and `createRequire(…).main`.
 - npm lifecycle, Yarn/pnpm resolution, or reading lockfiles during `require`.
 - Promoting builtin module method tables to Stable by naming them here.
-- Claiming webpack/Node ESM interop parity beyond “`require` of an ESM file returns that namespace object”.
+- Claiming webpack/Node ESM interop parity beyond “`require` of an ESM file returns that namespace object or its `"module.exports"` export”. `require` and `import` of the same ES module evaluate it separately.
 
 ## Tests
 

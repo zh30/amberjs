@@ -39,7 +39,8 @@ Non-UTF-8 bodies: `'data'` delivers the string `"[binary data]"`; `res.body` hol
 - Request header names/values containing `\r` or `\n` are rejected (`'error'`) — no CRLF header injection.
 - A malformed status line (not `HTTP/…`) or a connection that errors/times out before the response is complete (per `Content-Length`, or before EOF when no `Content-Length`) is `'error'`, never a delivered response.
 - A client request to a G37 `http` server **in the same runtime** cannot complete: the synchronous read blocks the V8 dispatcher that would dispatch the server-side request, so it times out into `'error'`. Use a separate process or a Rust/JS bridge instead.
-- Chunked / `Transfer-Encoding` responses, trailers, `CONNECT`, redirect following, `ClientRequest#abort`, `socket`, and ESM `import 'http'` are outside this page.
+- Chunked / `Transfer-Encoding` responses, trailers, `CONNECT`, redirect following, `ClientRequest#abort`, and `socket` are outside this page.
+- ESM `import` from `'http'` / `'node:http'` reaches the same object: the default export is the `require('http')` object and every property is a named export (`tests/esm_import_meta_builtin_tests.rs`).
 
 ## Non-goals
 

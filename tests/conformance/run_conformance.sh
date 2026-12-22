@@ -50,7 +50,7 @@ if ! npm_config_fetch_retries=0 "$ROOT/tests/conformance/install_framework_deps.
 fi
 
 shopt -s nullglob
-fixtures=("$FIXTURE_DIR"/*.js)
+fixtures=("$FIXTURE_DIR"/*.js "$FIXTURE_DIR"/*.mjs)
 if [[ ${#fixtures[@]} -eq 0 ]]; then
   echo "No fixtures found in $FIXTURE_DIR" >&2
   exit 1
@@ -66,11 +66,11 @@ for fixture in "${fixtures[@]}"; do
   out="$(mktemp)"
   err="$(mktemp)"
   extra=()
-  policy="${fixture%.js}.policy.json"
+  policy="${fixture%.*}.policy.json"
   if [[ -f "$policy" ]]; then
     extra+=(--permission-policy "$policy")
   fi
-  flags="${fixture%.js}.flags"
+  flags="${fixture%.*}.flags"
   if [[ -f "$flags" ]]; then
     while IFS= read -r flag || [[ -n "$flag" ]]; do
       [[ -z "$flag" || "$flag" == \#* ]] && continue

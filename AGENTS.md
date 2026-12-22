@@ -10,7 +10,7 @@ Amber（crate `amberjs`，CLI `amber`）是一个用 Rust 和 V8 构建的 JavaS
 
 - `docs/STAGE_*`、`docs/IMPLEMENTATION_PLAN_STAGE_*`、阶段完成报告，以及 [`docs/THREE_YEAR_EXECUTION_CHECKLIST.md`](docs/THREE_YEAR_EXECUTION_CHECKLIST.md) 的勾选只记录设计意图或交付进度，不是产品事实，也不能把能力静默升为 Stable。
 - Preview → Stable 的升级条件写在 CURRENT_SCOPE 文末的 **Graduation Rule**。清单完成本身不是升级条件。
-- 任何 Node.js / Web 兼容性或核心架构改动，必须保持 `tests/conformance/` 分数卡绿灯：当前 [`tests/conformance/scorecard.md`](tests/conformance/scorecard.md) 为 **62/62 PASS**；CI 闸门（[#104](https://github.com/zh30/amberjs/issues/104)）仍是 **PASS ≥ 55**、0 FAIL、0 SKIP。`Format, Lint, Test, Package` 的 `Node conformance scorecard` 步骤在 PASS < 55、存在 FAIL 或 SKIP 时失败——不要把闸门改成硬编码 56，也不要静默降低闸门。
+- 任何 Node.js / Web 兼容性或核心架构改动，必须保持 `tests/conformance/` 分数卡绿灯：当前 [`tests/conformance/scorecard.md`](tests/conformance/scorecard.md) 为 **64/64 PASS**；CI 闸门（[#104](https://github.com/zh30/amberjs/issues/104)）仍是 **PASS ≥ 55**、0 FAIL、0 SKIP。`Format, Lint, Test, Package` 的 `Node conformance scorecard` 步骤在 PASS < 55、存在 FAIL 或 SKIP 时失败——不要把闸门改成硬编码 56，也不要静默降低闸门。
 
 ## 关键源码与模块边界
 

@@ -17,6 +17,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`process.exitCode`**: honored by `amber run`, `amber eval`, `amber compile` binaries, and `process.exit()`. It starts as `undefined` and rejects invalid values like Node.
 - **Errors that used to be dropped**: destroying a TLS socket no longer resets its peer, and a burst of `setTimeout` calls no longer fails with `timer command queue is full`.
 
+### Added
+
+- `util.stripVTControlCharacters` and `assert.notStrictEqual`, which commander and yargs import.
+- Conformance fixtures `commander_smoke.mjs` and `yargs_smoke.mjs`; the runner now also picks up `.mjs` fixtures (64/64).
+
+### Fixed
+
+- **`import.meta` in real modules**: `url`, `filename`, `dirname`, `main`, `env` and `resolve` were all `undefined` in `.mjs`, `"type": "module"` and `.ts` modules. They now follow Node. `import.meta.env` follows the same permission rules as `process.env`.
+- **ES module builtin imports**: ES modules could import nine builtins. They can now import every builtin that `require` can load, as `x` and `node:x`, with default and named exports. An unknown name reports `No such built-in module: node:x`.
+- TypeScript dependencies that use `import` / `export` load from ES modules instead of failing in the CommonJS wrapper. `require` of a `.ts` file whose only module syntax is `import type` works too.
+- `createRequire` accepts `file:` URL strings, and `require` of an ES module honours an export named `"module.exports"`.
+
+### Removed
+
+- `globalThis.import.meta`, a script-only stand-in that no other runtime has.
+
 ## [1.17.0] - 2026-09-29
 
 ### Changed
