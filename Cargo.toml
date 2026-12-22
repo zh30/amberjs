@@ -1,6 +1,6 @@
 [package]
 name = "amberjs"
-version = "1.17.0"
+version = "1.18.0"
 edition = "2021"
 default-run = "amber"
 autobins = false
@@ -107,8 +107,8 @@ wasm-bindgen = "0.2"
 # Honesty: the default `amber` binary does not `use` these crates today.
 # Live TypeScript transpile is `src/typescript/`; live sandbox is `src/sandbox/`.
 # Keep the path deps for publish order; do not stub APIs to "wire" them.
-amber_transpile = { path = "crates/amber_transpile", version = "1.17.0" }
-amber_sandbox = { path = "crates/amber_sandbox", version = "1.17.0" }
+amber_transpile = { path = "crates/amber_transpile", version = "1.18.0" }
+amber_sandbox = { path = "crates/amber_sandbox", version = "1.18.0" }
 wasm-bindgen-futures = "0.4"
 
 # WebAssembly binary format

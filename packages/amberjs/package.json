@@ -1,6 +1,10 @@
 {
   "name": "amberjs",
-  "version": "1.17.0",
+  "version": "1.18.0",
+  "files": [
+    "index.js",
+    "README.md"
+  ],
   "description": "JavaScript and TypeScript runtime in Rust and V8",
   "main": "index.js",
   "repository": {

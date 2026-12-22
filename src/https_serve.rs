@@ -1072,12 +1072,12 @@ mod tests {
         assert_status(&not_found_bytes, 404, "Not Found");
         assert!(String::from_utf8_lossy(&not_found_bytes).starts_with("HTTP/1.1 404 Not Found\r\n"));
 
-        let health = health_response("1.17.0");
+        let health = health_response("1.18.0");
         let health_bytes = encode_response("GET", &health);
         let health_text = String::from_utf8_lossy(&health_bytes);
         assert!(health_text.contains("\"runtime\":\"amberjs\""));
         assert!(health_text.contains("\"ok\":true"));
-        assert!(health_text.contains("\"version\":\"1.17.0\""));
+        assert!(health_text.contains("\"version\":\"1.18.0\""));
         let wrapped = wrap_user_script("function fetch() { return 1; }");
         assert!(wrapped.contains("fetch !== globalThis.fetch"));
         assert!(wrapped.contains("function fetch() { return 1; }"));
