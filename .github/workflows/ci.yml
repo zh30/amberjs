@@ -203,6 +203,12 @@ jobs:
       - name: node require Stable contract
         run: cargo test --test require_contract_tests -- --test-threads=1
 
+      - name: host permission contract
+        run: cargo test --test host_permission_contract_tests -- --test-threads=1
+
+      - name: host access matrix
+        run: cargo test --test host_access_matrix_tests -- --test-threads=1
+
       - name: node http server Stable contract
         run: cargo test --test http_server_contract_tests -- --test-threads=1
       - name: node http client Stable contract
