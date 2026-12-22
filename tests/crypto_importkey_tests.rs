@@ -163,6 +163,7 @@ fn test_import_key_decrypt_returns_promise() {
         );
         const iv = crypto.getRandomValues(new Uint8Array(12));
         const result = key.then(k => crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv }, k, new ArrayBuffer(32)));
+        result.catch(() => {});
         typeof result.then;
     "#;
     let result = runtime.execute_code(code);

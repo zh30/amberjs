@@ -3022,6 +3022,15 @@ fn ensure_aes_gcm_tag_length(
     false
 }
 
+fn reject_error_promise(scope: &mut v8::PinScope, retval: &mut v8::ReturnValue, message: &str) {
+    let resolver = v8::PromiseResolver::new(scope).unwrap();
+    let error = v8::String::new(scope, message).unwrap();
+    let error_obj = v8::Exception::error(scope, error);
+    resolver.reject(scope, error_obj.into());
+    let promise = resolver.get_promise(scope);
+    retval.set(promise.into());
+}
+
 fn resolve_bytes_promise(scope: &mut v8::PinScope, retval: &mut v8::ReturnValue, bytes: &[u8]) {
     let array_buffer = v8::ArrayBuffer::new(scope, bytes.len());
     copy_to_array_buffer(array_buffer, bytes);
@@ -3362,9 +3371,7 @@ fn aes_decrypt_callback(
                 retval.set(promise.into());
             }
             Err(error_message) => {
-                let error = v8::String::new(scope, &format!("decrypt: {}", error_message)).unwrap();
-                let error_obj = v8::Exception::error(scope, error);
-                scope.throw_exception(error_obj.into());
+                reject_error_promise(scope, &mut retval, &format!("decrypt: {}", error_message));
             }
         }
         return;
@@ -3420,11 +3427,11 @@ fn aes_decrypt_callback(
                 retval.set(promise.into());
             }
             Err(e) => {
-                let error =
-                    v8::String::new(scope, &format!("decrypt: AES-CTR decryption failed: {}", e))
-                        .unwrap();
-                let error_obj = v8::Exception::error(scope, error);
-                scope.throw_exception(error_obj.into());
+                reject_error_promise(
+                    scope,
+                    &mut retval,
+                    &format!("decrypt: AES-CTR decryption failed: {}", e),
+                );
             }
         }
         return;
@@ -3461,11 +3468,11 @@ fn aes_decrypt_callback(
                 retval.set(promise.into());
             }
             Err(e) => {
-                let error =
-                    v8::String::new(scope, &format!("decrypt: AES-CBC decryption failed: {}", e))
-                        .unwrap();
-                let error_obj = v8::Exception::error(scope, error);
-                scope.throw_exception(error_obj.into());
+                reject_error_promise(
+                    scope,
+                    &mut retval,
+                    &format!("decrypt: AES-CBC decryption failed: {}", e),
+                );
             }
         }
         return;
@@ -3491,9 +3498,7 @@ fn aes_decrypt_callback(
             resolve_bytes_promise(scope, &mut retval, &plaintext);
         }
         Err(error_message) => {
-            let error = v8::String::new(scope, &format!("decrypt: {}", error_message)).unwrap();
-            let error_obj = v8::Exception::error(scope, error);
-            scope.throw_exception(error_obj.into());
+            reject_error_promise(scope, &mut retval, &format!("decrypt: {}", error_message));
         }
     }
 }

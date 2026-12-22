@@ -763,6 +763,138 @@ fn install_exit_code(scope: &mut v8::PinScope, process_obj: v8::Local<v8::Object
         .unwrap();
 }
 
+/// `process` as an EventEmitter for the process-level events this runtime
+/// emits itself (`uncaughtException`, `unhandledRejection`, `rejectionHandled`)
+/// plus the usual registration API. Listeners live in a closure Map; Node-style
+/// validation errors are thrown for non-function listeners.
+fn install_process_events(scope: &mut v8::PinScope, process_obj: v8::Local<v8::Object>) {
+    let code = v8::String::new(
+        scope,
+        r#"
+(function(process) {
+  const byEvent = new Map();
+  const maxByEvent = new Map();
+  let defaultMax = 10;
+  function received(value) {
+    if (value === undefined) return 'undefined';
+    if (value === null) return 'null';
+    if (typeof value === 'function') return `function ${value.name}`;
+    if (typeof value === 'object' && value !== null) {
+      const name = value.constructor && value.constructor.name;
+      return name ? `an instance of ${name}` : '[Object: null prototype]';
+    }
+    if (typeof value === 'string') {
+      const text = value.length > 28 ? `${value.slice(0, 25)}...` : value;
+      return `type string ('${text}')`;
+    }
+    return `type ${typeof value} (${String(value)}${typeof value === 'bigint' ? 'n' : ''})`;
+  }
+  function invalidListener(value) {
+    const error = new TypeError(`The "listener" argument must be of type function. Received ${received(value)}`);
+    error.code = 'ERR_INVALID_ARG_TYPE';
+    return error;
+  }
+  function add(event, listener, once, prepend) {
+    if (typeof listener !== 'function') throw invalidListener(listener);
+    let fn = listener;
+    if (once) {
+      fn = function(...args) {
+        remove(event, fn);
+        return listener.apply(this, args);
+      };
+      fn.listener = listener;
+    }
+    let list = byEvent.get(event);
+    if (!list) { list = []; byEvent.set(event, list); }
+    if (prepend) list.unshift(fn); else list.push(fn);
+    return process;
+  }
+  function remove(event, listener) {
+    if (typeof listener !== 'function') throw invalidListener(listener);
+    const list = byEvent.get(event);
+    if (list) {
+      const index = list.findIndex((fn) => fn === listener || fn.listener === listener);
+      if (index >= 0) list.splice(index, 1);
+      if (list.length === 0) byEvent.delete(event);
+    }
+    return process;
+  }
+  function on(event, listener) { return add(event, listener, false, false); }
+  function once(event, listener) { return add(event, listener, true, false); }
+  function prependListener(event, listener) { return add(event, listener, false, true); }
+  function prependOnceListener(event, listener) { return add(event, listener, true, true); }
+  function removeListener(event, listener) { return remove(event, listener); }
+  function removeAllListeners(event) {
+    if (event === undefined) byEvent.clear(); else byEvent.delete(event);
+    return process;
+  }
+  function emit(event, ...args) {
+    const list = byEvent.get(event);
+    if (!list || list.length === 0) {
+      if (event === 'error') throw args[0];
+      return false;
+    }
+    for (const fn of list.slice()) fn.apply(process, args);
+    return true;
+  }
+  function listeners(event) {
+    const list = byEvent.get(event);
+    return list ? list.map((fn) => fn.listener || fn) : [];
+  }
+  function rawListeners(event) {
+    const list = byEvent.get(event);
+    return list ? list.slice() : [];
+  }
+  function listenerCount(event) {
+    const list = byEvent.get(event);
+    return list ? list.length : 0;
+  }
+  function eventNames() { return Array.from(byEvent.keys()); }
+  function setMaxListeners(n) {
+    if (typeof n !== 'number') {
+      const error = new TypeError(`The "setMaxListeners" argument must be of type number. Received ${received(n)}`);
+      error.code = 'ERR_INVALID_ARG_TYPE';
+      throw error;
+    }
+    if (Number.isNaN(n) || n < 0) {
+      const error = new RangeError(`The value of "setMaxListeners" is out of range. It must be >= 0. Received ${n}`);
+      error.code = 'ERR_OUT_OF_RANGE';
+      throw error;
+    }
+    defaultMax = n;
+    return process;
+  }
+  function getMaxListeners() {
+    return defaultMax;
+  }
+  process.on = on;
+  process.addListener = on;
+  process.once = once;
+  process.prependListener = prependListener;
+  process.prependOnceListener = prependOnceListener;
+  process.off = removeListener;
+  process.removeListener = removeListener;
+  process.removeAllListeners = removeAllListeners;
+  process.emit = emit;
+  process.listeners = listeners;
+  process.rawListeners = rawListeners;
+  process.listenerCount = listenerCount;
+  process.eventNames = eventNames;
+  process.setMaxListeners = setMaxListeners;
+  process.getMaxListeners = getMaxListeners;
+})
+"#,
+    )
+    .unwrap();
+    let script = v8::Script::compile(scope, code, None).unwrap();
+    let install = script.run(scope).unwrap();
+    let install = v8::Local::<v8::Function>::try_from(install).unwrap();
+    let undefined = v8::undefined(scope).into();
+    install
+        .call(scope, undefined, &[process_obj.into()])
+        .unwrap();
+}
+
 fn create_process_env_object<'scope>(
     scope: &mut v8::PinScope<'scope, '_>,
 ) -> v8::Local<'scope, v8::Object> {
@@ -1364,147 +1496,9 @@ pub fn setup_process_api(
     let release_key = v8::String::new(scope, "release").unwrap();
     process_obj.set(scope, release_key.into(), release_obj.into());
 
-    // v0.3.238: Add process.on() for event handlers (uncaughtException, unhandledRejection)
-    // Returns process object for chaining (Node.js standard behavior)
-    let on_key = v8::String::new(scope, "on").unwrap();
-    let on_func = v8::Function::new(
-        scope,
-        |_scope: &mut v8::PinScope,
-         args: v8::FunctionCallbackArguments,
-         mut retval: v8::ReturnValue| {
-            // Return the process object (this) for chaining
-            retval.set(args.this().into());
-        },
-    )
-    .unwrap();
-    process_obj.set(scope, on_key.into(), on_func.into());
-
-    // v0.3.238: Add process.off() for removing event handlers
-    // Returns process object for chaining
-    let off_key = v8::String::new(scope, "off").unwrap();
-    let off_func = v8::Function::new(
-        scope,
-        |_scope: &mut v8::PinScope,
-         args: v8::FunctionCallbackArguments,
-         mut retval: v8::ReturnValue| {
-            retval.set(args.this().into());
-        },
-    )
-    .unwrap();
-    process_obj.set(scope, off_key.into(), off_func.into());
-
-    // v0.3.238: Add process.removeListener() for removing specific event handlers
-    let remove_listener_key = v8::String::new(scope, "removeListener").unwrap();
-    let remove_listener_func = v8::Function::new(
-        scope,
-        |_scope: &mut v8::PinScope,
-         _args: v8::FunctionCallbackArguments,
-         mut retval: v8::ReturnValue| {
-            retval.set(v8::Object::new(_scope).into());
-        },
-    )
-    .unwrap();
-    process_obj.set(
-        scope,
-        remove_listener_key.into(),
-        remove_listener_func.into(),
-    );
-
-    // v0.3.242: Add process.setMaxListeners() for setting max listeners per event
-    // Returns process object for chaining
-    // v0.3.243: Fix - process.setMaxListeners(n) with single arg sets global default
-    let set_max_listeners_key = v8::String::new(scope, "setMaxListeners").unwrap();
-    let set_max_listeners_func = v8::Function::new(
-        scope,
-        |scope: &mut v8::PinScope,
-         args: v8::FunctionCallbackArguments,
-         mut retval: v8::ReturnValue| {
-            // Determine event name and n value
-            // If first arg is a number, treat it as n (set global default)
-            // If first arg is a string, treat it as event name, second arg is n
-            let (event_name, n) = if args.length() > 0 {
-                let first = args.get(0);
-                if first.is_number() {
-                    // Single argument: setMaxListeners(n) - sets "__default__"
-                    let n = first.int32_value(scope).unwrap_or(0);
-                    ("__default__".to_string(), n)
-                } else if first.is_string() || first.is_null_or_undefined() {
-                    // First arg is event name
-                    let name = first
-                        .to_string(scope)
-                        .map(|s| s.to_rust_string_lossy(scope))
-                        .unwrap_or_else(|| "__default__".to_string());
-                    let n = if args.length() > 1 {
-                        args.get(1).int32_value(scope).unwrap_or(0)
-                    } else {
-                        0
-                    };
-                    (name, n)
-                } else {
-                    // First arg is neither number nor string, treat as event name with default n
-                    ("__default__".to_string(), 0)
-                }
-            } else {
-                ("__default__".to_string(), 0)
-            };
-
-            // Validate n (must be >= 0)
-            let max_listeners = if n < 0 { 0 } else { n };
-
-            // Store in thread_local
-            MAX_LISTENERS.with(|map| {
-                let mut map = map.lock().unwrap();
-                map.insert(event_name, max_listeners);
-            });
-
-            // Return process object for chaining
-            retval.set(args.this().into());
-        },
-    )
-    .unwrap();
-    process_obj.set(
-        scope,
-        set_max_listeners_key.into(),
-        set_max_listeners_func.into(),
-    );
-
-    // v0.3.242: Add process.getMaxListeners() for getting max listeners per event
-    // Returns number (default 10)
-    let get_max_listeners_key = v8::String::new(scope, "getMaxListeners").unwrap();
-    let get_max_listeners_func = v8::Function::new(
-        scope,
-        |scope: &mut v8::PinScope,
-         args: v8::FunctionCallbackArguments,
-         mut retval: v8::ReturnValue| {
-            // Get event name (defaults to "__default__")
-            let event_name = if args.length() > 0 {
-                let name = args.get(0);
-                if name.is_string() || name.is_null_or_undefined() {
-                    name.to_string(scope)
-                        .map(|s| s.to_rust_string_lossy(scope))
-                        .unwrap_or_else(|| "__default__".to_string())
-                } else {
-                    "__default__".to_string()
-                }
-            } else {
-                "__default__".to_string()
-            };
-
-            // Get from thread_local (default 10)
-            let max_listeners = MAX_LISTENERS.with(|map| {
-                let map = map.lock().unwrap();
-                map.get(&event_name).copied().unwrap_or(10)
-            });
-
-            retval.set(v8::Integer::new(scope, max_listeners).into());
-        },
-    )
-    .unwrap();
-    process_obj.set(
-        scope,
-        get_max_listeners_key.into(),
-        get_max_listeners_func.into(),
-    );
+    // process.on/off/removeListener/setMaxListeners/getMaxListeners and friends:
+    // a real emitter, so uncaughtException/unhandledRejection can be emitted.
+    install_process_events(scope, process_obj);
 
     // v0.3.238: Add process.stdout (basic implementation)
     // v0.3.239: Add stdout.write() method

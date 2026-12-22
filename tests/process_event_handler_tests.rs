@@ -279,20 +279,31 @@ fn test_process_next_tick_exists() {
     );
 }
 
-/// Test that registering non-function handler doesn't crash
+/// Test that registering a non-function handler throws like Node 22
 #[test]
 #[serial]
 fn test_process_on_non_function_handler() {
     let mut runtime =
         amberjs::runtime_minimal::MinimalRuntime::new().expect("Failed to create runtime");
     let code = r#"
-        process.on('uncaughtException', 'not a function');
-        typeof process.on;
+        let caught = null;
+        try {
+            process.on('uncaughtException', 'not a function');
+        } catch (e) {
+            caught = e;
+        }
+        JSON.stringify({
+            name: caught && caught.name,
+            code: caught && caught.code,
+            isTypeError: caught instanceof TypeError,
+            onType: typeof process.on,
+        });
     "#;
     let result = runtime.execute_code(code).expect("Execution failed");
-    assert_eq!(
-        result.trim(),
-        "function",
-        "process.on should handle non-function gracefully"
-    );
+    let value: serde_json::Value =
+        serde_json::from_str(result.trim()).expect("result should be JSON");
+    assert_eq!(value["name"], "TypeError");
+    assert_eq!(value["code"], "ERR_INVALID_ARG_TYPE");
+    assert_eq!(value["isTypeError"], true);
+    assert_eq!(value["onType"], "function");
 }

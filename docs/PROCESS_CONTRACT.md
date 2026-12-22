@@ -41,9 +41,11 @@ These are Stable Limits of the shipped implementation — **not** Non-goals fict
 
 Not part of the Stable slice, but pinned by `tests/process_uncaught_exit_code_tests.rs` against Node 22:
 
-- An exception that escapes a timer, `setImmediate`, `process.nextTick`, `queueMicrotask`, or a callback the event loop delivers (including an `EventEmitter` `'error'` with no listener) stops the script. stderr gets the position, source line, and stack, and the exit code is `1`, whatever `process.exitCode` says. `globalThis.onerror` returning `true` still marks it handled ([`ERROR_EVENT_CONTRACT.md`](ERROR_EVENT_CONTRACT.md)).
+- An exception that escapes a timer, `setImmediate`, `process.nextTick`, `queueMicrotask`, or a callback the event loop delivers (including an `EventEmitter` `'error'` with no listener, and an exception thrown by an HTTP server request handler) stops the process. stderr gets the position, source line, and stack, and the exit code is `1`, whatever `process.exitCode` says. `globalThis.onerror` returning `true` still marks it handled ([`ERROR_EVENT_CONTRACT.md`](ERROR_EVENT_CONTRACT.md)).
+- `process` is a real event emitter for the fatal-error events: `on` / `addListener`, `once`, `prependListener`, `off` / `removeListener`, `removeAllListeners`, `emit`, `listeners` / `rawListeners`, `listenerCount`, `eventNames`, `setMaxListeners` / `getMaxListeners` work as in Node 22, including listener-argument validation (`ERR_INVALID_ARG_TYPE` / `ERR_OUT_OF_RANGE`). An `uncaughtException` listener receives `(error, origin)` and keeps the process alive; if it throws, the process exits `7` with the listener's error. This is still Preview, not part of the Stable slice.
+- An unhandled Promise rejection (including a throw inside an `async` function with no catch) prints the error stack to stderr and exits `1` at the end of the turn, like Node 22. A registered `unhandledRejection` listener receives `(reason, promise)` and prevents the exit; a rejection caught afterwards fires `rejectionHandled` with the promise. With only an `uncaughtException` listener, the rejection reaches it with origin `'unhandledRejection'` (non-Error reasons arrive as an `UnhandledPromiseRejection` / `ERR_UNHANDLED_REJECTION` wrapper). A `globalThis.onunhandledrejection` handler (or a prevented `unhandledrejection` event) also suppresses the exit.
 - `process.exitCode` starts as `undefined` and sets the exit code of `amber run`, `amber eval`, and `amber compile` binaries. `process.exit()` without an argument uses it. Invalid values throw `ERR_INVALID_ARG_TYPE` / `ERR_OUT_OF_RANGE`.
-- Known gaps: `process.on('uncaughtException' | 'unhandledRejection' | 'exit' | 'beforeExit')` listeners do not run, and an unhandled Promise rejection exits `0` unless that Promise is the script's completion value. An exception thrown by an HTTP server request handler is logged and the server keeps running.
+- Known gaps: `exit` and `beforeExit` listeners do not fire. `--unhandled-rejections=warn` (and `warn-with-error-code`) are not honored; rejections always use the default throw mode. When an HTTP handler throws and an `uncaughtException` listener handles it, Amber closes the request with a `500` instead of leaving the socket open like Node. The crash report for a non-Error rejection reason has no source excerpt line, and numeric reasons print unquoted where Node JSON-quotes them.
 
 ## Non-goals / still Preview
 
@@ -57,7 +59,7 @@ Do **not** treat these as Stable under this contract (even when a property exist
 - Node-faithful `hrtime(previous)` elapsed-diff semantics and a process-start monotonic clock (deliberately outside Stable; see Honest Limits G53)
 - `process.memory()` (Amber alias; not Node) and Node `memoryUsage.rss()` convenience
 - V8 `HeapStatistics` / Node heap-parity `heapUsed` / `heapTotal`
-- `on` / `off` / `removeListener` / `setMaxListeners` / `getMaxListeners` (**never** Stable: `on`/`off` do not register uncaught handlers — do not graduate as Limits fiction)
+- `on` / `off` / `removeListener` / `setMaxListeners` / `getMaxListeners` : real emitter mechanics, Preview only. The fatal-error events above are pinned under Exit status (Preview), not Stable.
 - `exit` / `exitCode` / `abort` / `kill` / `chdir` / `umask` / `config`
 - `dlopen` (N-API host stays Experimental; see CURRENT_SCOPE)
 - Matching Node EventEmitter `process` or libuv process semantics beyond `nextTick`, the `write` carve, the `hrtime` carve, and the `memoryUsage` carve

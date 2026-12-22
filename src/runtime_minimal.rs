@@ -285,26 +285,25 @@ thread_local! {
 }
 
 extern "C" fn promise_reject_callback(message: v8::PromiseRejectMessage) {
-    if message.get_event() != v8::PromiseRejectEvent::PromiseRejectWithNoHandler {
-        return;
-    }
     v8::callback_scope!(unsafe let scope, &message);
     let context = scope.get_current_context();
     let scope = &mut v8::ContextScope::new(scope, context);
-    let global = context.global(scope);
-    let key = v8::String::new(scope, "__amber_dispatch_unhandled_rejection").unwrap();
-    let Some(fn_val) = global.get(scope, key.into()) else {
-        return;
-    };
-    if !fn_val.is_function() {
-        return;
+    let promise = message.get_promise();
+    match message.get_event() {
+        v8::PromiseRejectEvent::PromiseRejectWithNoHandler => {
+            let reason = message
+                .get_value()
+                .unwrap_or_else(|| v8::undefined(scope).into());
+            let promise_global = v8::Global::new(scope, promise);
+            let reason_global = v8::Global::new(scope, reason);
+            uncaught::record_rejection(scope, promise_global, reason_global);
+        }
+        v8::PromiseRejectEvent::PromiseHandlerAddedAfterReject => {
+            let promise = v8::Global::new(scope, promise);
+            uncaught::record_handler_added(scope, promise);
+        }
+        _ => {}
     }
-    let func = v8::Local::<v8::Function>::try_from(fn_val).unwrap();
-    let promise: v8::Local<v8::Value> = message.get_promise().into();
-    let reason = message
-        .get_value()
-        .unwrap_or_else(|| v8::undefined(scope).into());
-    let _ = func.call(scope, global.into(), &[promise, reason]);
 }
 
 #[inline]
@@ -1515,22 +1514,17 @@ fn value_to_string_after_microtasks<'s>(
         crate::nodejs_core::net::pump_pending_socket_events_in_scope(scope, &context);
         execute_next_tick_callbacks(scope);
         scope.perform_microtask_checkpoint();
-        uncaught::check(scope)?;
+        uncaught::check_all(scope)?;
 
         match promise.state() {
             v8::PromiseState::Fulfilled => {
                 value = promise.result(scope);
             }
             v8::PromiseState::Rejected => {
-                let reason = promise.result(scope);
-                let reason_str = reason
-                    .to_string(scope)
-                    .map(|s| s.to_rust_string_lossy(scope))
-                    .unwrap_or_else(|| "Unknown promise rejection".to_string());
-                return Err(anyhow::anyhow!(
-                    "Unhandled Promise rejection: {}",
-                    reason_str
-                ));
+                // An unhandled rejection already failed in check_all above.
+                // Reaching here means a listener or a late handler took it,
+                // so the completion value is the rejection reason.
+                value = promise.result(scope);
             }
             v8::PromiseState::Pending => {
                 let wait_ms = if crate::web_api::worker_host::WorkerHost::has_active_workers()
@@ -5675,6 +5669,7 @@ impl MinimalRuntime {
         value: v8::Local<v8::Value>,
         module_path: &Path,
         timer_drain_limit_ms: u64,
+        internal_evaluation: bool,
     ) -> Result<(), String> {
         if !value.is_promise() {
             return Ok(());
@@ -5699,23 +5694,51 @@ impl MinimalRuntime {
             // after this loop / in the main event loop).
             Self::flush_pending_dynamic_imports(scope);
             scope.perform_microtask_checkpoint();
+            if internal_evaluation && promise.state() == v8::PromiseState::Rejected {
+                // Host-consumed evaluation (dynamic import / require): the
+                // rejection surfaces through the import promise, not as an
+                // unhandled rejection.
+                uncaught::suppress_rejection(scope, promise);
+                let reason = promise.result(scope);
+                let reason_str = reason
+                    .to_string(scope)
+                    .map(|s| s.to_rust_string_lossy(scope))
+                    .unwrap_or_else(|| "Unknown module rejection".to_string());
+                return Err(format!(
+                    "ES module '{}' rejected during evaluation: {}",
+                    module_path.display(),
+                    reason_str
+                ));
+            }
             if uncaught::is_pending() {
                 return Err("uncaught exception".to_string());
             }
+            if uncaught::has_pending_rejections() {
+                if let Err(error) = uncaught::check_all(scope) {
+                    uncaught::restore_pending(error);
+                    return Err("uncaught exception".to_string());
+                }
+            }
             match promise.state() {
                 v8::PromiseState::Fulfilled => return Ok(()),
-                v8::PromiseState::Rejected => {
-                    let reason = promise.result(scope);
-                    let reason_str = reason
-                        .to_string(scope)
-                        .map(|s| s.to_rust_string_lossy(scope))
-                        .unwrap_or_else(|| "Unknown module rejection".to_string());
-                    return Err(format!(
-                        "ES module '{}' rejected during evaluation: {}",
-                        module_path.display(),
-                        reason_str
-                    ));
-                }
+                v8::PromiseState::Rejected => match uncaught::rejection_state(scope, promise) {
+                    uncaught::RejectionState::Handled => return Ok(()),
+                    uncaught::RejectionState::Pending => {
+                        return Err("uncaught exception".to_string());
+                    }
+                    uncaught::RejectionState::Unknown => {
+                        let reason = promise.result(scope);
+                        let reason_str = reason
+                            .to_string(scope)
+                            .map(|s| s.to_rust_string_lossy(scope))
+                            .unwrap_or_else(|| "Unknown module rejection".to_string());
+                        return Err(format!(
+                            "ES module '{}' rejected during evaluation: {}",
+                            module_path.display(),
+                            reason_str
+                        ));
+                    }
+                },
                 v8::PromiseState::Pending => {}
             }
 
@@ -5762,6 +5785,42 @@ impl MinimalRuntime {
         ))
     }
 
+    /// Evaluate a module; when evaluation threw and an `uncaughtException`
+    /// listener (or `onerror`) already handled it, hand back a fulfilled
+    /// promise so loading continues instead of failing the whole module.
+    fn evaluate_esm_module<'scope>(
+        scope: &mut v8::PinScope<'scope, '_>,
+        module: v8::Local<v8::Module>,
+        module_path: &Path,
+    ) -> Result<v8::Local<'scope, v8::Value>, String> {
+        let outcome = {
+            v8::tc_scope!(let tc, scope);
+            match module.evaluate(tc) {
+                Some(promise) => Ok(v8::Global::new(tc, promise)),
+                None => {
+                    if let Some(error) = Self::take_esm_pending_error() {
+                        Err(error)
+                    } else if uncaught::is_pending() {
+                        Err("uncaught exception".to_string())
+                    } else if tc.has_caught() {
+                        // A listener already handled the throw; dropping this
+                        // TryCatch clears the caught state.
+                        let resolver = v8::PromiseResolver::new(tc).expect("promise resolver");
+                        let promise: v8::Local<v8::Value> = resolver.get_promise(tc).into();
+                        resolver.resolve(tc, v8::undefined(tc).into());
+                        Ok(v8::Global::new(tc, promise))
+                    } else {
+                        Err(format!(
+                            "Failed to evaluate ES module '{}'",
+                            module_path.display()
+                        ))
+                    }
+                }
+            }
+        };
+        outcome.map(|global| v8::Local::new(scope, &global))
+    }
+
     fn throw_esm_loader_error(scope: &mut v8::PinScope, message: String) {
         Self::set_esm_pending_error(message.clone());
         let error_message = v8::String::new(scope, &message).unwrap_or_else(|| {
@@ -5801,6 +5860,7 @@ impl MinimalRuntime {
             match promise.state() {
                 v8::PromiseState::Fulfilled => return Ok(()),
                 v8::PromiseState::Rejected => {
+                    uncaught::suppress_rejection(scope, promise);
                     return Err(EsmDynamicImportError::Value(promise.result(scope)));
                 }
                 v8::PromiseState::Pending => {}
@@ -5864,6 +5924,7 @@ impl MinimalRuntime {
                 if let Ok(promise) = v8::Local::<v8::Promise>::try_from(evaluation) {
                     match promise.state() {
                         v8::PromiseState::Rejected => {
+                            uncaught::suppress_rejection(scope, promise);
                             return Err(EsmDynamicImportError::Value(promise.result(scope)));
                         }
                         v8::PromiseState::Pending => {
@@ -5962,6 +6023,7 @@ impl MinimalRuntime {
                         });
                     }
                     v8::PromiseState::Rejected => {
+                        uncaught::suppress_rejection(scope, evaluation);
                         resolver.reject(scope, evaluation.result(scope));
                     }
                     v8::PromiseState::Fulfilled => {
@@ -6555,14 +6617,7 @@ impl MinimalRuntime {
                 }
             }
 
-            let evaluation = module.evaluate(scope).ok_or_else(|| {
-                Self::take_esm_pending_error().unwrap_or_else(|| {
-                    format!(
-                        "Failed to evaluate ES module '{}'",
-                        main_module_path.display()
-                    )
-                })
-            })?;
+            let evaluation = Self::evaluate_esm_module(scope, module, &main_module_path)?;
             // Fulfill deferred self-`import()` promises now that evaluation left
             // the Evaluating state (or after TLA settlement below).
             Self::flush_pending_dynamic_imports(scope);
@@ -6571,6 +6626,7 @@ impl MinimalRuntime {
                 evaluation,
                 &main_module_path,
                 timer_drain_limit_ms,
+                false,
             )?;
             Self::flush_pending_dynamic_imports(scope);
             Ok(evaluation)
@@ -6639,20 +6695,14 @@ impl MinimalRuntime {
                 }
             }
 
-            let evaluation = module.evaluate(scope).ok_or_else(|| {
-                Self::take_esm_pending_error().unwrap_or_else(|| {
-                    format!(
-                        "Failed to evaluate ES module '{}'",
-                        main_module_path.display()
-                    )
-                })
-            })?;
+            let evaluation = Self::evaluate_esm_module(scope, module, &main_module_path)?;
             Self::flush_pending_dynamic_imports(scope);
             Self::ensure_esm_evaluation_settled(
                 scope,
                 evaluation,
                 &main_module_path,
                 timer_drain_limit_ms,
+                true,
             )
             .map_err(|message| {
                 if module.get_status() == v8::ModuleStatus::Errored {
@@ -8432,16 +8482,20 @@ impl MinimalRuntime {
                 } catch (_) {
                     event = { type: 'unhandledrejection', promise: promise, reason: reason };
                 }
+                let handled = false;
                 try {
                     if (typeof globalThis.onunhandledrejection === 'function') {
+                        handled = true;
                         globalThis.onunhandledrejection(event);
                     }
                 } catch (_) {}
                 try {
                     if (typeof globalThis.dispatchEvent === 'function') {
-                        globalThis.dispatchEvent(event);
+                        if (globalThis.dispatchEvent(event) === false) handled = true;
                     }
                 } catch (_) {}
+                if (event && event.defaultPrevented) handled = true;
+                return handled;
             };
         })();
         "#;
@@ -8653,7 +8707,7 @@ impl MinimalRuntime {
             ) {
                 Ok(result) => result,
                 Err(error_message) => {
-                    uncaught::check(scope)?;
+                    uncaught::check_all(scope)?;
                     if scope.has_caught() {
                         let exception = scope.exception().unwrap_or_else(|| {
                             v8::String::new(scope, "Unknown module error")
@@ -8842,7 +8896,7 @@ impl MinimalRuntime {
             // Evaluating / mid-TLA (script-mode hosts never hit execute_esm_module).
             Self::flush_pending_dynamic_imports(scope);
             scope.perform_microtask_checkpoint();
-            uncaught::check(scope)?;
+            uncaught::check_all(scope)?;
             // Anything caught from here on escaped a callback the pumps below
             // delivered (net, child_process, stdin, ...).
             scope.reset();
@@ -8869,7 +8923,7 @@ impl MinimalRuntime {
             }
 
             uncaught::settle(scope);
-            uncaught::check(scope)?;
+            uncaught::check_all(scope)?;
 
             let has_initial_pending_work = {
                 let timer_manager = crate::event_loop::get_async_timer_manager();
@@ -8995,7 +9049,7 @@ impl MinimalRuntime {
             }
 
             uncaught::settle(scope);
-            uncaught::check(scope)?;
+            uncaught::check_all(scope)?;
 
             // v0.3.261: Only yield if no immediate work has arrived, avoiding unnecessary 5ms delay
             let has_immediate_work = {
@@ -9016,7 +9070,7 @@ impl MinimalRuntime {
             scope.perform_microtask_checkpoint();
             Self::flush_pending_dynamic_imports(scope);
             scope.perform_microtask_checkpoint();
-            uncaught::check(scope)?;
+            uncaught::check_all(scope)?;
             scope.reset();
 
             // Deliver async child_process callbacks completed on host threads.
@@ -9064,7 +9118,7 @@ impl MinimalRuntime {
             execute_next_tick_callbacks(scope);
             scope.perform_microtask_checkpoint();
             uncaught::settle(scope);
-            uncaught::check(scope)?;
+            uncaught::check_all(scope)?;
 
             // The check phase above runs setImmediate callbacks inside the loop,
             // so a pending immediate is never stuck behind a later timer.
@@ -9151,7 +9205,7 @@ impl MinimalRuntime {
                 break;
             }
         }
-        uncaught::check(scope)?;
+        uncaught::check_all(scope)?;
 
         // CLI `amber run` keeps the process alive while HTTP servers listen.
         // Tests leave `http_server_keep_alive` false so listen() returns.
@@ -9205,7 +9259,7 @@ impl MinimalRuntime {
                     (p + net_p + sock_p + fs_watch_p + stdin_p, websocket_events)
                 };
                 uncaught::settle(scope);
-                uncaught::check(scope)?;
+                uncaught::check_all(scope)?;
 
                 let listening = crate::nodejs_core::http::has_listening_http_servers()
                     || crate::nodejs_core::net::has_listening_net_servers()

@@ -715,12 +715,18 @@ fn finalize_agent_os_sandbox(options: &PermissionCliOptions, file: &Path) -> Res
 /// Print a failed script run and exit 1. An uncaught exception already carries
 /// its complete report.
 fn script_cli_fail(err: &anyhow::Error) -> ! {
-    if err.is::<amberjs::nodejs_core::uncaught::UncaughtException>() {
+    let mut code = 1;
+    if let Some(uncaught) = err.downcast_ref::<amberjs::nodejs_core::uncaught::UncaughtException>()
+    {
         eprintln!("{err}");
+        // Node exits 7 when the uncaughtException handler itself throws.
+        if uncaught.handler_threw() {
+            code = 7;
+        }
     } else {
         eprintln!("Error: {err}");
     }
-    std::process::exit(1);
+    std::process::exit(code);
 }
 
 /// Exit with `process.exitCode` when the script set a non-zero one.
