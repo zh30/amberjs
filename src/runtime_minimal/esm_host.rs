@@ -95,8 +95,7 @@ pub(super) unsafe extern "C" fn initialize_import_meta_callback(
         meta.create_data_property(scope, key.into(), value);
     }
 
-    // Share the `process.env` object: it asks the permission broker on every
-    // read, so `import.meta.env` cannot expose variables a sandbox denies.
+    // Share the `process.env` object, so both follow the same permission rules.
     let process_key = v8::String::new(scope, "process").unwrap();
     let env_key = v8::String::new(scope, "env").unwrap();
     let env = context

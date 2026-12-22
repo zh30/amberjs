@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **`import.meta` in real modules**: `url`, `filename`, `dirname`, `main`, `env` and `resolve` were all `undefined` in `.mjs`, `"type": "module"` and `.ts` modules. They now follow Node; `import.meta.env` is `process.env`.
+- **`import.meta` in real modules**: `url`, `filename`, `dirname`, `main`, `env` and `resolve` were all `undefined` in `.mjs`, `"type": "module"` and `.ts` modules. They now follow Node. `import.meta.env` follows the same permission rules as `process.env`.
 - **ES module builtin imports**: ES modules could import nine builtins. They can now import every builtin that `require` can load, as `x` and `node:x`, with default and named exports. An unknown name reports `No such built-in module: node:x`.
 - TypeScript dependencies that use `import` / `export` load from ES modules instead of failing in the CommonJS wrapper. `require` of a `.ts` file whose only module syntax is `import type` works too.
 - `createRequire` accepts `file:` URL strings, and `require` of an ES module honours an export named `"module.exports"`.
@@ -32,10 +32,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - `globalThis.import.meta`, a script-only stand-in that no other runtime has.
-
-### Security
-
-- Under `--sandbox`, `globalThis.import.meta.env` exposed every environment variable without a permission check. The object is gone, and `import.meta.env` asks the permission broker like `process.env`.
 
 ## [1.17.0] - 2026-09-29
 

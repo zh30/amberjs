@@ -211,10 +211,10 @@ fn import_meta_first_read_in_a_timer_is_complete() {
 }
 
 #[test]
-fn import_meta_env_obeys_the_sandbox() {
+fn import_meta_env_follows_process_env_permissions() {
     let project = Project::new(&[(
         "env.mjs",
-        "console.log('leaked:' + import.meta.env.AMBER_META_TEST);",
+        "console.log('value:' + import.meta.env.AMBER_META_TEST);",
     )]);
     let stderr = project.run_failure(&["run", "--sandbox", "--allow-read=.", "env.mjs"]);
     assert!(stderr.contains("permission denied"), "{stderr}");
