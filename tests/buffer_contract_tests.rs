@@ -156,3 +156,27 @@ fn pool_size_and_alloc_unsafe_small_uses_pool() {
         "#);
     assert_eq!(out, "8192|true|true|true|true|true");
 }
+
+#[test]
+#[serial]
+fn from_base64_and_latin1_decode_like_node() {
+    let out = run(r#"
+        const hex = (text, encoding) => Buffer.from(text, encoding).toString('hex');
+        [
+          hex('eyJhIjoxfQ', 'base64'),
+          hex('eyJhIjoxfQ==', 'base64url'),
+          hex('a-_b', 'base64'),
+          hex('a+/b', 'base64url'),
+          hex('YW Jj\n', 'base64'),
+          hex('YWJj!!ZGVm', 'base64'),
+          hex('YWJj=ZGVm', 'base64'),
+          hex('Y', 'base64'),
+          hex('\u00c8a\u0141', 'latin1'),
+          hex('\u00c8a', 'binary'),
+        ].join('|');
+        "#);
+    assert_eq!(
+        out,
+        "7b2261223a317d|7b2261223a317d|6befdb|6befdb|616263|616263646566|616263||c86141|c861"
+    );
+}

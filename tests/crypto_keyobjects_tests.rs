@@ -729,12 +729,12 @@ console.log(secretKey.length === 13 ? 'PASS' : 'FAIL');
 fn test_create_secret_key_asymmetric_key_type() {
     let code = r#"
 const secretKey = crypto.createSecretKey(Buffer.from('my-secret-key'));
-console.log(secretKey.asymmetricKeyType === 'secret' ? 'PASS' : 'FAIL');
+console.log(secretKey.asymmetricKeyType === undefined ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
     assert!(
         output.contains("PASS"),
-        "Expected asymmetricKeyType to be 'secret': {}",
+        "Expected asymmetricKeyType to be undefined for secret keys: {}",
         output
     );
 }
@@ -1015,4 +1015,87 @@ console.log(key1.type === key2.type ? 'PASS' : 'FAIL');
         "Expected different keys to be independent: {}",
         output
     );
+}
+
+#[test]
+#[serial]
+fn test_key_object_class_identity_and_details() {
+    let code = r#"
+const { KeyObject } = require('crypto');
+const pair = (namedCurve) => crypto.generateKeyPairSync('ec', {
+  namedCurve,
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+});
+const rsa = crypto.generateKeyPairSync('rsa', {
+  modulusLength: 2048,
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+});
+const secret = crypto.createSecretKey(Buffer.from('key'));
+const ec = crypto.createPrivateKey(pair('secp384r1').privateKey);
+const rsaPublic = crypto.createPublicKey(Buffer.from(rsa.publicKey));
+console.log([secret, ec, rsaPublic].every((key) => key instanceof KeyObject), {} instanceof KeyObject);
+console.log(secret.type, secret.symmetricKeySize, secret.asymmetricKeyDetails);
+console.log(ec.symmetricKeySize, JSON.stringify(ec.asymmetricKeyDetails));
+const details = rsaPublic.asymmetricKeyDetails;
+console.log(details.modulusLength, details.publicExponent === 65537n);
+try { new KeyObject('secret'); } catch (error) { console.log(error.name); }
+"#;
+    assert_eq!(
+        run_js_test(code),
+        "true false\nsecret 3 undefined\nundefined {\"namedCurve\":\"secp384r1\"}\n2048 true\nTypeError"
+    );
+}
+
+#[test]
+#[serial]
+fn test_create_hmac_accepts_secret_key_object() {
+    let code = r#"
+const mac = (key) => crypto.createHmac('sha256', key).update('data').digest('hex');
+const bytes = Buffer.from([0, 255, 128, 7]);
+console.log(mac(crypto.createSecretKey(bytes)) === mac(bytes));
+const { privateKey } = crypto.generateKeyPairSync('ec', {
+  namedCurve: 'prime256v1',
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+});
+try { mac(crypto.createPrivateKey(privateKey)); } catch (error) { console.log(error.name); }
+"#;
+    assert_eq!(run_js_test(code), "true\nTypeError");
+}
+
+#[test]
+#[serial]
+fn test_secret_key_export_returns_the_key_bytes() {
+    let code = r#"
+const key = crypto.createSecretKey(Buffer.from([1, 2, 255]));
+console.log(key.export().toString('hex'), key.export({ format: 'buffer' }).toString('hex'));
+console.log(key.export('buffer').toString('hex'), key.export('raw').toString('hex'));
+console.log(JSON.stringify(key.export({ format: 'jwk' })));
+"#;
+    assert_eq!(
+        run_js_test(code),
+        "0102ff 0102ff\n0102ff 0102ff\n{\"kty\":\"oct\",\"k\":\"AQL_\"}"
+    );
+}
+
+#[test]
+#[serial]
+fn test_sign_and_verify_accept_key_object_in_options() {
+    let code = r#"
+const pem = crypto.generateKeyPairSync('rsa', {
+  modulusLength: 2048,
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+});
+const options = { padding: 6, saltLength: 32 };
+const privateKey = crypto.createPrivateKey(pem.privateKey);
+const publicKey = crypto.createPublicKey(pem.publicKey);
+const signature = crypto.createSign('RSA-SHA256').update('data').sign({ key: privateKey, ...options }, 'base64');
+const verify = (data) => crypto.createVerify('RSA-SHA256').update(data)
+  .verify({ key: publicKey, ...options }, signature, 'base64');
+console.log(verify('data'), verify('other'));
+"#;
+    assert_eq!(run_js_test(code), "true false");
 }

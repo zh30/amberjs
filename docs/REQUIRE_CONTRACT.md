@@ -26,7 +26,7 @@ The contract is not feature-gated. Library users that construct `MinimalRuntime`
 
 `require('fs')`, `require('node:fs')`, and the other names in the resolver builtin list return the object already installed on the runtime (or throw when that object is missing). `require.resolve('fs')` and `require.resolve('node:path')` return the bare names `"fs"` and `"path"`.
 
-An unknown `node:…` or `amber:…` specifier throws `Error` whose message is `Cannot find module '…'`. There is no `error.code`.
+An unknown `node:…` or `amber:…` specifier throws `Error` whose message is `Cannot find module '…'` and whose `code` is `ERR_UNKNOWN_BUILTIN_MODULE`. `require.resolve` of the same name throws `MODULE_NOT_FOUND`, as in Node.
 
 Loading a builtin through `require` does **not** promote that module's API to Stable. Callers must use the module's own contract (or treat it as Preview).
 
@@ -42,11 +42,24 @@ After resolution, a file module is loaded as follows:
 | TSX / JSX | `.tsx` / `.jsx` | `module.exports` after oxc transpile |
 | ES module | `.mjs`, or `.js` when nearest `"type"` is `"module"` | The ESM namespace object (named exports as properties). If the module has an export named `"module.exports"` (`export { x as 'module.exports' }`), `require` returns that value instead, as in Node |
 
-CommonJS wrappers receive `(module, exports, __dirname, __filename)` and a local `require` / `require.resolve` bound to that module directory. Assigning `module.exports = value` replaces what later `require` calls receive. Property writes on `exports` work when `module.exports` was not replaced.
+CommonJS wrappers receive `(module, exports, __dirname, __filename, require)`, where `require` / `require.resolve` are bound to that module directory. Assigning `module.exports = value` replaces what later `require` calls receive. Property writes on `exports` work when `module.exports` was not replaced.
 
-The same absolute path returns the same exports object on later `require` calls (identity cache). `require.cache` is not defined.
+The cache holds the `module` object of each absolute path, and every `require` returns its current `module.exports`. Later `require` calls therefore return the same exports object. `require.cache` is not defined.
 
-Circular CommonJS graphs see the partial `exports` object of a module that is still evaluating. Two-way `require` between file modules completes without throwing.
+In a circular CommonJS graph, `require` of a module that is still evaluating returns its `module.exports` at that moment, as in Node. If the module already reassigned `module.exports`, the requirer gets the new value; otherwise it gets the partial `exports` object. Two-way `require` between file modules completes without throwing.
+
+### Load failures
+
+An error raised while a module loads reaches the caller of `require` unchanged, through any number of nested `require` calls:
+
+- A thrown value keeps its identity, including values that are not `Error` objects.
+- A missing dependency throws the resolution error described under [Failure messages](#failure-messages), from the module that asked for it.
+- A CommonJS file that does not parse throws `SyntaxError`. Its `stack` names the file, line, and column.
+- An ES module that throws during evaluation, or fails to compile, throws that error. So does an `import` of a CommonJS file that throws.
+
+A CommonJS module that fails to load is removed from the cache, so a later `require` runs it again. Modules that finished loading before the failure stay cached. An error that no one catches ends `amber run` with exit code 1.
+
+Stack frames use the module's own file name and line numbers.
 
 `module.children` exists as an array on the entry module and stays empty. It is not a Node-compatible children list.
 
@@ -63,11 +76,16 @@ Circular CommonJS graphs see the partial `exports` object of a module that is st
 
 ### Failure messages
 
-Unresolved relative or package paths throw `Error` whose message is `Cannot find module '<specifier>' from '<parentDir>'`.
+Unresolved relative or package paths throw `Error` whose message is `Cannot find module '<specifier>' from '<parentDir>'`, from `require`, `require.resolve`, and `createRequire(…)`. The error has:
 
-Package configuration failures put the Node-shaped token in the message string (still no `error.code`):
+- `code`: `'MODULE_NOT_FOUND'`, so `if (error.code !== 'MODULE_NOT_FOUND') throw error` works around optional dependencies.
+- `requireStack`: an array of file paths. The first is the file that made the request, followed by the file that first required it, up to the entry.
 
-| Token in `error.message` | Meaning |
+A dependency that is missing inside an existing module has the same `code`; `requireStack[0]` tells the two cases apart.
+
+Package configuration failures put the Node-shaped token in the message string and in `error.code`. They have no `requireStack`:
+
+| `error.code`, also in `error.message` | Meaning |
 | :--- | :--- |
 | `ERR_PACKAGE_PATH_NOT_EXPORTED` | Subpath not listed in `"exports"` (or blocked by `null`) |
 | `ERR_PACKAGE_IMPORT_NOT_DEFINED` | `#` import missing from `"imports"` |
@@ -82,7 +100,7 @@ Under `amber run --sandbox` (and any other permission-broker deny of filesystem 
 - Full Node `Module` class, `Module._load`, `Module._resolveFilename`, `Module.createRequire` from a separate class instance, or `require.extensions`.
 - `require.cache` as a user-visible map (the runtime cache is internal).
 - Populated `module.children` / `module.parent` graphs for nested loads (`module.parent` on the entry is `null`).
-- `error.code === 'MODULE_NOT_FOUND'` (or any `error.code` on resolve failures).
+- Node's `Require stack:` lines in `error.message`. The paths are in `error.requireStack`.
 - `createRequire(…).resolve` and `createRequire(…).main`.
 - npm lifecycle, Yarn/pnpm resolution, or reading lockfiles during `require`.
 - Promoting builtin module method tables to Stable by naming them here.

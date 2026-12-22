@@ -244,6 +244,12 @@ enum EsmDynamicImportError<'scope> {
     Value(v8::Local<'scope, v8::Value>),
 }
 
+impl From<String> for EsmDynamicImportError<'_> {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
 /// Outcome of preparing a dynamic import before settling its Promise.
 enum DynamicImportPrep<'scope> {
     /// Module namespace ready now.
@@ -450,17 +456,40 @@ pub struct HttpResponse {
     pub headers: std::collections::HashMap<String, String>,
 }
 
+/// Node's `base64` and `base64url` decoders are one lenient decoder: both
+/// alphabets are accepted, padding is optional and ends the input, and any other
+/// character is skipped. It never fails.
+fn decode_base64_like_node(s: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(s.len() / 4 * 3 + 2);
+    let mut pending: u32 = 0;
+    let mut pending_bits = 0;
+    for byte in s.bytes() {
+        let sextet = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => break,
+            _ => continue,
+        };
+        pending = (pending << 6) | u32::from(sextet);
+        pending_bits += 6;
+        if pending_bits >= 8 {
+            pending_bits -= 8;
+            bytes.push((pending >> pending_bits) as u8);
+        }
+    }
+    bytes
+}
+
 /// Helper function to encode a string to bytes with the specified encoding
 fn encode_string_to_bytes(s: &str, encoding: &str) -> Vec<u8> {
-    let engine = base64::engine::general_purpose::STANDARD;
     match encoding.to_lowercase().as_str() {
         "utf8" | "utf-8" | "utf8mb4" => s.as_bytes().to_vec(),
         "hex" => hex::decode(s).unwrap_or_else(|_| s.as_bytes().to_vec()),
-        "base64" => engine.decode(s).unwrap_or_else(|_| s.as_bytes().to_vec()),
-        "base64url" => base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(s.trim_end_matches('='))
-            .unwrap_or_else(|_| s.as_bytes().to_vec()),
-        "latin1" | "ascii" | "binary" => s.bytes().collect(),
+        "base64" | "base64url" => decode_base64_like_node(s),
+        "latin1" | "ascii" | "binary" => s.encode_utf16().map(|unit| unit as u8).collect(),
         _ => s.as_bytes().to_vec(), // Default to UTF-8
     }
 }
@@ -3178,6 +3207,36 @@ fn rsa_pss_saltlen(value: i64) -> Result<RsaPssSaltlen, String> {
     }
 }
 
+/// A PEM passed as a byte view or `ArrayBuffer` becomes a string. Any other key
+/// input is returned unchanged.
+fn pem_text_from_bytes<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    key_input: v8::Local<'s, v8::Value>,
+) -> v8::Local<'s, v8::Value> {
+    if !key_input.is_array_buffer_view() && !key_input.is_array_buffer() {
+        return key_input;
+    }
+    get_bytes_from_value(scope, key_input, None)
+        .ok()
+        .and_then(|bytes| v8::String::new(scope, &String::from_utf8_lossy(&bytes)))
+        .map_or(key_input, Into::into)
+}
+
+/// PEM of a `KeyObject`, or of `{ key }` where `key` is a PEM string, PEM bytes
+/// or a `KeyObject`.
+fn get_key_pem(scope: &mut v8::PinScope, key_obj: v8::Local<v8::Object>) -> String {
+    let key_name = v8::String::new(scope, "key").unwrap();
+    let inner = key_obj
+        .get(scope, key_name.into())
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok());
+    if let Some(pem) = inner.and_then(|inner| get_string_property(scope, inner, "pem")) {
+        return pem;
+    }
+    get_string_property(scope, key_obj, "key")
+        .or_else(|| get_string_property(scope, key_obj, "pem"))
+        .unwrap_or_default()
+}
+
 fn get_signature_key_options(
     scope: &mut v8::PinScope,
     key_value: v8::Local<v8::Value>,
@@ -3197,9 +3256,7 @@ fn get_signature_key_options(
     let key_obj = key_value
         .to_object(scope)
         .ok_or_else(|| "key must be an object".to_string())?;
-    let key = get_string_property(scope, key_obj, "key")
-        .or_else(|| get_string_property(scope, key_obj, "pem"))
-        .unwrap_or_default();
+    let key = get_key_pem(scope, key_obj);
     let padding = get_i64_property(scope, key_obj, "padding");
     let salt_length = get_i64_property(scope, key_obj, "saltLength");
 
@@ -3563,12 +3620,7 @@ fn get_rsa_key_and_padding(
     let key_obj = key_value
         .to_object(scope)
         .ok_or_else(|| "key must be an object".to_string())?;
-    let key_prop = v8::String::new(scope, "key").unwrap();
-    let key = key_obj
-        .get(scope, key_prop.into())
-        .and_then(|value| value.to_string(scope))
-        .map(|value| value.to_rust_string_lossy(scope))
-        .unwrap_or_default();
+    let key = get_key_pem(scope, key_obj);
 
     let padding_prop = v8::String::new(scope, "padding").unwrap();
     let padding = key_obj.get(scope, padding_prop.into()).and_then(|value| {
@@ -4238,7 +4290,7 @@ pub fn v8_exception_to_runtime_error(
             // useful source location is the first following "at ..." frame.
             s.lines()
                 .map(str::trim)
-                .find(|line| line.starts_with("at "))
+                .find(|line| line.starts_with("at ") && !line.contains(MODULE_REQUIRE_SCRIPT))
                 .map(ToString::to_string)
         });
 
@@ -4285,6 +4337,150 @@ pub fn v8_exception_to_runtime_error(
             None,
         )
     }
+}
+
+/// V8 keeps the position of a SyntaxError on its `Message` only, so `stack` would
+/// name the caller of `require` but not the file that failed to parse. Adds that
+/// position as the first frame.
+fn add_syntax_error_location(
+    scope: &mut v8::PinScope,
+    exception: v8::Local<v8::Value>,
+    message: v8::Local<v8::Message>,
+) {
+    let Ok(error) = v8::Local::<v8::Object>::try_from(exception) else {
+        return;
+    };
+    let stack_key = v8::String::new(scope, "stack").unwrap();
+    let (Some(file), Some(line), Some(stack)) = (
+        message.get_script_resource_name(scope),
+        message.get_line_number(scope),
+        error.get(scope, stack_key.into()),
+    ) else {
+        return;
+    };
+    let file = file.to_rust_string_lossy(scope);
+    let stack = stack.to_rust_string_lossy(scope);
+    let (header, frames) = stack.split_once('\n').unwrap_or((stack.as_str(), ""));
+    let column = message.get_start_column() + 1;
+    let located = format!("{header}\n    at {file}:{line}:{column}\n{frames}");
+    let located = v8::String::new(scope, located.trim_end()).unwrap();
+    error.set(scope, stack_key.into(), located.into());
+}
+
+/// A CommonJS module that is compiled and cached but has not run yet.
+struct PreparedCjsModule<'s> {
+    wrapper: v8::Local<'s, v8::Function>,
+    module: v8::Local<'s, v8::Object>,
+    require: v8::Local<'s, v8::Value>,
+    dirname: v8::Local<'s, v8::String>,
+    filename: v8::Local<'s, v8::String>,
+    cache: v8::Local<'s, v8::Object>,
+    cache_key: v8::Local<'s, v8::String>,
+}
+
+thread_local! {
+    /// The file that first required each loaded CommonJS module.
+    static MODULE_REQUIRERS: std::cell::RefCell<std::collections::HashMap<String, String>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// File of the module whose `require` is running, or the entry file.
+fn current_module_filename(scope: &mut v8::PinScope) -> String {
+    let global = scope.get_current_context().global(scope);
+    get_string_property(scope, global, "__filename").unwrap_or_default()
+}
+
+/// Throws a failed module lookup with Node's `code`, and for `MODULE_NOT_FOUND`
+/// also `requireStack`: the requiring file, then the file that required it, up
+/// to the entry.
+fn throw_resolve_error(scope: &mut v8::PinScope, message: &str, code: Option<&str>) {
+    let message = v8::String::new(scope, message).unwrap();
+    let error = v8::Exception::error(scope, message);
+    if let (Ok(error), Some(code)) = (v8::Local::<v8::Object>::try_from(error), code) {
+        let code_key = v8::String::new(scope, "code").unwrap();
+        let code_value = v8::String::new(scope, code).unwrap();
+        error.set(scope, code_key.into(), code_value.into());
+
+        if code == "MODULE_NOT_FOUND" {
+            let mut files = vec![current_module_filename(scope)];
+            MODULE_REQUIRERS.with(|requirers| {
+                let requirers = requirers.borrow();
+                while let Some(requirer) = files.last().and_then(|file| requirers.get(file)) {
+                    if files.contains(requirer) {
+                        break;
+                    }
+                    files.push(requirer.clone());
+                }
+            });
+            let stack = v8::Array::new(scope, 0);
+            for (index, file) in files.iter().enumerate() {
+                let file = v8::String::new(scope, file).unwrap();
+                stack.set_index(scope, index as u32, file.into());
+            }
+            let stack_key = v8::String::new(scope, "requireStack").unwrap();
+            error.set(scope, stack_key.into(), stack.into());
+        }
+    }
+    scope.throw_exception(error);
+}
+
+/// Script name of the helper below, so it can be told apart from user frames.
+const MODULE_REQUIRE_SCRIPT: &str = "amber:internal/require";
+
+/// Builds the `require` passed to one CommonJS module. It captures the module
+/// directory, so module code cannot break sibling resolution by mutating global
+/// `__dirname` before calling `require("./sibling")`.
+fn module_local_require<'scope>(
+    scope: &mut v8::PinScope<'scope, '_>,
+    module_dirname: &str,
+    module_filename: &str,
+) -> Option<v8::Local<'scope, v8::Value>> {
+    let source = v8::String::new(
+        scope,
+        r#"(function(moduleDir, moduleFile) {
+const globalRequire = globalThis.require;
+function fromModule(load, specifier) {
+  const previousDirname = globalThis.__dirname;
+  const previousFilename = globalThis.__filename;
+  globalThis.__dirname = moduleDir;
+  globalThis.__filename = moduleFile;
+  try {
+    return load(specifier);
+  } finally {
+    globalThis.__dirname = previousDirname;
+    globalThis.__filename = previousFilename;
+  }
+}
+function require(specifier) {
+  return fromModule(globalRequire, specifier);
+}
+require.main = globalRequire.main;
+require.resolve = function(specifier) {
+  return fromModule(globalRequire.resolve, specifier);
+};
+return require;
+})"#,
+    )?;
+    let resource_name = v8::String::new(scope, MODULE_REQUIRE_SCRIPT)?;
+    let origin = v8::ScriptOrigin::new(
+        scope,
+        resource_name.into(),
+        0,
+        0,
+        false,
+        0,
+        None,
+        false,
+        false,
+        false,
+        None,
+    );
+    let factory = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
+    let factory = v8::Local::<v8::Function>::try_from(factory).ok()?;
+    let dirname = v8::String::new(scope, module_dirname)?;
+    let filename = v8::String::new(scope, module_filename)?;
+    let undefined = v8::undefined(scope);
+    factory.call(scope, undefined.into(), &[dirname.into(), filename.into()])
 }
 
 /// amber:* product surface named by a require id. Node builtins are absent.
@@ -5571,7 +5767,7 @@ impl MinimalRuntime {
         let error_message = v8::String::new(scope, &message).unwrap_or_else(|| {
             v8::String::new(scope, "ES module loader error").expect("static V8 string")
         });
-        let error = v8::Exception::type_error(scope, error_message);
+        let error = v8::Exception::error(scope, error_message);
         scope.throw_exception(error);
     }
 
@@ -6033,14 +6229,22 @@ impl MinimalRuntime {
             )
         })?;
         let undefined = v8::undefined(scope);
-        require_fn
-            .call(scope, undefined.into(), &[module_specifier.into()])
-            .ok_or_else(|| {
-                format!(
-                    "Failed to load CommonJS dependency '{}'",
-                    module_path.display()
-                )
-            })
+        v8::tc_scope!(let scope, scope);
+        if let Some(exports) = require_fn.call(scope, undefined.into(), &[module_specifier.into()])
+        {
+            return Ok(exports);
+        }
+        let cause = scope
+            .exception()
+            .and_then(|exception| exception.to_detail_string(scope))
+            .map(|cause| cause.to_rust_string_lossy(scope))
+            .unwrap_or_else(|| "unknown error".to_string());
+        scope.rethrow();
+        Err(format!(
+            "Failed to load CommonJS dependency '{}': {}",
+            module_path.display(),
+            cause
+        ))
     }
 
     fn commonjs_named_export_names(
@@ -6269,7 +6473,13 @@ impl MinimalRuntime {
             return match Self::create_esm_commonjs_module(scope, &module_path) {
                 Ok(module) => Some(module),
                 Err(error) => {
-                    Self::throw_esm_loader_error(scope, error);
+                    v8::tc_scope!(let tc, scope);
+                    if tc.has_caught() {
+                        Self::set_esm_pending_error(error);
+                        tc.rethrow();
+                    } else {
+                        Self::throw_esm_loader_error(tc, error);
+                    }
                     None
                 }
             };
@@ -6386,7 +6596,10 @@ impl MinimalRuntime {
         code: &str,
         main_module_filename: &str,
         timer_drain_limit_ms: u64,
-    ) -> Result<(v8::Local<'scope, v8::Value>, Vec<(PathBuf, [u8; 32])>), String> {
+    ) -> Result<
+        (v8::Local<'scope, v8::Value>, Vec<(PathBuf, [u8; 32])>),
+        EsmDynamicImportError<'scope>,
+    > {
         let main_module_path = Self::normalized_module_path(Path::new(main_module_filename));
 
         ESM_MODULE_LOAD_STATE.with(|state| {
@@ -6405,20 +6618,24 @@ impl MinimalRuntime {
             match module.instantiate_module(scope, Self::esm_resolve_callback) {
                 Some(true) => {}
                 Some(false) => {
-                    return Err(Self::take_esm_pending_error().unwrap_or_else(|| {
-                        format!(
-                            "Failed to instantiate ES module '{}'",
-                            main_module_path.display()
-                        )
-                    }));
+                    return Err(Self::take_esm_pending_error()
+                        .unwrap_or_else(|| {
+                            format!(
+                                "Failed to instantiate ES module '{}'",
+                                main_module_path.display()
+                            )
+                        })
+                        .into());
                 }
                 None => {
-                    return Err(Self::take_esm_pending_error().unwrap_or_else(|| {
-                        format!(
-                            "Failed to instantiate ES module '{}'",
-                            main_module_path.display()
-                        )
-                    }));
+                    return Err(Self::take_esm_pending_error()
+                        .unwrap_or_else(|| {
+                            format!(
+                                "Failed to instantiate ES module '{}'",
+                                main_module_path.display()
+                            )
+                        })
+                        .into());
                 }
             }
 
@@ -6436,7 +6653,14 @@ impl MinimalRuntime {
                 evaluation,
                 &main_module_path,
                 timer_drain_limit_ms,
-            )?;
+            )
+            .map_err(|message| {
+                if module.get_status() == v8::ModuleStatus::Errored {
+                    EsmDynamicImportError::Value(Self::esm_module_exception_value(scope, module))
+                } else {
+                    message.into()
+                }
+            })?;
             Self::flush_pending_dynamic_imports(scope);
             let namespace_global = v8::Global::new(scope, module.get_module_namespace());
             let source_fingerprints = ESM_MODULE_LOAD_STATE.with(|state| {
@@ -14996,7 +15220,8 @@ impl MinimalRuntime {
             |scope: &mut v8::PinScope,
              args: v8::FunctionCallbackArguments,
              mut retval: v8::ReturnValue| {
-                let key_input = args.get(0);
+                let key_input = v8::Local::new(scope, args.get(0));
+                let key_input = pem_text_from_bytes(scope, key_input);
 
                 // Parse input - can be string (PEM), buffer, or object with key property
                 let mut pem_key: Option<String> = None;
@@ -15119,7 +15344,7 @@ impl MinimalRuntime {
                 };
 
                 // Create PrivateKey object with type information
-                let private_key_obj = v8::Object::new(scope);
+                let private_key_obj = crate::nodejs_core::crypto::new_key_object(scope);
 
                 // Set type property
                 let type_key = v8::String::new(scope, "type").unwrap().into();
@@ -15253,7 +15478,8 @@ impl MinimalRuntime {
             |scope: &mut v8::PinScope,
              args: v8::FunctionCallbackArguments,
              mut retval: v8::ReturnValue| {
-                let key_input = args.get(0);
+                let key_input = v8::Local::new(scope, args.get(0));
+                let key_input = pem_text_from_bytes(scope, key_input);
 
                 // Can be string (PEM), buffer, or KeyObject
                 let mut pem_key: Option<String> = None;
@@ -15385,7 +15611,7 @@ impl MinimalRuntime {
                 };
 
                 // Create PublicKey object
-                let public_key_obj = v8::Object::new(scope);
+                let public_key_obj = crate::nodejs_core::crypto::new_key_object(scope);
 
                 let type_key = v8::String::new(scope, "type").unwrap().into();
                 let type_val = v8::String::new(scope, "public").unwrap().into();
@@ -15584,15 +15810,11 @@ impl MinimalRuntime {
                 let key_base64 = STANDARD.encode(&key_bytes);
 
                 // Create SecretKey object
-                let secret_key_obj = v8::Object::new(scope);
+                let secret_key_obj = crate::nodejs_core::crypto::new_key_object(scope);
 
                 let type_key = v8::String::new(scope, "type").unwrap().into();
                 let type_val = v8::String::new(scope, "secret").unwrap().into();
                 secret_key_obj.set(scope, type_key, type_val);
-
-                let asym_type_key = v8::String::new(scope, "asymmetricKeyType").unwrap().into();
-                let asym_type_val = v8::String::new(scope, "secret").unwrap().into();
-                secret_key_obj.set(scope, asym_type_key, asym_type_val);
 
                 // Store key length
                 let length_key = v8::String::new(scope, "length").unwrap().into();
@@ -15611,11 +15833,12 @@ impl MinimalRuntime {
                     |scope: &mut v8::PinScope,
                      args: v8::FunctionCallbackArguments,
                      mut retval: v8::ReturnValue| {
-                        let format = args
-                            .get(0)
-                            .to_string(scope)
-                            .map(|s| s.to_rust_string_lossy(scope))
-                            .unwrap_or_else(|| "raw".to_string());
+                        let format = match v8::Local::<v8::Object>::try_from(args.get(0)) {
+                            Ok(options) => get_string_property(scope, options, "format"),
+                            Err(_) if args.get(0).is_undefined() => None,
+                            Err(_) => Some(args.get(0).to_rust_string_lossy(scope)),
+                        }
+                        .unwrap_or_else(|| "buffer".to_string());
 
                         let this_obj = args.this();
                         let pem_str_name = v8::String::new(scope, "pem").unwrap();
@@ -15626,18 +15849,19 @@ impl MinimalRuntime {
                             let key_bytes = STANDARD.decode(&base64_str).unwrap_or_default();
 
                             if format == "raw" || format == "buffer" {
-                                // Return as Uint8Array
-                                let array_buffer = v8::ArrayBuffer::new(scope, key_bytes.len());
-                                if let Some(view) =
-                                    v8::Uint8Array::new(scope, array_buffer, 0, key_bytes.len())
-                                {
-                                    retval.set(view.into());
-                                }
+                                let result = create_buffer_wrapper(scope, &key_bytes);
+                                retval.set(result.into());
+                            } else if format == "jwk" {
+                                let k = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                                    .encode(&key_bytes);
+                                let jwk = serde_json::json!({ "kty": "oct", "k": k });
+                                let result = serde_json_value_to_v8(scope, &jwk);
+                                retval.set(result);
                             } else if format == "base64" {
                                 let result = v8::String::new(scope, &base64_str).unwrap();
                                 retval.set(result.into());
                             } else {
-                                let error_msg = format!("export: unsupported format '{}'. Supported: raw, buffer, base64", format);
+                                let error_msg = format!("export: unsupported format '{}'. Supported: raw, buffer, base64, jwk", format);
                                 let error = v8::String::new(scope, &error_msg).unwrap();
                                 let error_obj = v8::Exception::type_error(scope, error);
                                 scope.throw_exception(error_obj);
@@ -16948,12 +17172,15 @@ impl MinimalRuntime {
         }
     }
 
+    /// Resolves and loads a file module. Returns the compiled wrapper when a
+    /// CommonJS module still has to run. Every other outcome is final: `retval`
+    /// is set or an exception is pending.
     #[inline(never)]
-    fn cjs_require_user_module(
-        scope: &mut v8::PinScope,
+    fn cjs_prepare_user_module<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
         module_id_str: &str,
-        mut retval: v8::ReturnValue,
-    ) {
+        retval: &mut v8::ReturnValue,
+    ) -> Option<PreparedCjsModule<'s>> {
         let result_obj = v8::Object::new(scope);
         // First, try to get __dirname from global context for relative path resolution
         let context = scope.get_current_context();
@@ -16972,7 +17199,7 @@ impl MinimalRuntime {
             Ok(crate::nodejs_core::commonjs_resolver::ResolvedModule::File(path)) => path,
             Ok(crate::nodejs_core::commonjs_resolver::ResolvedModule::Builtin(name)) => {
                 if !ensure_product_module_for_require(scope, &name) {
-                    return;
+                    return None;
                 }
                 let clean = name.strip_prefix("amber:").unwrap_or(&name);
                 for candidate in &[name.as_str(), clean] {
@@ -16980,14 +17207,14 @@ impl MinimalRuntime {
                     if let Some(val) = global.get(scope, lookup_key.into()) {
                         if !val.is_undefined() && !val.is_null() {
                             retval.set(val);
-                            return;
+                            return None;
                         }
                     }
                     let amber_key = v8::String::new(scope, &format!("__{}", candidate)).unwrap();
                     if let Some(val) = global.get(scope, amber_key.into()) {
                         if !val.is_undefined() && !val.is_null() {
                             retval.set(val);
-                            return;
+                            return None;
                         }
                     }
                     let full_amber_key =
@@ -16995,7 +17222,7 @@ impl MinimalRuntime {
                     if let Some(val) = global.get(scope, full_amber_key.into()) {
                         if !val.is_undefined() && !val.is_null() {
                             retval.set(val);
-                            return;
+                            return None;
                         }
                     }
                 }
@@ -17003,7 +17230,7 @@ impl MinimalRuntime {
                 let error_str = v8::String::new(scope, &error_msg).unwrap();
                 let error_obj = v8::Exception::error(scope, error_str);
                 scope.throw_exception(error_obj.into());
-                return;
+                return None;
             }
             Err(error) => {
                 // v0.3.281: Handle readline module - return from global.readline
@@ -17015,7 +17242,7 @@ impl MinimalRuntime {
                             let default_key = v8::String::new(scope, "default").unwrap().into();
                             result_obj.set(scope, default_key, readline_val);
                             retval.set(result_obj.into());
-                            return;
+                            return None;
                         }
                     }
                     // Fallback if readline not found
@@ -17023,13 +17250,11 @@ impl MinimalRuntime {
                     let error_str = v8::String::new(scope, error_msg).unwrap();
                     let error_obj = v8::Exception::error(scope, error_str);
                     scope.throw_exception(error_obj.into());
-                    return;
+                    return None;
                 }
 
-                let error_str = v8::String::new(scope, &error.to_string()).unwrap();
-                let error_obj = v8::Exception::error(scope, error_str);
-                scope.throw_exception(error_obj.into());
-                return;
+                throw_resolve_error(scope, &error.to_string(), error.code());
+                return None;
             }
         };
 
@@ -17042,7 +17267,7 @@ impl MinimalRuntime {
                         let error_str = v8::String::new(scope, &error.to_string()).unwrap();
                         let error_obj = v8::Exception::error(scope, error_str);
                         scope.throw_exception(error_obj.into());
-                        return;
+                        return None;
                     }
                 };
             if module_format
@@ -17089,14 +17314,14 @@ impl MinimalRuntime {
                             ) {
                                 Ok(true) => {
                                     retval.set(cached_namespace);
-                                    return;
+                                    return None;
                                 }
                                 Ok(false) => {}
                                 Err(error) => {
                                     let error_str = v8::String::new(scope, &error).unwrap();
                                     let error_obj = v8::Exception::type_error(scope, error_str);
                                     scope.throw_exception(error_obj.into());
-                                    return;
+                                    return None;
                                 }
                             }
                         }
@@ -17111,7 +17336,7 @@ impl MinimalRuntime {
                     let error_str = v8::String::new(scope, &error.to_string()).unwrap();
                     let error_obj = v8::Exception::type_error(scope, error_str);
                     scope.throw_exception(error_obj.into());
-                    return;
+                    return None;
                 }
 
                 let module_code = match std::fs::read_to_string(&module_path) {
@@ -17125,11 +17350,13 @@ impl MinimalRuntime {
                         let error_str = v8::String::new(scope, &error_msg).unwrap();
                         let error_obj = v8::Exception::error(scope, error_str);
                         scope.throw_exception(error_obj.into());
-                        return;
+                        return None;
                     }
                 };
 
                 let module_filename = module_path.to_string_lossy().to_string();
+                // Compile and link failures leave V8's own exception pending.
+                v8::tc_scope!(let scope, scope);
                 match Self::execute_esm_module_namespace(
                     scope,
                     &module_code,
@@ -17151,13 +17378,22 @@ impl MinimalRuntime {
                         );
                         retval.set(namespace);
                     }
-                    Err(error) => {
+                    Err(EsmDynamicImportError::Value(exception)) => {
+                        scope.reset();
+                        scope.throw_exception(exception);
+                        scope.rethrow();
+                    }
+                    Err(EsmDynamicImportError::Message(_)) if scope.has_caught() => {
+                        scope.rethrow();
+                    }
+                    Err(EsmDynamicImportError::Message(error)) => {
                         let error_str = v8::String::new(scope, &error).unwrap();
                         let error_obj = v8::Exception::error(scope, error_str);
-                        scope.throw_exception(error_obj.into());
+                        scope.throw_exception(error_obj);
+                        scope.rethrow();
                     }
                 }
-                return;
+                return None;
             }
 
             let cache_global_key = v8::String::new(scope, "__amberjsModuleCache").unwrap();
@@ -17175,11 +17411,17 @@ impl MinimalRuntime {
             let cache_key_string = module_path.to_string_lossy().to_string();
             let cache_key = v8::String::new(scope, &cache_key_string).unwrap();
 
-            if let Some(cached_exports) = cache_obj.get(scope, cache_key.into()) {
-                if !cached_exports.is_undefined() {
-                    retval.set(cached_exports);
-                    return;
+            // Entries are module objects, as in Node, so a circular require reads
+            // the current `module.exports` even after the module reassigned it.
+            let module_exports_key = v8::String::new(scope, "exports").unwrap();
+            if let Some(cached_module) = cache_obj
+                .get(scope, cache_key.into())
+                .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+            {
+                if let Some(exports) = cached_module.get(scope, module_exports_key.into()) {
+                    retval.set(exports);
                 }
+                return None;
             }
 
             // Read and execute the module file
@@ -17191,7 +17433,7 @@ impl MinimalRuntime {
                 let error_str = v8::String::new(scope, &error.to_string()).unwrap();
                 let error_obj = v8::Exception::type_error(scope, error_str);
                 scope.throw_exception(error_obj.into());
-                return;
+                return None;
             }
 
             match std::fs::read_to_string(&module_path) {
@@ -17212,13 +17454,15 @@ impl MinimalRuntime {
                                 let error_str = v8::String::new(scope, &error_msg).unwrap();
                                 let error_obj = v8::Exception::syntax_error(scope, error_str);
                                 scope.throw_exception(error_obj.into());
-                                return;
+                                return None;
                             }
                         };
                         let json_exports = serde_json_value_to_v8(scope, &json_value);
-                        cache_obj.set(scope, cache_key.into(), json_exports);
+                        let json_module = v8::Object::new(scope);
+                        json_module.set(scope, module_exports_key.into(), json_exports);
+                        cache_obj.set(scope, cache_key.into(), json_module.into());
                         retval.set(json_exports);
-                        return;
+                        return None;
                     }
 
                     let code = if module_format
@@ -17241,7 +17485,7 @@ impl MinimalRuntime {
                                 let error_obj =
                                     v8::Exception::syntax_error(scope, error_str);
                                 scope.throw_exception(error_obj.into());
-                                return;
+                                return None;
                             }
                         }
                     } else if module_format
@@ -17264,7 +17508,7 @@ impl MinimalRuntime {
                                 let error_obj =
                                     v8::Exception::syntax_error(scope, error_str);
                                 scope.throw_exception(error_obj.into());
-                                return;
+                                return None;
                             }
                         }
                     } else {
@@ -17274,9 +17518,14 @@ impl MinimalRuntime {
                     // Create new module and exports objects for this module
                     let module_obj = v8::Object::new(scope);
                     let exports_obj = v8::Object::new(scope);
-                    let module_exports_key = v8::String::new(scope, "exports").unwrap().into();
-                    module_obj.set(scope, module_exports_key, exports_obj.clone().into());
-                    cache_obj.set(scope, cache_key.into(), exports_obj.clone().into());
+                    module_obj.set(scope, module_exports_key.into(), exports_obj.into());
+                    cache_obj.set(scope, cache_key.into(), module_obj.into());
+                    let requirer = current_module_filename(scope);
+                    MODULE_REQUIRERS.with(|requirers| {
+                        requirers
+                            .borrow_mut()
+                            .insert(module_path.to_string_lossy().to_string(), requirer);
+                    });
 
                     // Set up __dirname and __filename for the module
                     let module_dirname = module_path
@@ -17285,115 +17534,64 @@ impl MinimalRuntime {
                         .unwrap_or_else(|| "/".to_string());
                     let module_filename = module_path.to_string_lossy().to_string();
 
-                    // Create a wrapper function to execute the module code.
-                    // The local require captures this module directory, so module
-                    // code cannot break sibling resolution by mutating global
-                    // __dirname before calling require("./sibling").
-                    let module_dir_json = serde_json::to_string(&module_dirname).unwrap();
+                    // Function parameters stay on their own line; the origin's line
+                    // offset hides it, so stack frames match the module file.
                     let wrapper_code = format!(
-                        r#"(function(module, exports, __dirname, __filename) {{
-const __amberjsModuleDir = {module_dir_json};
-const __amberjsGlobalRequire = globalThis.require;
-function require(specifier) {{
-  const __previousDirname = globalThis.__dirname;
-  const __previousFilename = globalThis.__filename;
-  globalThis.__dirname = __amberjsModuleDir;
-  globalThis.__filename = __filename;
-  try {{
-    return __amberjsGlobalRequire(specifier);
-  }} finally {{
-    globalThis.__dirname = __previousDirname;
-    globalThis.__filename = __previousFilename;
-  }}
-}}
-require.main = __amberjsGlobalRequire.main;
-require.resolve = function(specifier) {{
-  const __previousDirname = globalThis.__dirname;
-  const __previousFilename = globalThis.__filename;
-  globalThis.__dirname = __amberjsModuleDir;
-  globalThis.__filename = __filename;
-  try {{
-    return __amberjsGlobalRequire.resolve(specifier);
-  }} finally {{
-    globalThis.__dirname = __previousDirname;
-    globalThis.__filename = __previousFilename;
-  }}
-}};
-{code}
-}})"#
+                        "(function(module, exports, __dirname, __filename, require) {{\n{code}\n}})"
                     );
 
-                    // Compile and run the module code
-                    let script_source = v8::String::new(scope, &wrapper_code).unwrap();
-                    let Some(script) = v8::Script::compile(scope, script_source, None) else {
-                        let error_msg = format!(
-                            "Error compiling CommonJS module '{}'",
-                            module_path.display()
-                        );
-                        let error_str = v8::String::new(scope, &error_msg).unwrap();
-                        let error_obj = v8::Exception::syntax_error(scope, error_str);
-                        scope.throw_exception(error_obj.into());
-                        return;
-                    };
-                    let Some(wrapper_func_val) = script.run(scope) else {
-                        return;
-                    };
+                    // Holds a compile error while the cache entry is removed.
+                    v8::tc_scope!(let scope, scope);
 
-                    // Convert to function
-                    let wrapper_func =
-                        v8::Local::<v8::Function>::try_from(wrapper_func_val).unwrap();
-
-                    // Call the wrapper with module context
-                    let undefined = v8::undefined(scope);
-                    let dirname_val = v8::String::new(scope, &module_dirname).unwrap().into();
-                    let filename_val = v8::String::new(scope, &module_filename).unwrap().into();
-                    let global_dirname_key = v8::String::new(scope, "__dirname").unwrap();
-                    let global_filename_key = v8::String::new(scope, "__filename").unwrap();
-                    let previous_dirname = global.get(scope, global_dirname_key.into());
-                    let previous_filename = global.get(scope, global_filename_key.into());
-                    let set_dirname_key = v8::String::new(scope, "__dirname").unwrap().into();
-                    global.set(scope, set_dirname_key, dirname_val);
-                    let set_filename_key = v8::String::new(scope, "__filename").unwrap().into();
-                    global.set(scope, set_filename_key, filename_val);
-
-                    let call_result = wrapper_func.call(
+                    let resource_name = v8::String::new(scope, &module_filename).unwrap();
+                    let script_origin = v8::ScriptOrigin::new(
                         scope,
-                        undefined.into(),
-                        &[
-                            module_obj.clone().into(),
-                            exports_obj.clone().into(),
-                            dirname_val,
-                            filename_val,
-                        ],
+                        resource_name.into(),
+                        -1,
+                        0,
+                        false,
+                        0,
+                        None,
+                        false,
+                        false,
+                        false,
+                        None,
                     );
+                    let script_source = v8::String::new(scope, &wrapper_code).unwrap();
+                    let Some(script) =
+                        v8::Script::compile(scope, script_source, Some(&script_origin))
+                    else {
+                        if let (Some(exception), Some(message)) =
+                            (scope.exception(), scope.message())
+                        {
+                            add_syntax_error_location(scope, exception, message);
+                        }
+                        cache_obj.delete(scope, cache_key.into());
+                        scope.rethrow();
+                        return None;
+                    };
+                    let (Some(wrapper), Some(module_require)) = (
+                        script.run(scope),
+                        module_local_require(scope, &module_dirname, &module_filename),
+                    ) else {
+                        cache_obj.delete(scope, cache_key.into());
+                        scope.rethrow();
+                        return None;
+                    };
 
-                    if let Some(previous_dirname) = previous_dirname {
-                        let restore_dirname_key =
-                            v8::String::new(scope, "__dirname").unwrap().into();
-                        global.set(scope, restore_dirname_key, previous_dirname);
-                    }
-                    if let Some(previous_filename) = previous_filename {
-                        let restore_filename_key =
-                            v8::String::new(scope, "__filename").unwrap().into();
-                        global.set(scope, restore_filename_key, previous_filename);
-                    }
-
-                    if call_result.is_none() {
-                        return;
-                    }
-
-                    // Return module.exports so assignments like
-                    // module.exports = { ... } are reflected.
-                    let module_exports_lookup_key =
-                        v8::String::new(scope, "exports").unwrap().into();
-                    if let Some(module_exports) = module_obj.get(scope, module_exports_lookup_key) {
-                        cache_obj.set(scope, cache_key.into(), module_exports);
-                        retval.set(module_exports);
-                    } else {
-                        cache_obj.set(scope, cache_key.into(), exports_obj.clone().into());
-                        retval.set(exports_obj.into());
-                    }
-                    return;
+                    let Ok(wrapper) = v8::Local::<v8::Function>::try_from(wrapper) else {
+                        cache_obj.delete(scope, cache_key.into());
+                        return None;
+                    };
+                    return Some(PreparedCjsModule {
+                        wrapper,
+                        module: module_obj,
+                        require: module_require,
+                        dirname: v8::String::new(scope, &module_dirname).unwrap(),
+                        filename: resource_name,
+                        cache: cache_obj,
+                        cache_key,
+                    });
                 }
                 Err(e) => {
                     let error_msg =
@@ -17401,17 +17599,82 @@ require.resolve = function(specifier) {{
                     let error_str = v8::String::new(scope, &error_msg).unwrap();
                     let error_obj = v8::Exception::error(scope, error_str);
                     scope.throw_exception(error_obj.into());
-                    return;
+                    return None;
                 }
             }
         }
 
         // Throw error for unknown modules
         let error_msg = format!("Cannot find module '{}'", module_id_str);
-        let error_str = v8::String::new(scope, &error_msg).unwrap();
-        let error_obj = v8::Exception::error(scope, error_str);
-        scope.throw_exception(error_obj.into());
-        return;
+        throw_resolve_error(scope, &error_msg, Some("MODULE_NOT_FOUND"));
+        None
+    }
+
+    /// Loads a file module. This frame stays on the stack while nested modules
+    /// load, so it must stay small: unoptimized builds overflow the V8 stack after
+    /// a few nested requires otherwise.
+    #[inline(never)]
+    fn cjs_require_user_module(
+        scope: &mut v8::PinScope,
+        module_id_str: &str,
+        mut retval: v8::ReturnValue,
+    ) {
+        let Some(prepared) = Self::cjs_prepare_user_module(scope, module_id_str, &mut retval)
+        else {
+            return;
+        };
+
+        // `Object::Get` and `Object::Set` clear a pending exception on entry, so
+        // the cleanup below would drop the module's error. Hold it in a TryCatch
+        // and rethrow once cleanup is done.
+        v8::tc_scope!(let scope, scope);
+        let global = scope.get_current_context().global(scope);
+        let exports_key = v8::String::new(scope, "exports").unwrap().into();
+        let dirname_key = v8::String::new(scope, "__dirname").unwrap().into();
+        let filename_key = v8::String::new(scope, "__filename").unwrap().into();
+        let previous_dirname = global.get(scope, dirname_key);
+        let previous_filename = global.get(scope, filename_key);
+        global.set(scope, dirname_key, prepared.dirname.into());
+        global.set(scope, filename_key, prepared.filename.into());
+
+        let undefined = v8::undefined(scope).into();
+        let exports = prepared.module.get(scope, exports_key).unwrap_or(undefined);
+        let completed = prepared
+            .wrapper
+            .call(
+                scope,
+                undefined,
+                &[
+                    prepared.module.into(),
+                    exports,
+                    prepared.dirname.into(),
+                    prepared.filename.into(),
+                    prepared.require,
+                ],
+            )
+            .is_some();
+
+        if let Some(previous_dirname) = previous_dirname {
+            global.set(scope, dirname_key, previous_dirname);
+        }
+        if let Some(previous_filename) = previous_filename {
+            global.set(scope, filename_key, previous_filename);
+        }
+
+        if !completed {
+            // A later require must run the module again.
+            prepared.cache.delete(scope, prepared.cache_key.into());
+            scope.rethrow();
+            return;
+        }
+
+        // Read again: the module may have assigned `module.exports = { ... }`.
+        match prepared.module.get(scope, exports_key) {
+            Some(exports) => retval.set(exports),
+            None => {
+                scope.rethrow();
+            }
+        }
     }
 
     /// Set up CommonJS module system (require, module, exports, __dirname, __filename)
@@ -17449,6 +17712,8 @@ require.resolve = function(specifier) {{
         let module_exports_key = v8::String::new(scope, "exports").unwrap().into();
         module_obj.set(scope, module_exports_key, exports_obj.clone().into());
 
+        MODULE_REQUIRERS.with(|requirers| requirers.borrow_mut().clear());
+
         // Create require function
         let require_fn = v8::Function::new(
             scope,
@@ -17471,9 +17736,7 @@ require.resolve = function(specifier) {{
                         builtin_name.to_string()
                     } else {
                         let error_msg = format!("Cannot find module '{}'", requested_module_id_str);
-                        let error_str = v8::String::new(scope, &error_msg).unwrap();
-                        let error_obj = v8::Exception::error(scope, error_str);
-                        scope.throw_exception(error_obj.into());
+                        throw_resolve_error(scope, &error_msg, Some("ERR_UNKNOWN_BUILTIN_MODULE"));
                         return;
                     }
                 } else if let Some(amber_name) = requested_module_id_str.strip_prefix("amber:") {
@@ -17484,9 +17747,7 @@ require.resolve = function(specifier) {{
                         amber_name.to_string()
                     } else {
                         let error_msg = format!("Cannot find module '{}'", requested_module_id_str);
-                        let error_str = v8::String::new(scope, &error_msg).unwrap();
-                        let error_obj = v8::Exception::error(scope, error_str);
-                        scope.throw_exception(error_obj.into());
+                        throw_resolve_error(scope, &error_msg, Some("ERR_UNKNOWN_BUILTIN_MODULE"));
                         return;
                     }
                 } else {
@@ -17542,9 +17803,7 @@ require.resolve = function(specifier) {{
                                 retval.set(resolved_str.into());
                             }
                             Err(error) => {
-                                let error_str = v8::String::new(scope, &error.to_string()).unwrap();
-                                let error_obj = v8::Exception::error(scope, error_str);
-                                scope.throw_exception(error_obj.into());
+                                throw_resolve_error(scope, &error.to_string(), error.code());
                             }
                         }
                         return;
@@ -17597,8 +17856,10 @@ require.resolve = function(specifier) {{
   if (!globalThis.module) return;
   globalThis.module.createRequire = function(filename) {
     var dir = '.';
+    var file = String(filename);
     if (typeof filename === 'string' && /^file:/i.test(filename)) {
       filename = globalThis.require('url').fileURLToPath(filename);
+      file = filename;
     }
     if (typeof filename === 'string') {
       var idx = Math.max(filename.lastIndexOf('/'), filename.lastIndexOf('\\'));
@@ -17607,13 +17868,16 @@ require.resolve = function(specifier) {{
       var href = String(filename.href).replace(/^file:\/\//, '');
       var idx2 = href.lastIndexOf('/');
       dir = idx2 >= 0 ? (href.slice(0, idx2) || '/') : href;
+      file = href;
     }
     var req = globalThis.require;
     return function createdRequire(id) {
       var prev = globalThis.__dirname;
+      var prevFile = globalThis.__filename;
       globalThis.__dirname = dir;
+      globalThis.__filename = file;
       try { return req(id); }
-      finally { globalThis.__dirname = prev; }
+      finally { globalThis.__dirname = prev; globalThis.__filename = prevFile; }
     };
   };
 })();
