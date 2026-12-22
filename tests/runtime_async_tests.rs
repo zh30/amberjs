@@ -6,7 +6,7 @@ mod async_runtime_tests {
 
     use amberjs::runtime_minimal::MinimalRuntime;
     use std::io::{Read, Write};
-    use std::net::{TcpListener, TcpStream};
+    use std::net::{TcpListener, TcpStream, ToSocketAddrs};
     use std::thread;
     use std::time::Duration;
 
@@ -123,9 +123,26 @@ mod async_runtime_tests {
         assert_eq!(observed.unwrap().trim(), "true");
     }
 
+    fn httpbin_reachable() -> bool {
+        ("httpbin.org", 443)
+            .to_socket_addrs()
+            .ok()
+            .and_then(|mut addresses| addresses.next())
+            .is_some_and(|address| {
+                TcpStream::connect_timeout(&address, Duration::from_secs(8)).is_ok()
+            })
+    }
+
+    // fetch 的信任根编译在 reqwest 里，本地 TLS 服务器无法替代公网 HTTPS，
+    // 所以断网时跳过；本地 HTTP fetch 由 test_fetch_with_options 覆盖。
     #[test]
     #[serial_test::serial]
     fn test_real_http_fetch() {
+        if !httpbin_reachable() {
+            eprintln!("skipping public HTTPS fetch: httpbin.org unreachable");
+            return;
+        }
+
         let mut runtime = MinimalRuntime::new().unwrap();
 
         // 测试真实的 HTTP fetch
