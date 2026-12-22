@@ -433,6 +433,7 @@ pub fn cp_fork_callback(
             .insert(fork_id, v8::Global::new(scope, child_obj));
     });
 
+    super::child_pids::register(&child);
     thread::spawn(move || {
         run_parent_ipc(fork_id, stream, child);
     });
@@ -496,7 +497,9 @@ fn run_parent_ipc(fork_id: u64, mut reader: TcpStream, mut child: Child) {
         }
     });
 
-    let code = child.wait().map(|s| s.code().unwrap_or(1)).unwrap_or(1);
+    let code = super::child_pids::wait(&mut child)
+        .map(|s| s.code().unwrap_or(1))
+        .unwrap_or(1);
     let _ = reader_thread.join();
     push_exit(fork_id, code);
 }

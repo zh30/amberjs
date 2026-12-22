@@ -1762,7 +1762,15 @@ pub fn setup_process_api(
                     if pid == current_pid as i32 {
                         false // Can't send signal to self in this context
                     } else {
-                        unsafe { libc::kill(pid as libc::pid_t, signal as libc::c_int) == 0 }
+                        match super::child_pids::send_signal(pid, signal as libc::c_int) {
+                            Ok(sent) => sent,
+                            Err(error) => {
+                                let message = v8::String::new(scope, &error.to_string()).unwrap();
+                                let exception = v8::Exception::error(scope, message);
+                                scope.throw_exception(exception);
+                                return;
+                            }
+                        }
                     }
                 }
                 #[cfg(target_family = "windows")]
@@ -1825,6 +1833,15 @@ pub fn process_dlopen_callback(
     }
 
     let filename = filename_val.to_rust_string_lossy(scope);
+    let filename = match crate::permissions::authorize_native_addon(&filename) {
+        Ok(filename) => filename,
+        Err(error) => {
+            let message = v8::String::new(scope, &error.to_string()).unwrap();
+            let exception = v8::Exception::error(scope, message);
+            scope.throw_exception(exception);
+            return;
+        }
+    };
     let path = std::path::Path::new(&filename);
 
     if !path.exists() {

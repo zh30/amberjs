@@ -154,7 +154,7 @@ fn check_net_permission(
     if let Err(error) = crate::permissions::check_global_permission(
         crate::permissions::PermissionKind::Network,
         action,
-        crate::permissions::ResourceId::Url(format!("tcp://{host}:{port}")),
+        crate::permissions::tcp_resource(host, port),
     ) {
         throw_coded(scope, "ERR_ACCESS_DENIED", &error.to_string());
         return false;

@@ -56,6 +56,7 @@ amber run --deny-fs --allow-read config.json app.js
 amber eval --deny-net --allow-net example.com "new WebSocket('wss://example.com/socket')"
 amber eval --deny-env --allow-env PUBLIC_TOKEN "process.env.PUBLIC_TOKEN"
 amber eval --deny-run --allow-run git "require('child_process').exec('git')"
+amber run --deny-run --allow-ffi ./native/image.node app.js
 amber eval --permission-policy amber.policy.json "process.env.PUBLIC_TOKEN"
 amber bundle --deny-fs --allow-read src/index.js --allow-write dist/bundle.js src/index.js --outfile dist/bundle.js
 amber debug --deny-fs --allow-read script.js script.js
@@ -81,10 +82,13 @@ amber serve --deny-net --host 127.0.0.1 --port 3000
     "deny_env": true,
     "allow_env": ["PUBLIC_TOKEN"],
     "deny_run": true,
-    "allow_run": ["git"]
+    "allow_run": ["git"],
+    "allow_ffi": ["./native/image.node"]
   }
 }
 ```
+
+`--sandbox` 和 `--deny-run` 同时拒绝 `amber:ffi`、原生扩展（`process.dlopen`）、原始内存地址，以及向自身和自己创建的子进程以外的进程发送信号。`--allow-ffi`（策略键 `allow_ffi`）逐个放行原生库：文件、目录、由系统加载器查找的名称，或代表当前可执行文件的 `self`。原始内存地址没有放行参数。
 
 策略文件中的相对文件路径按策略文件所在目录解析。未传权限参数或策略文件时，当前默认仍是 allow-all 兼容模式。`run`、`test` 和 `bundle` 的入口源码读取也受 `FileSystem/Read` 约束；使用 `--deny-fs` 时需要对入口文件显式 `--allow-read`。`amber test` 无文件发现模式在扫描项目根目录和递归目录前同样检查 `FileSystem/Read`，避免被拒绝时回退执行内置 smoke tests。包管理命令的 registry 访问、`curl` 调用、`package.json` / lockfile 读写和 `node_modules` 扫描会进入同一套 broker；`bunx --deny-run` 会在下载或创建安装目录前按目标包名执行 `Process/Execute` 检查；`--allow-net` 只恢复 outbound `Network/Connect`，监听端口需显式 `--allow-listen` 或 policy `allow_listen`；`serve --deny-net` 会在报告 HTTP/HTTPS server configured 前按 `http(s)://host:port` 执行 `Network/Listen` 检查。
 

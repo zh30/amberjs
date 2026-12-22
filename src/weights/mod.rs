@@ -102,6 +102,7 @@ fn ggml_type_element_size(dtype_id: u32) -> f64 {
 }
 
 pub fn parse_gguf_file(path: &Path) -> Result<GGUFMetadata, String> {
+    crate::permissions::check_path(crate::permissions::PermissionAction::Read, path)?;
     let mut file = File::open(path).map_err(|e| format!("Failed to open file: {}", e))?;
     let mut magic = [0u8; 4];
     file.read_exact(&mut magic)
@@ -315,6 +316,7 @@ fn read_gguf_typed_value<R: Read>(
 }
 
 pub fn parse_safetensors_file(path: &Path) -> Result<SafeTensorsMetadata, String> {
+    crate::permissions::check_path(crate::permissions::PermissionAction::Read, path)?;
     let mut file = File::open(path).map_err(|e| format!("Failed to open file: {}", e))?;
     let mut buf8 = [0u8; 8];
     file.read_exact(&mut buf8)
@@ -500,6 +502,14 @@ pub fn setup_weights_api(
             let tensor_name = args.get(1).to_rust_string_lossy(scope);
             let path = Path::new(&path_str);
 
+            if let Err(message) =
+                crate::permissions::check_path(crate::permissions::PermissionAction::Read, path)
+            {
+                let msg = v8::String::new(scope, &message).unwrap();
+                let exc = v8::Exception::error(scope, msg);
+                scope.throw_exception(exc);
+                return;
+            }
             let file = match File::open(path) {
                 Ok(f) => f,
                 Err(e) => {

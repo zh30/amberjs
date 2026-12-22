@@ -189,6 +189,12 @@ fn get_lib_registry() -> LibRegistry {
 
 static NEXT_LIB_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 
+fn throw_error(scope: &mut v8::PinScope, message: &str) {
+    let message = v8::String::new(scope, message).unwrap();
+    let exception = v8::Exception::error(scope, message);
+    scope.throw_exception(exception);
+}
+
 /// Initialize the `amber:ffi` subsystem in V8 context
 pub fn setup_ffi_api(
     scope: &mut v8::ContextScope<v8::HandleScope>,
@@ -209,6 +215,11 @@ pub fn setup_ffi_api(
                 }
             } else {
                 None
+            };
+
+            let path_opt = match crate::permissions::authorize_ffi_library(path_opt.as_deref()) {
+                Ok(path) => path,
+                Err(error) => return throw_error(scope, &error.to_string()),
             };
 
             let lib = match DynamicLibrary::open(path_opt.as_deref()) {
@@ -554,6 +565,9 @@ pub fn setup_ffi_api(
     let read_ptr_fn = v8::Function::new(
         scope,
         |scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
+            if let Err(error) = crate::permissions::check_raw_memory() {
+                return throw_error(scope, &error.to_string());
+            }
             let raw_ptr = if args.get(0).is_big_int() {
                 if let Ok(bi) = v8::Local::<v8::BigInt>::try_from(args.get(0)) {
                     let (val, _) = bi.u64_value();
@@ -608,6 +622,9 @@ pub fn setup_ffi_api(
     let write_ptr_fn = v8::Function::new(
         scope,
         |scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
+            if let Err(error) = crate::permissions::check_raw_memory() {
+                return throw_error(scope, &error.to_string());
+            }
             let raw_ptr = if args.get(0).is_big_int() {
                 if let Ok(bi) = v8::Local::<v8::BigInt>::try_from(args.get(0)) {
                     let (val, _) = bi.u64_value();
@@ -674,6 +691,9 @@ pub fn setup_ffi_api(
     let read_cstring_fn = v8::Function::new(
         scope,
         |scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
+            if let Err(error) = crate::permissions::check_raw_memory() {
+                return throw_error(scope, &error.to_string());
+            }
             let raw_ptr = if args.get(0).is_big_int() {
                 if let Ok(bi) = v8::Local::<v8::BigInt>::try_from(args.get(0)) {
                     let (val, _) = bi.u64_value();
@@ -700,31 +720,16 @@ pub fn setup_ffi_api(
     let ptr_fn = v8::Function::new(
         scope,
         |scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
-            let arg = args.get(0);
-            if arg.is_array_buffer_view() {
-                if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(arg) {
-                    let byte_offset = view.byte_offset();
-                    if let Some(ab) = view.buffer(scope) {
-                        let store = ab.get_backing_store();
-                        if let Some(data) = store.data() {
-                            let ptr =
-                                unsafe { (data.as_ptr() as *mut u8).add(byte_offset) as usize };
-                            rv.set(v8::BigInt::new_from_u64(scope, ptr as u64).into());
-                            return;
-                        }
-                    }
-                }
-            } else if arg.is_array_buffer() {
-                if let Ok(ab) = v8::Local::<v8::ArrayBuffer>::try_from(arg) {
-                    let store = ab.get_backing_store();
-                    if let Some(data) = store.data() {
-                        let ptr = data.as_ptr() as usize;
-                        rv.set(v8::BigInt::new_from_u64(scope, ptr as u64).into());
-                        return;
-                    }
-                }
+            if let Err(error) = crate::permissions::check_raw_memory() {
+                return throw_error(scope, &error.to_string());
             }
-            rv.set(v8::BigInt::new_from_u64(scope, 0).into());
+            let arg = args.get(0);
+            let address = if arg.is_array_buffer_view() || arg.is_array_buffer() {
+                crate::wasm::raw_memory::expose_address(scope, arg)
+            } else {
+                0
+            };
+            rv.set(v8::BigInt::new_from_u64(scope, address as u64).into());
         },
     )
     .unwrap();

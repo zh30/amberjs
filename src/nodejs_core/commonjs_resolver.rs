@@ -8,6 +8,8 @@ use std::sync::RwLock;
 
 use once_cell::sync::Lazy;
 
+use crate::permissions::{check_path, PermissionAction};
+
 #[derive(Clone, Hash, Eq, PartialEq)]
 struct ResolutionCacheKey {
     parent_dir: PathBuf,
@@ -132,6 +134,11 @@ const BUILTIN_MODULES: &[&str] = &[
     "zlib",
 ];
 
+/// Names that resolve to modules built into the runtime.
+pub fn builtin_modules() -> &'static [&'static str] {
+    BUILTIN_MODULES
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ResolvedModule {
     Builtin(String),
@@ -174,6 +181,7 @@ pub struct CommonJsResolveError {
     specifier: String,
     from: PathBuf,
     reason: Option<String>,
+    permission_denied: bool,
 }
 
 impl CommonJsResolveError {
@@ -182,6 +190,7 @@ impl CommonJsResolveError {
             specifier: specifier.into(),
             from: from.into(),
             reason: None,
+            permission_denied: false,
         }
     }
 
@@ -194,12 +203,35 @@ impl CommonJsResolveError {
             specifier: specifier.into(),
             from: from.into(),
             reason: Some(reason.into()),
+            permission_denied: false,
         }
+    }
+
+    fn permission_denied(
+        specifier: impl Into<String>,
+        from: impl Into<PathBuf>,
+        reason: impl Into<String>,
+    ) -> Self {
+        Self {
+            specifier: specifier.into(),
+            from: from.into(),
+            reason: Some(reason.into()),
+            permission_denied: true,
+        }
+    }
+
+    /// The path was refused by the permission broker, so callers surface this
+    /// as a `TypeError` like other permission denials, not a plain `Error`.
+    pub fn is_permission_denied(&self) -> bool {
+        self.permission_denied
     }
 
     /// Node's `error.code` for this failure. `None` when the lookup was refused
     /// (for example by the sandbox) rather than unsuccessful.
     pub fn code(&self) -> Option<&str> {
+        if self.permission_denied {
+            return None;
+        }
         match &self.reason {
             None => Some("MODULE_NOT_FOUND"),
             Some(reason) => reason
@@ -208,7 +240,6 @@ impl CommonJsResolveError {
                 .filter(|token| token.starts_with("ERR_")),
         }
     }
-
     fn package_path_not_exported(package_root: &Path, export_key: &str) -> Self {
         let package_json_path = package_root.join("package.json");
         Self::with_reason(
@@ -384,7 +415,16 @@ fn resolve_module_with_conditions(
         } else {
             parent_dir.join(specifier)
         };
-        return resolve_path_candidate(&candidate, conditions)?
+        let resolved = resolve_path_candidate(&candidate, conditions);
+        // The same answer whether or not the file exists.
+        let target = match &resolved {
+            Ok(Some(path)) => path,
+            _ => &candidate,
+        };
+        check_path(PermissionAction::Read, target).map_err(|error| {
+            CommonJsResolveError::permission_denied(specifier, parent_dir, error)
+        })?;
+        return resolved?
             .map(ResolvedModule::File)
             .ok_or_else(|| CommonJsResolveError::new(specifier, parent_dir));
     }

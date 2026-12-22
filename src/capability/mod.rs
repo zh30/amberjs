@@ -12,8 +12,8 @@ use rusty_v8 as v8;
 use serde::{Deserialize, Serialize};
 
 use crate::permissions::{
-    global_resource_broker, has_restrictions, sandbox_strict_env, PermissionAction, PermissionKind,
-    ResourceId,
+    global_resource_broker, has_restrictions, native_library_resource, sandbox_strict_env,
+    PermissionAction, PermissionKind, ResourceId,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,6 +74,12 @@ fn parse_descriptor_to_parts(
         "run" | "exec" | "process" => {
             let res = command.map(ResourceId::Name).unwrap_or(ResourceId::Any);
             (PermissionKind::Process, PermissionAction::Execute, res)
+        }
+        "ffi" => {
+            let res = path
+                .map(|library| native_library_resource(&library))
+                .unwrap_or(ResourceId::Any);
+            (PermissionKind::Native, PermissionAction::Load, res)
         }
         _ => (
             PermissionKind::FileSystem,
@@ -366,7 +372,11 @@ pub fn setup_security_api(
                 parse_descriptor_to_parts(&name_val, path_val, host_val, var_val, cmd_val);
 
             let mut broker = global_resource_broker().write().unwrap();
-            broker.deny(kind, action, resource);
+            if kind == PermissionKind::Process && resource == ResourceId::Any {
+                broker.deny_run();
+            } else {
+                broker.deny(kind, action, resource);
+            }
             rv.set(v8::Boolean::new(scope, true).into());
         },
     )

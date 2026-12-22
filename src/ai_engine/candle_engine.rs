@@ -3,6 +3,7 @@
 //! Provides local GGUF / SafeTensors loading, Apple Silicon Metal GPU acceleration,
 //! autoregressive KV-cache decode, zero-copy Tensor math, and stream decoding.
 
+use crate::permissions::{check_path, PermissionAction};
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -99,6 +100,7 @@ impl CandleModel {
         let device = get_device(device_str);
 
         let path = Path::new(path_str);
+        check_path(PermissionAction::Read, path).map_err(anyhow::Error::msg)?;
         let id = MODEL_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
 
         // If path doesn't exist on disk, fallback to EdgeGenerator
@@ -204,7 +206,7 @@ impl CandleModel {
         ];
 
         for cand in &candidates {
-            if cand.exists() {
+            if check_path(PermissionAction::Read, cand).is_ok() && cand.exists() {
                 if let Ok(tok) = Tokenizer::from_file(cand) {
                     return Some(tok);
                 }

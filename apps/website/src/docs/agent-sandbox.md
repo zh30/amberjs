@@ -14,7 +14,9 @@ The permission sandbox, the JSONL audit log, and deterministic time and randomne
 amber run --sandbox tool.js
 ```
 
-Under `--sandbox`, JavaScript cannot read or write files, open network connections or listeners, read environment variables, or start child processes. A denied call throws an error that contains `permission denied` before the operation runs. The entry file itself can still be read.
+Under `--sandbox`, JavaScript cannot read or write files, open network connections or listeners, read environment variables, start child processes, signal other processes, load native code, or use raw memory addresses. A denied call fails with an error that contains `permission denied` before the operation runs. The exception is `dns.resolve*` and `dns.reverse`, which return the error text. The entry file itself can still be read.
+
+The rules cover the Node.js modules, the Web APIs, and the `amber:*` modules. `tests/host_access_matrix_tests.rs` runs every one of these entry points in each mode, and fails when a new one is not covered.
 
 ## Allow exactly what you need
 
@@ -28,9 +30,21 @@ amber run --sandbox \
   tool.js
 ```
 
-Each `--allow-*` flag is repeatable and matches an exact path, host or URL, variable name, or command name. `--allow-listen` does the same for servers.
+Each `--allow-*` flag is repeatable. `--allow-read` and `--allow-write` match a file, or a directory and everything below it. The others match an exact host or URL, variable name, or command name. `--allow-listen` does the same as `--allow-net` for servers.
 
-To deny one capability without the full sandbox, use `--deny-fs`, `--deny-net`, `--deny-env`, or `--deny-run`.
+To deny one capability without the full sandbox, use `--deny-fs`, `--deny-net`, `--deny-env`, or `--deny-run`. `--deny-run` also denies signals to other processes, native code, and raw memory addresses.
+
+## Native code
+
+`amber:ffi` and native addons (`process.dlopen`) are denied under `--sandbox` and `--deny-run`. Name each library that you trust:
+
+```bash
+amber run --sandbox --allow-ffi ./native/image.node tool.js
+```
+
+`--allow-ffi` takes a file, a directory, a name that the system loader looks up such as `libm.so.6`, or `self` for the running executable. In a policy file the key is `allow_ffi`. Native code runs outside the permission checks, so an allowed library can do whatever the process can do.
+
+Raw memory addresses, such as `ptr` and `read` in `amber:ffi` and `amber:wasm`, have no allow flag.
 
 ## Policy files
 
@@ -78,6 +92,6 @@ amber run --timeout 5000 --max-memory 256 tool.js
 
 ## What this is not
 
-The sandbox is a permission broker inside one process. It is not an OS-level jail, a container, or a seccomp profile. Run untrusted code in a container or VM as well if the threat model needs it.
+The sandbox is a permission broker inside one process. On Linux, an Experimental Landlock layer also limits file access, and `--sandbox=strict` limits TCP ports. It is not a container or a seccomp profile. An allowed command or native library is not restricted by the broker, and an allowed command inherits all environment variables. Run untrusted code in a container or VM as well if the threat model needs it.
 
 The `--virtual-fs` flag and the `amber:security` module exist in the binary but are not in the Stable scope. See [Experimental](/docs/experimental).

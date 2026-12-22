@@ -17360,7 +17360,13 @@ impl MinimalRuntime {
                     return None;
                 }
 
-                throw_resolve_error(scope, &error.to_string(), error.code());
+                if error.is_permission_denied() {
+                    let error_str = v8::String::new(scope, &error.to_string()).unwrap();
+                    let error_obj = v8::Exception::type_error(scope, error_str);
+                    scope.throw_exception(error_obj.into());
+                } else {
+                    throw_resolve_error(scope, &error.to_string(), error.code());
+                }
                 return None;
             }
         };
@@ -17910,7 +17916,14 @@ impl MinimalRuntime {
                                 retval.set(resolved_str.into());
                             }
                             Err(error) => {
-                                throw_resolve_error(scope, &error.to_string(), error.code());
+                                if error.is_permission_denied() {
+                                    let error_str =
+                                        v8::String::new(scope, &error.to_string()).unwrap();
+                                    let error_obj = v8::Exception::type_error(scope, error_str);
+                                    scope.throw_exception(error_obj.into());
+                                } else {
+                                    throw_resolve_error(scope, &error.to_string(), error.code());
+                                }
                             }
                         }
                         return;

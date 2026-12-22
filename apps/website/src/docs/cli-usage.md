@@ -42,11 +42,12 @@ These flags work on `run`, `test`, `serve`, `session`, `mcp`, and the other comm
 
 | Flag | What it does |
 | :--- | :--- |
-| `--sandbox` | Deny file, network, environment, and child-process access by default |
-| `--allow-read <path>` / `--allow-write <path>` | Allow one exact path (repeatable) |
+| `--sandbox` | Deny file, network, environment, process, native-code, and raw-memory access by default |
+| `--allow-read <path>` / `--allow-write <path>` | Allow one file, or a directory and everything below it (repeatable) |
 | `--allow-net <host>` / `--allow-listen <host>` | Allow outbound connections or listeners for a host or URL |
 | `--allow-env <NAME>` / `--allow-run <command>` | Allow one variable or one command |
-| `--deny-fs`, `--deny-net`, `--deny-env`, `--deny-run` | Deny one capability without the full sandbox |
+| `--allow-ffi <library>` | Allow one native library for `amber:ffi` or `process.dlopen` (repeatable) |
+| `--deny-fs`, `--deny-net`, `--deny-env`, `--deny-run` | Deny one capability without the full sandbox. `--deny-run` includes native code and raw memory |
 | `--permission-policy <file>` | Load allow and deny rules from JSON |
 | `--audit-log <file>` | Append each permission decision as JSONL |
 | `--seed <u64>` | Seed `Math.random`, `crypto.getRandomValues`, and `crypto.randomBytes` |

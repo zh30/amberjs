@@ -753,7 +753,9 @@ pub fn setup_ai_api(
                             device: options.device || parsed.device || 'cpu',
                             contextLength: parsed.contextLength || 4096
                         });
-                    } catch (_) {}
+                    } catch (error) {
+                        if (/permission denied/.test(error.message)) throw error;
+                    }
                 }
                 await new Promise(resolve => setTimeout(resolve, 1));
                 return new LLM(modelPathOrName, options);

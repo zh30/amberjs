@@ -4,8 +4,13 @@
 //! Supports both in-memory databases and file-based persistence, prepared statements,
 //! and automatic transactions.
 
+use crate::permissions::{
+    check_global_permission, check_path, has_restrictions, PermissionAction, PermissionKind,
+    ResourceId,
+};
 use anyhow::{anyhow, Result};
 use once_cell::sync::Lazy;
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
 use rusqlite::{params_from_iter, Connection, OpenFlags};
 use serde_json::{json, Value};
@@ -17,11 +22,71 @@ static NEXT_HANDLE: AtomicU32 = AtomicU32::new(1);
 static DB_CONNECTIONS: Lazy<Mutex<HashMap<u32, Connection>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
+/// Check a database file before SQLite opens it. SQLite's own `-journal`, `-wal` and
+/// `-shm` files next to it count as part of the database.
+fn check_database_file(path: &str, readonly: bool) -> Result<(), String> {
+    if !has_restrictions() {
+        return Ok(());
+    }
+    if path.starts_with("file:") {
+        return check_any_database_file().map_err(|error| {
+            format!("{error}: SQLite URI filename '{path}' cannot be checked; use a plain path")
+        });
+    }
+    check_path(PermissionAction::Read, path.as_ref())?;
+    if !readonly {
+        check_path(PermissionAction::Write, path.as_ref())?;
+    }
+    Ok(())
+}
+
+/// For a file whose path is unknown: only fine when every path is.
+fn check_any_database_file() -> Result<(), String> {
+    for action in [PermissionAction::Read, PermissionAction::Write] {
+        check_global_permission(PermissionKind::FileSystem, action, ResourceId::Any)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// SQL can open files too: `ATTACH`, and `VACUUM INTO`, which attaches its target and
+/// writes it even on a read-only connection.
+fn authorize_statement(action: AuthAction<'_>) -> Authorization {
+    if !has_restrictions() {
+        return Authorization::Allow;
+    }
+    let allowed = match action {
+        AuthAction::Attach { filename } => {
+            filename.is_empty()
+                || filename == ":memory:"
+                || check_database_file(filename, false).is_ok()
+        }
+        // SQLite reports a filename that is not a literal as NULL.
+        AuthAction::Unknown { code, .. } => {
+            code != rusqlite::ffi::SQLITE_ATTACH || check_any_database_file().is_ok()
+        }
+        // These move temporary files back onto disk or choose where they go.
+        AuthAction::Pragma {
+            pragma_name,
+            pragma_value: Some(_),
+        } => !["temp_store", "temp_store_directory", "data_store_directory"]
+            .iter()
+            .any(|name| pragma_name.eq_ignore_ascii_case(name)),
+        _ => true,
+    };
+    if allowed {
+        Authorization::Allow
+    } else {
+        Authorization::Deny
+    }
+}
+
 /// Open a SQLite database and return a unique numeric handle
 pub fn open_database(path: &str, readonly: bool) -> Result<u32> {
-    let conn = if path == ":memory:" || path.is_empty() {
+    let mut conn = if path == ":memory:" || path.is_empty() {
         Connection::open_in_memory()?
     } else {
+        check_database_file(path, readonly).map_err(anyhow::Error::msg)?;
         let flags = if readonly {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI
         } else {
@@ -31,6 +96,13 @@ pub fn open_database(path: &str, readonly: bool) -> Result<u32> {
         };
         Connection::open_with_flags(path, flags)?
     };
+    if has_restrictions() {
+        // Spilled sorts and VACUUM otherwise write to a system temp directory.
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+    }
+    conn.authorizer(Some(|context: AuthContext<'_>| {
+        authorize_statement(context.action)
+    }))?;
 
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::SeqCst);
     let mut conns = DB_CONNECTIONS

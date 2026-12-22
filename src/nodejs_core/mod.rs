@@ -2,6 +2,7 @@ pub mod ai;
 pub mod assert;
 pub mod async_hooks;
 pub mod buffer;
+mod child_pids;
 pub mod child_process;
 pub mod child_process_fork;
 pub mod commonjs_resolver;

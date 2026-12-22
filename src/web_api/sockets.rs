@@ -232,16 +232,27 @@ fn socket_connect_raw(
     args: v8::FunctionCallbackArguments,
     mut retval: v8::ReturnValue,
 ) {
-    let resolver = v8::PromiseResolver::new(scope).unwrap();
-    let promise = resolver.get_promise(scope);
-    retval.set(promise.into());
-
     let host = args
         .get(0)
         .to_string(scope)
         .unwrap()
         .to_rust_string_lossy(scope);
     let port = args.get(1).int32_value(scope).unwrap_or(80) as u16;
+    if let Err(error) = crate::permissions::check_global_permission(
+        crate::permissions::PermissionKind::Network,
+        crate::permissions::PermissionAction::Connect,
+        crate::permissions::tcp_resource(&host, port),
+    ) {
+        let message = v8::String::new(scope, &error.to_string()).unwrap();
+        let exception = v8::Exception::error(scope, message);
+        scope.throw_exception(exception);
+        return;
+    }
+
+    let resolver = v8::PromiseResolver::new(scope).unwrap();
+    let promise = resolver.get_promise(scope);
+    retval.set(promise.into());
+
     let secure_transport = args
         .get(2)
         .to_string(scope)

@@ -42,6 +42,8 @@ shared.ptr;                // 线性内存的宿主地址（bigint）
 memory.asUint8Array(0, 1)[0]; // 77
 ```
 
+地址会被检查。接收地址的函数只接受同一 isolate 中传给过 `wasm.ptr()`、且仍被引用的缓冲区内的内存，其他地址会抛出错误。在 `--sandbox` 和 `--deny-run` 下，`ptr` 以及所有使用地址或创建别名的函数都会抛出 `permission denied`。`new Uint8Array(memory.buffer)` 这类普通视图不受影响。
+
 该模块为 **Preview**。API 可能变化，由 `tests/wasm_zero_copy_tests.rs` 覆盖，而不是 Stable 契约。同一模块上的 FFI 指针辅助与 `Tensor` 视图同样是 Preview。
 
 ## 不做的声明

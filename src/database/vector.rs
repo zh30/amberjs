@@ -4,6 +4,7 @@
 //! distance, and returns Top-K nearest neighbors. Directly interoperates with `amber:ai`'s
 //! Tensor and Float32Array.
 
+use crate::permissions::{check_path, PermissionAction};
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -138,11 +139,13 @@ impl VectorDB {
 
     pub fn save_to_file(&self, path: &str) -> Result<()> {
         let json_str = serde_json::to_string(&self.entries.values().collect::<Vec<_>>())?;
+        check_path(PermissionAction::Write, path.as_ref()).map_err(anyhow::Error::msg)?;
         fs::write(path, json_str)?;
         Ok(())
     }
 
     pub fn load_from_file(&mut self, path: &str) -> Result<()> {
+        check_path(PermissionAction::Read, path.as_ref()).map_err(anyhow::Error::msg)?;
         let content = fs::read_to_string(path)?;
         let entries: Vec<VectorEntry> = serde_json::from_str(&content)?;
         for entry in entries {

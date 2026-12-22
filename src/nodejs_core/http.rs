@@ -1673,11 +1673,21 @@ fn http_network_resource_url(host: &str, port: u16, path: &str) -> String {
     format!("http://{}:{}{}", formatted_host, port, normalized_path)
 }
 
+/// A host that carries URL syntax must not match a rule for the host that URL names.
+fn http_network_resource(host: &str, port: u16, path: &str) -> ResourceId {
+    let url = http_network_resource_url(host, port, path);
+    if crate::permissions::is_plain_host(host) {
+        ResourceId::Url(url)
+    } else {
+        ResourceId::Name(url)
+    }
+}
+
 fn check_http_network_permission(host: &str, port: u16, path: &str) -> Result<(), String> {
     check_global_permission(
         PermissionKind::Network,
         PermissionAction::Connect,
-        ResourceId::Url(http_network_resource_url(host, port, path)),
+        http_network_resource(host, port, path),
     )
     .map_err(|error| error.to_string())
 }
@@ -1686,7 +1696,7 @@ fn check_http_network_listen_permission(host: &str, port: u16) -> Result<(), Str
     check_global_permission(
         PermissionKind::Network,
         PermissionAction::Listen,
-        ResourceId::Url(http_network_resource_url(host, port, "/")),
+        http_network_resource(host, port, "/"),
     )
     .map_err(|error| error.to_string())
 }
@@ -5045,6 +5055,7 @@ fn pem_or_path_bytes(value: &str) -> Result<Vec<u8>, String> {
     if trimmed.contains("-----BEGIN") {
         return Ok(trimmed.as_bytes().to_vec());
     }
+    crate::permissions::check_path(PermissionAction::Read, std::path::Path::new(trimmed))?;
     std::fs::read(trimmed)
         .map_err(|error| format!("Failed to read TLS material {trimmed}: {error}"))
 }

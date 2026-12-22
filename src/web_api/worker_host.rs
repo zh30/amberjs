@@ -700,6 +700,8 @@ pub fn resolve_script_source(script_ref: &str) -> Result<(String, String)> {
         Ok((script_ref.to_string(), "[inline]".to_string()))
     } else {
         let path = Path::new(script_ref);
+        crate::permissions::check_path(crate::permissions::PermissionAction::Read, path)
+            .map_err(anyhow::Error::msg)?;
         let target_path = if path.is_file() {
             path.to_path_buf()
         } else {

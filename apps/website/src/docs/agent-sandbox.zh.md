@@ -14,7 +14,9 @@ id: "agent-sandbox"
 amber run --sandbox tool.js
 ```
 
-在 `--sandbox` 下，JavaScript 无法读写文件、建立网络连接或监听端口、读取环境变量，也无法启动子进程。被拒绝的调用会在操作执行前抛出包含 `permission denied` 的错误。入口文件本身仍可读取。
+在 `--sandbox` 下，JavaScript 无法读写文件、建立网络连接或监听端口、读取环境变量、启动子进程、向其他进程发送信号、加载原生代码，也无法使用原始内存地址。被拒绝的调用会在操作执行前失败，错误信息包含 `permission denied`。例外是 `dns.resolve*` 和 `dns.reverse`，它们返回错误文本。入口文件本身仍可读取。
+
+这些规则覆盖 Node.js 模块、Web API 和 `amber:*` 模块。`tests/host_access_matrix_tests.rs` 会在每种模式下运行所有这类入口，新增入口没有覆盖时测试会失败。
 
 ## 只放行需要的内容
 
@@ -28,9 +30,21 @@ amber run --sandbox \
   tool.js
 ```
 
-每个 `--allow-*` 参数都可重复，分别精确匹配路径、主机或 URL、变量名或命令名。`--allow-listen` 对服务端监听起同样作用。
+每个 `--allow-*` 参数都可重复。`--allow-read` 和 `--allow-write` 匹配一个文件，或一个目录及其下的全部内容；其余参数精确匹配主机或 URL、变量名或命令名。`--allow-listen` 与 `--allow-net` 相同，但用于服务端监听。
 
-如果不想开启完整沙箱、只拒绝某一类能力，可以用 `--deny-fs`、`--deny-net`、`--deny-env` 或 `--deny-run`。
+如果不想开启完整沙箱、只拒绝某一类能力，可以用 `--deny-fs`、`--deny-net`、`--deny-env` 或 `--deny-run`。`--deny-run` 同时拒绝向其他进程发送信号、原生代码和原始内存地址。
+
+## 原生代码
+
+在 `--sandbox` 和 `--deny-run` 下，`amber:ffi` 和原生扩展（`process.dlopen`）会被拒绝。请逐个写明你信任的库：
+
+```bash
+amber run --sandbox --allow-ffi ./native/image.node tool.js
+```
+
+`--allow-ffi` 接受文件、目录、由系统加载器查找的名称（如 `libm.so.6`），或代表当前可执行文件的 `self`。策略文件中对应的键是 `allow_ffi`。原生代码不受权限检查约束，被放行的库能做当前进程能做的任何事。
+
+原始内存地址（例如 `amber:ffi` 和 `amber:wasm` 的 `ptr`、`read`）没有放行参数。
 
 ## 策略文件
 
@@ -78,6 +92,6 @@ amber run --timeout 5000 --max-memory 256 tool.js
 
 ## 它不是什么
 
-这个沙箱是进程内的权限代理，不是操作系统级隔离、容器或 seccomp 配置。如果威胁模型需要，请同时在容器或虚拟机中运行不受信任的代码。
+这个沙箱是进程内的权限代理。在 Linux 上，Experimental 的 Landlock 层还会限制文件访问，`--sandbox=strict` 会限制 TCP 端口。它不是容器，也不是 seccomp 配置。被放行的命令和原生库不受权限代理约束，被放行的命令还会继承全部环境变量。如果威胁模型需要，请同时在容器或虚拟机中运行不受信任的代码。
 
 `--virtual-fs` 参数和 `amber:security` 模块存在于二进制中，但不在 Stable 范围内。详见 [Experimental](/docs/experimental)。
