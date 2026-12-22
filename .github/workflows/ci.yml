@@ -208,10 +208,10 @@ jobs:
       - name: node http client Stable contract
         run: cargo test --test http_client_contract_tests -- --test-threads=1
 
-      - name: node https client Preview contract
+      - name: node https client Stable contract
         run: cargo test --test https_client_contract_tests -- --test-threads=1
 
-      - name: node tls connect Preview contract
+      - name: node tls connect Stable contract
         run: cargo test --test tls_connect_contract_tests -- --test-threads=1
 
       - name: node querystring Stable contract
@@ -241,6 +241,9 @@ jobs:
 
       - name: node vm Stable contract
         run: cargo test --test vm_contract_tests -- --test-threads=1
+
+      - name: node vm runInNewContext Stable contract
+        run: cargo test --test vm_newcontext_contract_tests -- --test-threads=1
 
       - name: node diagnostics_channel Stable contract
         run: cargo test --test diagnostics_channel_contract_tests -- --test-threads=1
@@ -322,7 +325,9 @@ jobs:
       fail-fast: false
       matrix:
         # macOS CI temporarily disabled: runner quota. Re-enable by restoring the
-        # macOS runner in this list (the main ruleset still requires its check).
+        # macOS runner in this list. The main ruleset requires only
+        # "Format, Lint, Test, Package" and "Release Build (ubuntu-latest)", so add
+        # the macOS check there as well if it should block merges again.
         os: [ubuntu-latest]  # was: [ubuntu-latest, macos-latest]
     steps:
       - name: Checkout
@@ -432,5 +437,3 @@ jobs:
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check licenses
-      - name: node vm runInNewContext Stable contract
-        run: cargo test --test vm_newcontext_contract_tests -- --test-threads=1
