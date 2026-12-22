@@ -13,6 +13,8 @@ This is the user-facing contract for Stable Web `fetch` in the default Amber run
 - Network and argument failures reject with `TypeError` (message prefix `Fetch error: `). An abort rejects with `signal.reason`.
 - A pending request or body read keeps the process (or worker) alive until it settles.
 - Connecting, and each wait for more data, time out after 30 seconds. There is no limit on the whole transfer.
+- There is no limit on concurrent requests. Each one uses its own connection until its body has been read, and up to 256 idle connections per host are kept for reuse.
+- When the process has no free file descriptor, a new request waits up to 30 seconds for another one to finish, then rejects with `too many open files`. Read large bodies as they arrive: a large body that is left unread keeps its connection. `amber` raises its soft descriptor limit to the hard limit at startup.
 - `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` apply, except that loopback hosts (`localhost`, `127.0.0.0/8`, `::1`) always connect directly.
 
 Through 1.17.0 this contract returned a `Response` synchronously. Code that used `fetch(url).status` must now `await` the call.

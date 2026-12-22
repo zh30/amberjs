@@ -943,3 +943,120 @@ fn a_truncated_body_rejects_for_the_response_and_its_clone() {
     );
     assert_eq!(run_js(&script).expect("truncated"), "TypeError|TypeError");
 }
+
+/// A keep-alive server that answers after 100 ms, so a burst of requests really
+/// is concurrent. Counts the connections it accepted.
+fn spawn_keep_alive() -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("addr"));
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&accepted);
+    thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            counter.fetch_add(1, Ordering::SeqCst);
+            thread::spawn(move || {
+                let _ = stream.set_nodelay(true);
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 1024];
+                while let Ok(read @ 1..) = stream.read(&mut buffer) {
+                    request.extend_from_slice(&buffer[..read]);
+                    if !request.ends_with(b"\r\n\r\n") {
+                        continue;
+                    }
+                    request.clear();
+                    thread::sleep(Duration::from_millis(100));
+                    let response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+                    if stream.write_all(response).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    (url, accepted)
+}
+
+#[test]
+#[serial_test::serial]
+fn a_second_burst_reuses_the_connections_of_the_first() {
+    let (url, accepted) = spawn_keep_alive();
+    let script = format!(
+        r#"
+        (async () => {{
+            let ok = 0;
+            for (let burst = 0; burst < 3; burst++) {{
+                await Promise.all(Array.from({{ length: 100 }}, async () => {{
+                    if (await (await fetch({url:?})).text() === 'ok') ok++;
+                }}));
+            }}
+            return String(ok);
+        }})();
+        "#
+    );
+    assert_eq!(run_js(&script).expect("bursts"), "300");
+    let accepted = accepted.load(Ordering::SeqCst);
+    assert!(
+        accepted <= 120,
+        "300 requests, 100 at a time, opened {accepted} connections"
+    );
+}
+
+/// Run `script` with `ulimit <limit>` applied first.
+#[cfg(unix)]
+fn run_cli_with_ulimit(limit: &str, script: &str) -> std::process::Output {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("burst.js");
+    std::fs::write(&file, script).expect("write script");
+    std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!("ulimit {limit} && exec \"$0\" run \"$1\""))
+        .arg(env!("CARGO_BIN_EXE_amber"))
+        .arg(&file)
+        .output()
+        .expect("run amber")
+}
+
+#[cfg(unix)]
+#[test]
+#[serial_test::serial]
+fn more_requests_than_file_descriptors_queue_instead_of_failing() {
+    let (url, accepted) = spawn_keep_alive();
+    // The timer is first used while the sockets hold every descriptor.
+    let script = format!(
+        r#"
+        const errors = new Set();
+        let ok = 0;
+        const requests = Array.from({{ length: 600 }}, () => fetch({url:?})
+            .then((response) => response.text())
+            .then(() => ok++, (error) => errors.add(error.message)));
+        const timer = fetch({url:?}).then(() => new Promise((resolve) => setTimeout(resolve, 10)));
+        Promise.all([...requests, timer]).then(() => console.log('ok=' + ok, [...errors].join()));
+        "#
+    );
+    let output = run_cli_with_ulimit("-n 128", &script);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("ok=600"), "got {output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("panicked"), "got {stderr}");
+    let accepted = accepted.load(Ordering::SeqCst);
+    assert!(accepted < 600, "opened {accepted} connections");
+}
+
+#[cfg(unix)]
+#[test]
+#[serial_test::serial]
+fn unread_responses_may_exceed_the_soft_descriptor_limit() {
+    let (url, _) = spawn_keep_alive();
+    let script = format!(
+        r#"
+        (async () => {{
+            const responses = await Promise.all(Array.from({{ length: 400 }}, () => fetch({url:?})));
+            const texts = await Promise.all(responses.map((response) => response.text()));
+            console.log('ok=' + texts.filter((text) => text === 'ok').length);
+        }})();
+        "#
+    );
+    let output = run_cli_with_ulimit("-S -n 256", &script);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("ok=400"), "got {output:?}");
+}

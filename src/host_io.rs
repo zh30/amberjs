@@ -81,14 +81,65 @@ fn slot(isolate: &mut v8::Isolate) -> &mut HostIo {
         .expect("host I/O slot was just installed")
 }
 
+/// Let the process hold many sockets at once. Call this before any thread starts.
+///
+/// The soft descriptor limit is often 1024, or 256 on macOS, so it is raised to
+/// the hard limit, as Node does. The kernel's descriptor table is also grown up
+/// front: growing it in a multithreaded process waits for an RCU grace period
+/// each time, which cost the first burst of 500 connections 50 to 90 ms.
+#[cfg(unix)]
+pub fn prepare_file_descriptors() {
+    const TABLE_SIZE: libc::rlim_t = 1024;
+    // macOS rejects a soft limit above OPEN_MAX.
+    const MAX_SOFT_LIMIT: libc::rlim_t = if cfg!(target_os = "macos") {
+        10_240
+    } else {
+        libc::RLIM_INFINITY
+    };
+
+    // SAFETY: plain syscalls on a local struct, and `probe` is a descriptor that
+    // this function just created.
+    unsafe {
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+            return;
+        }
+        let target = limit.rlim_max.min(MAX_SOFT_LIMIT);
+        if limit.rlim_cur < target {
+            let raised = libc::rlimit {
+                rlim_cur: target,
+                rlim_max: limit.rlim_max,
+            };
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &raised) == 0 {
+                limit = raised;
+            }
+        }
+        let highest = limit.rlim_cur.min(TABLE_SIZE).saturating_sub(1);
+        let probe = libc::fcntl(
+            libc::STDERR_FILENO,
+            libc::F_DUPFD_CLOEXEC,
+            highest as libc::c_int,
+        );
+        if probe >= 0 {
+            libc::close(probe);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub fn prepare_file_descriptors() {}
+
 /// Wake the thread that is running a [`MinimalRuntime`] event loop. It sleeps on
 /// the timer condvar in the main loop and in `park` while a server listens.
 ///
 /// [`MinimalRuntime`]: crate::runtime_minimal::MinimalRuntime
 fn event_loop_waker() -> Waker {
     let thread = std::thread::current();
+    // Start the timer manager now. Once requests have used every descriptor it
+    // could not start, and timers would never fire.
+    let timers = crate::event_loop::get_async_timer_manager();
     Arc::new(move || {
-        crate::event_loop::get_async_timer_manager().wake();
+        timers.wake();
         thread.unpark();
     })
 }

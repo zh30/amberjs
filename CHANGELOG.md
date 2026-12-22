@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Invalid arguments, permission denials and network failures reject instead of throwing. Network failures are `TypeError`.
   - Aborting a signal cancels a request in flight and an unfinished body read, and rejects with `signal.reason`.
   - `http://` GET requests now honour `HTTP_PROXY` like other requests did. Loopback hosts always connect directly.
+  - Requests run concurrently without a fixed limit. When the process runs out of file descriptors, new requests wait for one instead of failing. On Linux and macOS, `amber` now raises its soft descriptor limit to the hard limit at startup, as Node does.
 
 ### Added
 

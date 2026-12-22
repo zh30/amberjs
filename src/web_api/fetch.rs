@@ -76,7 +76,9 @@ fn fetch_client_builder() -> reqwest::ClientBuilder {
         .connect_timeout(std::time::Duration::from_secs(30))
         .read_timeout(std::time::Duration::from_secs(30))
         .pool_idle_timeout(std::time::Duration::from_secs(90))
-        .pool_max_idle_per_host(32)
+        // Enough that a burst of parallel requests reuses the last burst's
+        // connections instead of reconnecting.
+        .pool_max_idle_per_host(256)
         // Amber applies follow / error / manual itself so each hop is visible
         // to the permission broker. Reqwest's default policy would follow
         // before that check and would hide 3xx from manual and error modes.
@@ -89,6 +91,9 @@ fn build_fetch_client(builder: reqwest::ClientBuilder) -> reqwest::Client {
 
 /// Same cap as `FetchConfig::max_redirects`. One follow consumes one hop.
 const MAX_REDIRECTS: u32 = 20;
+
+/// How long a request waits for a free file descriptor, like a connect timeout.
+const DESCRIPTOR_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn is_redirect_status(status: u16) -> bool {
     matches!(status, 301 | 302 | 303 | 307 | 308)
@@ -1136,6 +1141,62 @@ async fn consume_hop_body(response: &mut reqwest::Response, integrity: &str) -> 
     }
 }
 
+/// The process or the system has no free file descriptor for another socket.
+fn is_out_of_descriptors(error: &reqwest::Error) -> bool {
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        if let Some(io_error) = cause.downcast_ref::<std::io::Error>() {
+            if cfg!(unix)
+                && matches!(
+                    io_error.raw_os_error(),
+                    Some(libc::EMFILE) | Some(libc::ENFILE)
+                )
+            {
+                return true;
+            }
+        }
+        source = cause.source();
+    }
+    false
+}
+
+/// Send one request. When no descriptor is free, wait for another request to
+/// release its connection. The request never left this process, so sending it
+/// again is safe for every method.
+async fn send_request(
+    client: &reqwest::Client,
+    method: &HttpMethod,
+    url: &str,
+    headers: &HashMap<String, String>,
+    body: Option<&Vec<u8>>,
+) -> Result<reqwest::Response> {
+    let deadline = tokio::time::Instant::now() + DESCRIPTOR_WAIT;
+    let mut delay = std::time::Duration::from_millis(5);
+    loop {
+        let mut request = client.request(method_to_reqwest(method), url);
+        if let Some(body) = body.filter(|_| !matches!(method, HttpMethod::GET | HttpMethod::HEAD)) {
+            request = request.body(body.clone());
+        }
+        for (key, value) in headers {
+            request = request.header(key, value);
+        }
+        let error = match request.send().await {
+            Ok(response) => return Ok(response),
+            Err(error) => error,
+        };
+        if !is_out_of_descriptors(&error) {
+            return Err(anyhow::anyhow!("failed to fetch {url}: {error}"));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(anyhow::anyhow!(
+                "failed to fetch {url}: too many open files"
+            ));
+        }
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(std::time::Duration::from_millis(100));
+    }
+}
+
 /// Execute actual HTTP fetch using reqwest. Redirect policy is Amber's:
 /// `follow` resolves Location and rewrites 301/302/303 methods, `manual`
 /// returns the 3xx, and `error` rejects. Permission and integrity checks run on
@@ -1158,23 +1219,7 @@ async fn execute_fetch(plan: FetchPlan) -> Result<FetchResponse> {
         check_fetch_permission(&current_url)?;
 
         let client = get_fetch_client(&current_url);
-        let request = client.request(method_to_reqwest(&method), &current_url);
-        let request = if matches!(method, HttpMethod::GET | HttpMethod::HEAD) || body.is_none() {
-            request
-        } else {
-            request.body(body.clone().unwrap())
-        };
-        let mut req_builder = request;
-        for (key, value) in &headers {
-            req_builder = req_builder.header(key, value);
-        }
-
-        let response = match req_builder.send().await {
-            Ok(response) => response,
-            Err(error) => {
-                return Err(anyhow::anyhow!("failed to fetch {current_url}: {error}"));
-            }
-        };
+        let response = send_request(client, &method, &current_url, &headers, body.as_ref()).await?;
 
         let status = response.status().as_u16();
         let location = response
