@@ -8,10 +8,7 @@ mod compression_stream_tests {
     use std::process::Command;
 
     fn amberjs_path() -> PathBuf {
-        PathBuf::from(
-            std::env::var("CARGO_BIN_EXE_amber")
-                .unwrap_or_else(|_| "./target/debug/amber".to_string()),
-        )
+        PathBuf::from(env!("CARGO_BIN_EXE_amber"))
     }
 
     /// Test 1: CompressionStream constructor with 'gzip' format

@@ -676,9 +676,8 @@ fn g76_esm_named_imports() {
     .expect("write mjs");
     // Static link must resolve the names (failure would throw at parse/link).
     fs::write(dir.path().join("none.txt"), "data").expect("seed");
-    let binary =
-        std::env::var("CARGO_BIN_EXE_amber").unwrap_or_else(|_| "./target/debug/amber".into());
-    let output = Command::new(&binary)
+    let binary = env!("CARGO_BIN_EXE_amber");
+    let output = Command::new(binary)
         .arg("run")
         .arg(&script)
         .output()

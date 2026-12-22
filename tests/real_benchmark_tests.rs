@@ -9,10 +9,7 @@ mod real_benchmark_tests {
     use std::time::{Duration, Instant};
 
     fn amberjs_path() -> PathBuf {
-        PathBuf::from(
-            std::env::var("CARGO_BIN_EXE_amber")
-                .unwrap_or_else(|_| "./target/debug/amber".to_string()),
-        )
+        PathBuf::from(env!("CARGO_BIN_EXE_amber"))
     }
 
     /// Run `amber eval`. Wall-clock throughput belongs in `benchmarks/`;
@@ -304,10 +301,7 @@ mod performance_regression_tests {
     use std::time::Duration;
 
     fn amberjs_path() -> PathBuf {
-        PathBuf::from(
-            std::env::var("CARGO_BIN_EXE_amber")
-                .unwrap_or_else(|_| "./target/debug/amber".to_string()),
-        )
+        PathBuf::from(env!("CARGO_BIN_EXE_amber"))
     }
 
     /// Baseline performance test - run multiple times to establish baseline
@@ -395,10 +389,7 @@ mod comparative_benchmarks {
     use std::time::Instant;
 
     fn amberjs_path() -> PathBuf {
-        PathBuf::from(
-            std::env::var("CARGO_BIN_EXE_amber")
-                .unwrap_or_else(|_| "./target/debug/amber".to_string()),
-        )
+        PathBuf::from(env!("CARGO_BIN_EXE_amber"))
     }
 
     /// Compare Amber startup time with other runtimes

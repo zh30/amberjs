@@ -75,7 +75,9 @@ fn empty_hostname_and_lookup_failure_are_error_strings() {
         const empty = dns.lookup('');
         let cbEmpty = 'unset';
         dns.lookup('', (e) => { cbEmpty = e; });
-        const miss = dns.resolve4('this-host-should-not-exist.invalid');
+        // RFC 1035 caps a label at 63 octets, so getaddrinfo rejects this name
+        // locally. A `.invalid` name would depend on the machine's resolver.
+        const miss = dns.resolve4('a'.repeat(64) + '.invalid');
         [
           empty === 'Error: hostname is required',
           cbEmpty === 'Error: hostname is required',

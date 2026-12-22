@@ -11,9 +11,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 fn amber_path() -> PathBuf {
-    PathBuf::from(
-        std::env::var("CARGO_BIN_EXE_amber").unwrap_or_else(|_| "./target/debug/amber".to_string()),
-    )
+    PathBuf::from(env!("CARGO_BIN_EXE_amber"))
 }
 
 fn run_script(script: &str) -> std::process::Output {

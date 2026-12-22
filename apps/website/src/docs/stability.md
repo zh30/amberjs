@@ -42,7 +42,7 @@ cargo build
 cat tests/conformance/scorecard.md
 ```
 
-The express, fastify, and hono smoke fixtures need those packages under `benchmarks/idle_memory/node_modules`. Without them they report SKIP and the gate fails. CI installs them first.
+The express, fastify, and hono smoke fixtures need those packages under `benchmarks/idle_memory/node_modules`. Without them they report SKIP and the gate fails. The runner installs pinned versions first, which needs npm and network access.
 
 Some fixtures exercise framework smoke paths or `http2` basics. A passing fixture is a regression gate. It does not by itself make an API Stable.
 

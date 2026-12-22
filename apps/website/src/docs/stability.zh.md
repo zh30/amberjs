@@ -42,7 +42,7 @@ cargo build
 cat tests/conformance/scorecard.md
 ```
 
-express、fastify、hono 冒烟夹具需要这些包位于 `benchmarks/idle_memory/node_modules`。缺少时会报告 SKIP，门禁随之失败。CI 会先安装它们。
+express、fastify、hono 冒烟夹具需要这些包位于 `benchmarks/idle_memory/node_modules`。缺少时会报告 SKIP，门禁随之失败。运行脚本会先安装固定版本，需要 npm 和网络。
 
 部分夹具覆盖框架冒烟路径或 `http2` 基础行为。夹具通过只是回归门禁，并不会因此让某个 API 成为 Stable。
 
