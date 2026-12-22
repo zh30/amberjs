@@ -202,6 +202,52 @@ fn onerror_returning_true_keeps_the_loop_running() {
     }
 }
 
+/// The native handshake completes before JS sees `secureConnect`, so a client that
+/// is destroyed there must not reset the server socket: the resulting 'error' has
+/// no listener and would end the process. Node exits 0.
+#[test]
+fn tls_client_destroyed_on_connect_does_not_fail_the_server() {
+    let fixtures = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/conformance/fixtures/tls/"
+    );
+    let (output, _) = run_file(
+        "tls_destroy.js",
+        &format!(
+            "const fs = require('fs'), tls = require('tls');
+             const read = (name) => fs.readFileSync({fixtures:?} + name);
+             const server = tls.createServer({{ key: read('server.key'), cert: read('server.pem') }}, (s) => s.end('hi'));
+             let left = 100;
+             server.listen(0, '127.0.0.1', function next() {{
+               if (left-- === 0) {{ console.log('done'); process.exit(); }}
+               const c = tls.connect({{ host: '127.0.0.1', port: server.address().port, rejectUnauthorized: false }}, () => c.destroy());
+               c.on('close', next);
+             }});"
+        ),
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains("done"), "{stdout}");
+}
+
+#[test]
+fn a_burst_of_timers_in_a_callback_is_not_an_error() {
+    let (output, _) = run_file(
+        "burst.js",
+        "let ran = 0;
+         setTimeout(() => {
+           for (let i = 0; i < 20000; i++) setTimeout(() => { if (++ran === 20000) console.log('all ran'); }, 1);
+         }, 1);",
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains("all ran"), "{stdout}{stderr}");
+}
+
 #[test]
 fn timeout_inside_a_timer_callback_fails_the_run() {
     let (output, _) = run_file(

@@ -129,7 +129,9 @@ pub enum EventLoopPhase {
 // v0.3.249: 添加 fired timer 通知通道，支持 V8 主线程轮询执行回调
 // ============================================================
 
-const DEFAULT_TIMER_COMMAND_QUEUE_SIZE: usize = 100;
+/// A full queue makes `setTimeout` throw, so it must outlast a stalled worker
+/// thread while a script schedules timers in a burst. Memory is allocated as used.
+const DEFAULT_TIMER_COMMAND_QUEUE_SIZE: usize = 1 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TimerScheduleError {

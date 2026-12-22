@@ -1081,6 +1081,9 @@ fn error_json(e: &TlsErr) -> String {
     serde_json::to_string(e).unwrap_or_default()
 }
 
+/// How long a destroyed socket waits for its peer to close.
+const DESTROY_LINGER: std::time::Duration = std::time::Duration::from_secs(1);
+
 async fn run_io<S>(
     id: u64,
     stream: S,
@@ -1115,6 +1118,7 @@ async fn run_io<S>(
                 }
             }
         }
+        rd
     };
 
     let writer = async move {
@@ -1143,14 +1147,27 @@ async fn run_io<S>(
                 }
             }
         }
+        wr
     };
 
-    tokio::join!(reader, writer);
+    let (mut rd, mut wr) = tokio::join!(reader, writer);
     SOCKETS
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .remove(&id);
     push(Event::new("close", id));
+
+    // Closing a socket with unread data resets the peer. The native handshake
+    // completes before JS sees `secureConnect`, so a `destroy()` in that callback
+    // would give the peer an ECONNRESET that Node's never sees. Close cleanly.
+    if *kill.borrow() {
+        let _ = tokio::time::timeout(DESTROY_LINGER, async {
+            let _ = wr.shutdown().await;
+            let mut sink = [0u8; 4096];
+            while matches!(rd.read(&mut sink).await, Ok(n) if n > 0) {}
+        })
+        .await;
+    }
 }
 
 // ---------------------------------------------------------------------------
