@@ -6473,12 +6473,13 @@ impl MinimalRuntime {
             return match Self::create_esm_commonjs_module(scope, &module_path) {
                 Ok(module) => Some(module),
                 Err(error) => {
-                    if scope.has_caught() {
+                    v8::tc_scope!(let tc, scope);
+                    if tc.has_caught() {
                         Self::set_esm_pending_error(error);
+                        tc.rethrow();
                     } else {
-                        Self::throw_esm_loader_error(scope, error);
+                        Self::throw_esm_loader_error(tc, error);
                     }
-                    scope.rethrow();
                     None
                 }
             };
