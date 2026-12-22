@@ -47,7 +47,7 @@ A non-`ws` / non-`wss` URL throws `Error` (`Invalid WebSocket URL`) before conne
 - `permessage-deflate` and any other extension.
 - Subprotocol negotiation.
 - A tracked `bufferedAmount`.
-- Fragmented messages beyond what tokio-tungstenite 0.21 reassembles.
+- Fragmented messages beyond what tokio-tungstenite 0.30 reassembles.
 - A listening WebSocket server, including hot-reload sockets used by `amber run --watch`.
 
 ## Tests

@@ -165,15 +165,15 @@ impl WebSocketServer {
                                     }
                                 };
                                 if let Ok(response_json) = serde_json::to_string(&response) {
-                                    let _: _ = sender.send(Message::Text(response_json)).await;
+                                    let _: _ = sender.send(Message::Text(response_json.into())).await;
                                 }
                             }
                             WebSocketMessage::Ping => {
-                                let _: _ = sender.send(Message::Text(r#"{"type":"pong"}"#.to_string()).await;
+                                let _: _ = sender.send(Message::Text(r#"{"type":"pong"}"#.into())).await;
                             }
                             WebSocketMessage::Pong => {
                                 // Respond to pong with ack
-                                let _: _ = sender.send(Message::Text(r#"{"type":"ack"}"#.to_string()).await;
+                                let _: _ = sender.send(Message::Text(r#"{"type":"ack"}"#.into())).await;
                             }
                         }
                     }
@@ -186,7 +186,7 @@ impl WebSocketServer {
                             error: Some(format!("Invalid JSON: {}", e)),
                         };
                         if let Ok(response_json) = serde_json::to_string(&error_response) {
-                            let _: _ = sender.send(Message::Text(response_json)).await;
+                            let _: _ = sender.send(Message::Text(response_json.into())).await;
                         }
                     }
                 }

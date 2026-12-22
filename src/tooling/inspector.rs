@@ -494,7 +494,7 @@ fn handle_websocket(stream: TcpStream, shared: Arc<InspectorShared>) {
                 "reason": "Break on start"
             }
         });
-        let _ = ws.send(tungstenite::Message::Text(paused_event.to_string()));
+        let _ = ws.send(tungstenite::Message::Text(paused_event.to_string().into()));
     }
 
     loop {
@@ -518,10 +518,10 @@ fn handle_websocket(stream: TcpStream, shared: Arc<InspectorShared>) {
             "Runtime.runIfWaitingForDebugger" | "Debugger.resume" => {
                 shared.should_resume.store(true, Ordering::SeqCst);
                 let resumed = json!({ "method": "Debugger.resumed", "params": {} });
-                let _ = ws.send(tungstenite::Message::Text(resumed.to_string()));
+                let _ = ws.send(tungstenite::Message::Text(resumed.to_string().into()));
                 if let Some(req_id) = id {
                     let resp = json!({ "id": req_id, "result": {} });
-                    let _ = ws.send(tungstenite::Message::Text(resp.to_string()));
+                    let _ = ws.send(tungstenite::Message::Text(resp.to_string().into()));
                 }
             }
             "Runtime.evaluate" => {
@@ -543,18 +543,20 @@ fn handle_websocket(stream: TcpStream, shared: Arc<InspectorShared>) {
                     })
                     .is_err()
                 {
-                    let _ = ws.send(tungstenite::Message::Text(evaluate_timeout(&req_id)));
+                    let _ = ws.send(tungstenite::Message::Text(evaluate_timeout(&req_id).into()));
                     continue;
                 }
                 let payload = reply_rx
                     .recv_timeout(EVALUATE_TIMEOUT)
                     .unwrap_or_else(|_| evaluate_timeout(&req_id));
                 let body = attach_id(&payload, &req_id);
-                let _ = ws.send(tungstenite::Message::Text(body));
+                let _ = ws.send(tungstenite::Message::Text(body.into()));
             }
             _ => {
                 if let Some(req_id) = id {
-                    let _ = ws.send(tungstenite::Message::Text(unsupported_method(&req_id)));
+                    let _ = ws.send(tungstenite::Message::Text(
+                        unsupported_method(&req_id).into(),
+                    ));
                 }
             }
         }

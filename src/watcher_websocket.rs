@@ -275,7 +275,7 @@ async fn handle_client(
         message: Some("connected".to_string()),
     };
     if let Ok(json) = serde_json::to_string(&hello) {
-        if ws_sender.send(Message::Text(json)).await.is_err() {
+        if ws_sender.send(Message::Text(json.into())).await.is_err() {
             return;
         }
     }
@@ -293,7 +293,7 @@ async fn handle_client(
                     Ok(event) => {
                         // Serialize event to JSON and send to client
                         if let Ok(json) = serde_json::to_string(&event) {
-                            if ws_sender.send(Message::Text(json)).await.is_err() {
+                            if ws_sender.send(Message::Text(json.into())).await.is_err() {
                                 // Client disconnected
                                 break;
                             }
@@ -313,7 +313,7 @@ async fn handle_client(
                     Some(Ok(Message::Text(text))) => {
                         // Handle ping/pong for keepalive
                         if text == "ping" {
-                            let _ = ws_sender.send(Message::Text("pong".to_string())).await;
+                            let _ = ws_sender.send(Message::Text("pong".into())).await;
                         }
                     }
                     Some(Ok(Message::Close(_))) => {
