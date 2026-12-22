@@ -53,7 +53,7 @@ Each GitHub release is defined to publish archives for Linux, macOS, and Windows
 
 ## Other channels
 
-A Homebrew formula, a GHCR container image (`ghcr.io/zh30/amberjs`, linux/amd64 only), and a winget manifest exist in the repository. They are **Experimental** distribution channels, so this manual does not recommend them yet.
+Homebrew, winget, and npm packages are not available yet. A GHCR container image (`ghcr.io/zh30/amberjs`, linux/amd64 only) is published as an **Experimental** channel, so this manual does not recommend it yet.
 
 ## Verify the install
 

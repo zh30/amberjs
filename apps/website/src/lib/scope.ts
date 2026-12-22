@@ -900,8 +900,8 @@ export const EXPERIMENTAL: readonly ScopeItem[] = [
   {
     name: "Distribution channels",
     detail: {
-      en: "GHCR image is linux/amd64 only. The winget manifest lives in-repo and is not submitted.",
-      zh: "GHCR 镜像仅 linux/amd64。winget 清单仅在仓库内，未提交到官方源。",
+      en: "GHCR image is linux/amd64 only. Homebrew, winget, and npm packages are not available yet.",
+      zh: "GHCR 镜像仅 linux/amd64。目前还不能通过 Homebrew、winget 或 npm 安装。",
     },
   },
 ];

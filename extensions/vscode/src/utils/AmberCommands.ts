@@ -126,18 +126,13 @@ export class AmberCommands {
         const choice = await vscode.window.showInformationMessage(
             'Install Amber Runtime',
             'Download from GitHub',
-            'Use package manager (npm)',
             'Cancel'
         );
 
         if (choice === 'Download from GitHub') {
             vscode.env.openExternal(
-                vscode.Uri.parse('https://github.com/amberjs-team/amberjs/releases')
+                vscode.Uri.parse('https://github.com/zh30/amberjs/releases')
             );
-        } else if (choice === 'Use package manager (npm)') {
-            const terminal = vscode.window.createTerminal('Amber Install');
-            terminal.show();
-            terminal.sendText('npm install -g @amberjs/runtime');
         }
     }
 

@@ -1,5 +1,6 @@
-# Homebrew formula for Amberjs. SHA256 values are filled on each GitHub Release.
-# Install from a tap that copies this file, e.g. `brew install zh30/tap/amber`.
+# Homebrew formula template for Amberjs. Not installable yet: the SHA256 values
+# below are placeholders and zh30/homebrew-tap does not carry this formula.
+# Do not document a `brew install` command until both are fixed.
 class Amber < Formula
   desc "JavaScript/TypeScript runtime built with Rust and V8"
   homepage "https://amberjs.com"

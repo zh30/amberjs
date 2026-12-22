@@ -14,19 +14,18 @@ v1.9.1 closes the second-wave runtime supporting facilities from [IMPLEMENTATION
 - `process.dlopen` calls `napi_register_module_v1` for a C hello addon. Experimental; not Prisma/sharp.
 - TypeScript stacks name `.ts` lines. `amber test --parallel` exits 2.
 - rustc 1.97.1, fail-closed `cargo-audit`, `cargo deny`. GHCR is linux/amd64 only.
-- Homebrew formula hashes are rewritten from GitHub Release archives. V8 stays `rusty_v8` 0.22.
+- Homebrew is not an install channel yet: the in-repo formula still has placeholder hashes. V8 stays `rusty_v8` 0.22.
 
 ## Install
 
 ```bash
-curl -fsSL https://amber.zhanghe.dev/install.sh | sh
-brew install zh30/tap/amber
+curl -fsSL https://get.amberjs.com/install.sh | sh
 ```
 
 Windows:
 
 ```powershell
-irm https://amber.zhanghe.dev/install.ps1 | iex
+irm https://get.amberjs.com/install.ps1 | iex
 ```
 
 GHCR: `ghcr.io/zh30/amberjs:1.9.1` (linux/amd64 only).
