@@ -615,15 +615,18 @@ def main() -> int:
         fetch_js = tmp / "sandbox_fetch.js"
         fetch_js.write_text(
             "let denied = 0;\nlet other = 0;\n"
+            "async function main() {\n"
             f"for (let i = 0; i < {args.fetch_iters}; i++) {{\n"
-            "  try { fetch('http://127.0.0.1:9/honest-leak'); }\n"
+            "  try { await fetch('http://127.0.0.1:9/honest-leak'); }\n"
             "  catch (error) {\n"
             "    const text = String(error && error.message || error);\n"
             "    if (text.includes('permission')) denied += 1;\n"
             "    else other += 1;\n"
             "  }\n"
             "}\n"
-            f"if (denied + other !== {args.fetch_iters}) process.exit(1);\n",
+            f"if (denied + other !== {args.fetch_iters}) process.exit(1);\n"
+            "}\n"
+            "main();\n",
             encoding="utf-8",
         )
         idle_js = tmp / "idle_timer.js"

@@ -104,7 +104,7 @@ The request `Content-Type` header is set to `multipart/form-data; boundary={boun
 - A `File` object as the return value of `get` for a blob part.
 - A `Blob` or `File` passed directly as a `fetch` or `Request` body. Those bytes are not read by this contract.
 - `FormData` passed to the `Request` constructor. That path does not run the multipart serializer. Only `fetch(input, init)` with `init.body` set to `FormData` does.
-- `response.blob()` from the fetch contract. That object is not this `Blob`.
+- `response.blob()`. It resolves to this `Blob`, but the call belongs to the fetch contract.
 
 ## Tests
 

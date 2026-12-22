@@ -442,13 +442,12 @@ mod integration_tests {
                         statusText: 'OK',
                         headers: { 'content-type': 'text/plain' }
                     })).then(() => cache.match('https://example.test/cached'));
-                }).then(response => {
+                }).then(async response => {
                     if (!response) {
                         console.log('ERROR: match missed');
                         return;
                     }
-                    const body = response.text();
-                    const text = typeof body === 'string' ? body : String(body);
+                    const text = await response.text();
                     console.log(text === 'cached-body' && response.status === 200 ? 'SUCCESS' : 'ERROR: ' + text);
                 }).catch(e => {
                     console.log('ERROR: ' + String(e && e.message || e));

@@ -26,6 +26,8 @@ thread_local! {
 #[derive(Debug)]
 pub enum WorkerMessage {
     PostMessage(String),
+    /// Host I/O finished on another thread; the worker only has to pump it.
+    HostIoReady,
     Terminate,
 }
 
@@ -77,6 +79,7 @@ impl WorkerHost {
         let (tx, rx) = mpsc::channel::<WorkerMessage>();
         let worker_id = id;
         let url_clone = script_url.clone();
+        let wake_tx = tx.clone();
 
         let parent_tx_clone = {
             let host = HOST.lock().unwrap();
@@ -99,6 +102,7 @@ impl WorkerHost {
                     worker_data_json,
                     parent_tx_clone,
                     rx,
+                    wake_tx,
                     isolate_handle_slot,
                 ) {
                     eprintln!("[WorkerHost {}] fatal: {}", worker_id, err);
@@ -295,6 +299,7 @@ fn run_worker_thread(
     worker_data_json: Option<String>,
     parent_tx: Sender<ParentMessage>,
     rx: Receiver<WorkerMessage>,
+    wake_tx: Sender<WorkerMessage>,
     isolate_handle_slot: Arc<Mutex<Option<v8::IsolateHandle>>>,
 ) -> Result<()> {
     // Independent isolate lifetime for this OS thread.
@@ -302,6 +307,10 @@ fn run_worker_thread(
     let mut isolate = v8::Isolate::new(Default::default());
     crate::heap_limit::install_handlers(&mut isolate);
     *isolate_handle_slot.lock().unwrap() = Some(isolate.thread_safe_handle());
+    // This thread blocks on `rx`, not on the runtime event loop.
+    crate::host_io::set_waker(&mut isolate, move || {
+        let _ = wake_tx.send(WorkerMessage::HostIoReady);
+    });
 
     WORKER_THREAD_CHANNEL.with(|cell| {
         *cell.borrow_mut() = Some((id, parent_tx.clone()));
@@ -561,10 +570,11 @@ fn run_worker_thread(
             return Ok(());
         }
 
-        // A worker stays alive while it has a 'message' listener or a
-        // pending timer (Node parity: timers alone keep the worker running).
-        // It exits once both are drained.
+        // A worker stays alive while it has a 'message' listener, a pending
+        // timer, or host I/O such as `fetch` (Node parity: either alone keeps the
+        // worker running). It exits once all are drained.
         loop {
+            crate::host_io::pump(scope);
             let is_listening = {
                 let key = v8::String::new(scope, "__amber_worker_listening").unwrap();
                 global
@@ -573,7 +583,7 @@ fn run_worker_thread(
                     .unwrap_or(false)
             };
             let next_delay_ms = worker_next_timer_delay_ms(scope, global);
-            if !is_listening && next_delay_ms < 0 {
+            if !is_listening && next_delay_ms < 0 && !crate::host_io::has_pending(scope) {
                 break;
             }
             let msg: WorkerMessage = if next_delay_ms < 0 {
@@ -612,6 +622,7 @@ fn run_worker_thread(
                         }
                     }
                 }
+                WorkerMessage::HostIoReady => {}
                 WorkerMessage::Terminate => break,
             }
         }

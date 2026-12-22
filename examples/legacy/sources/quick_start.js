@@ -52,9 +52,10 @@ console.log('crypto.randomUUID():', crypto.randomUUID());
 
 // 3. 真实 HTTP 请求
 console.log('\n=== 3. 真实 HTTP 请求 ===');
-let response = fetch('https://httpbin.org/json');
-console.log('HTTP 状态码:', response.status);
-console.log('请求成功:', response.ok);
+fetch('https://httpbin.org/json').then((response) => {
+    console.log('HTTP 状态码:', response.status);
+    console.log('请求成功:', response.ok);
+}).catch((error) => console.log('请求失败:', error.message));
 
 // 4. 性能对比
 console.log('\n=== 4. 性能对比 ===');

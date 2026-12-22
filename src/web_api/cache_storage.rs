@@ -9,7 +9,7 @@ use rusty_v8 as v8;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use super::fetch::{consume_response_body_for_object, header_entries_from_value};
+use super::fetch::{consume_response_body, header_entries_from_value};
 
 const CACHE_NAME_KEY: &str = "__amberCacheName";
 
@@ -110,15 +110,12 @@ fn parse_request(
     Ok((url, method))
 }
 
-fn snapshot_response(
+/// Everything about a Response except its body, which may still be on the network.
+fn snapshot_response_head(
     scope: &mut v8::PinScope,
-    response_val: v8::Local<v8::Value>,
+    obj: v8::Local<v8::Object>,
     request_url: &str,
 ) -> Result<CachedResponse, String> {
-    let Some(obj) = response_val.to_object(scope) else {
-        return Err("Cache.put requires a Response".to_string());
-    };
-
     let status = obj
         .get(scope, v8::String::new(scope, "status").unwrap().into())
         .and_then(|value| value.to_integer(scope))
@@ -146,18 +143,13 @@ fn snapshot_response(
         .get(scope, v8::String::new(scope, "headers").unwrap().into())
         .map(|value| header_entries_from_value(scope, value))
         .unwrap_or_default();
-    let body = match consume_response_body_for_object(scope, obj) {
-        Ok(Some(bytes)) => bytes,
-        Ok(None) => Vec::new(),
-        Err(()) => return Err("Cache.put could not read the Response body".to_string()),
-    };
 
     Ok(CachedResponse {
         url,
         status,
         status_text,
         headers,
-        body,
+        body: Vec::new(),
         response_type,
     })
 }
@@ -557,32 +549,50 @@ fn cache_put_callback(
         );
         return;
     }
-    let response = match snapshot_response(scope, args.get(1), &url) {
+    let Some(response_obj) = args.get(1).to_object(scope) else {
+        reject_type_error(scope, resolver, "Cache.put requires a Response");
+        return;
+    };
+    let mut response = match snapshot_response_head(scope, response_obj, &url) {
         Ok(response) => response,
         Err(message) => {
             reject_type_error(scope, resolver, &message);
             return;
         }
     };
-    {
-        let mut store = backend().lock().unwrap();
-        if !store.caches.contains_key(&name) {
-            store.names.push(name.clone());
-            store.caches.insert(name.clone(), NamedCache::default());
+    let request = CachedRequest {
+        url,
+        method: method.to_ascii_uppercase(),
+    };
+    let resolver = v8::Global::new(scope, resolver);
+    consume_response_body(scope, response_obj, move |scope, body| {
+        let resolver = v8::Local::new(scope, resolver);
+        match body {
+            Ok(body) => {
+                response.body = body.unwrap_or_default();
+                store_entry(name, request, response);
+                resolve_value(scope, resolver, v8::undefined(scope).into());
+            }
+            Err(error) => {
+                resolver.reject(scope, error);
+            }
         }
-        let cache = store.caches.get_mut(&name).unwrap();
-        cache
-            .entries
-            .retain(|(request, _)| !request_matches(request, &url, &method));
-        cache.entries.push((
-            CachedRequest {
-                url,
-                method: method.to_ascii_uppercase(),
-            },
-            response,
-        ));
+    });
+}
+
+/// Replace the entry for `request` in one step, so a `match` that runs while a
+/// body is downloading still sees the previous entry.
+fn store_entry(name: String, request: CachedRequest, response: CachedResponse) {
+    let mut store = backend().lock().unwrap();
+    if !store.caches.contains_key(&name) {
+        store.names.push(name.clone());
+        store.caches.insert(name.clone(), NamedCache::default());
     }
-    resolve_value(scope, resolver, v8::undefined(scope).into());
+    let cache = store.caches.get_mut(&name).unwrap();
+    cache
+        .entries
+        .retain(|(stored, _)| !request_matches(stored, &request.url, &request.method));
+    cache.entries.push((request, response));
 }
 
 fn cache_delete_callback(

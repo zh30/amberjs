@@ -308,7 +308,7 @@ fn abort_event<'a>(
     event.into()
 }
 
-fn dom_exception<'a>(
+pub(super) fn dom_exception<'a>(
     scope: &mut v8::PinScope<'a, '_>,
     message: &str,
     name: &str,

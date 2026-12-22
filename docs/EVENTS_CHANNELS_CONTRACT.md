@@ -94,7 +94,7 @@ Messages are delivered on the same turn. They are not queued as HTML tasks.
 
 - A document tree, bubbling through parents, or `EventTarget` on DOM nodes.
 - `ExtendableEvent` and service-worker lifetime events.
-- Cancelling a blocked `fetch` connect. That limit stays in the fetch contract.
+- What an abort does to a pending `fetch` or body read. That stays in the fetch contract.
 - Cross-isolate or cross-process `BroadcastChannel`.
 - `MessagePort` transfer into a `Worker`. Workers stay Preview.
 - HTML task scheduling for channel messages. Delivery is same-turn.

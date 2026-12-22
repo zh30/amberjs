@@ -1057,12 +1057,14 @@ fn fetch_uses_global_network_permission_broker() {
     let result = runtime
         .execute_code(
             r#"
-            try {
-                fetch("http://127.0.0.1:9/permission-test");
-                "allowed";
-            } catch (error) {
-                String(error && error.message ? error.message : error);
-            }
+            (async () => {
+                try {
+                    await fetch("http://127.0.0.1:9/permission-test");
+                    return "allowed";
+                } catch (error) {
+                    return String(error && error.message ? error.message : error);
+                }
+            })();
             "#,
         )
         .unwrap();

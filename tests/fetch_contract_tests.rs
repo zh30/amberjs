@@ -81,15 +81,17 @@ fn sha256_sri(bytes: &[u8]) -> String {
 fn decode_reader_script(url: &str, init: &str) -> String {
     format!(
         r#"
-        const response = fetch({url:?}, {init});
-        const reader = response.body.getReader();
-        const first = reader.read();
-        let text = '';
-        const bytes = first.value;
-        if (bytes && typeof bytes.length === 'number') {{
-            for (let i = 0; i < bytes.length; i++) text += String.fromCharCode(bytes[i]);
-        }}
-        text + ':' + first.done + ':' + (typeof response.body.getReader);
+        (async () => {{
+            const response = await fetch({url:?}, {init});
+            const reader = response.body.getReader();
+            const first = await reader.read();
+            let text = '';
+            const bytes = first.value;
+            if (bytes && typeof bytes.length === 'number') {{
+                for (let i = 0; i < bytes.length; i++) text += String.fromCharCode(bytes[i]);
+            }}
+            return text + ':' + first.done + ':' + (typeof response.body.getReader);
+        }})();
         "#
     )
 }
@@ -163,9 +165,11 @@ fn fetch_keeps_duplicate_set_cookie() {
     let url_b = spawn_one(raw_b, hits_b);
     let script = format!(
         r#"
-        const streamed = fetch({url:?});
-        const viaInit = fetch({url_b:?}, {{ method: 'GET' }});
-        streamed.headers.getSetCookie().join('|') + '#' + viaInit.headers.getSetCookie().join('|');
+        (async () => {{
+            const streamed = await fetch({url:?});
+            const viaInit = await fetch({url_b:?}, {{ method: 'GET' }});
+            return streamed.headers.getSetCookie().join('|') + '#' + viaInit.headers.getSetCookie().join('|');
+        }})();
         "#
     );
     let output = run_js(&script).expect("set-cookie");
@@ -180,15 +184,17 @@ fn fetch_cors_mode_filters_headers_and_strips_set_cookie() {
     let url = spawn_one(raw, hits);
     let script = format!(
         r#"
-        const response = fetch({url:?}, {{ mode: 'cors' }});
-        const secret = response.headers.get('x-secret');
-        [
-            response.type,
-            response.headers.get('content-type'),
-            secret === null ? 'null' : String(secret),
-            response.headers.get('x-exposed'),
-            response.headers.getSetCookie().length
-        ].join('|');
+        (async () => {{
+            const response = await fetch({url:?}, {{ mode: 'cors' }});
+            const secret = response.headers.get('x-secret');
+            return [
+                response.type,
+                response.headers.get('content-type'),
+                secret === null ? 'null' : String(secret),
+                response.headers.get('x-exposed'),
+                response.headers.getSetCookie().length
+            ].join('|');
+        }})();
         "#
     );
     let output = run_js(&script).expect("cors");
@@ -206,9 +212,11 @@ fn fetch_same_origin_type_is_basic() {
     let url_b = spawn_one(raw_b, hits_b);
     let script = format!(
         r#"
-        const plain = fetch({url:?});
-        const viaInit = fetch({url_b:?}, {{ method: 'GET' }});
-        plain.type + '|' + viaInit.type;
+        (async () => {{
+            const plain = await fetch({url:?});
+            const viaInit = await fetch({url_b:?}, {{ method: 'GET' }});
+            return plain.type + '|' + viaInit.type;
+        }})();
         "#
     );
     let output = run_js(&script).expect("basic type");
@@ -223,16 +231,18 @@ fn fetch_no_cors_is_opaque() {
     let url = spawn_one(raw, hits);
     let script = format!(
         r#"
-        const response = fetch({url:?}, {{ mode: 'no-cors' }});
-        const typeHeader = response.headers.get('content-type');
-        [
-            response.type,
-            response.status,
-            typeHeader === null ? 'null' : String(typeHeader),
-            response.text(),
-            response.url,
-            response.headers.getSetCookie().length
-        ].join('|');
+        (async () => {{
+            const response = await fetch({url:?}, {{ mode: 'no-cors' }});
+            const typeHeader = response.headers.get('content-type');
+            return [
+                response.type,
+                response.status,
+                typeHeader === null ? 'null' : String(typeHeader),
+                await response.text(),
+                response.url,
+                response.headers.getSetCookie().length
+            ].join('|');
+        }})();
         "#
     );
     let output = run_js(&script).expect("no-cors");
@@ -255,8 +265,10 @@ fn fetch_manual_redirect_returns_the_3xx_and_does_not_follow() {
     );
     let script = format!(
         r#"
-        const response = fetch({redirect:?}, {{ redirect: 'manual' }});
-        response.status + ':' + response.redirected + ':' + response.ok + ':' + response.headers.get('location');
+        (async () => {{
+            const response = await fetch({redirect:?}, {{ redirect: 'manual' }});
+            return response.status + ':' + response.redirected + ':' + response.ok + ':' + response.headers.get('location');
+        }})();
         "#
     );
     let output = run_js(&script).expect("manual");
@@ -274,19 +286,21 @@ fn fetch_aborted_signal_does_not_connect() {
     );
     let script = format!(
         r#"
-        const controller = new AbortController();
-        controller.abort();
-        fetch({url:?}, {{ signal: controller.signal }});
+        (async () => {{
+            const controller = new AbortController();
+            controller.abort();
+            return await fetch({url:?}, {{ signal: controller.signal }});
+        }})();
         "#
     );
-    let error = run_js(&script).expect_err("aborted fetch should throw");
+    let error = run_js(&script).expect_err("aborted fetch should reject");
     assert!(error.contains("aborted"), "expected abort, got {error}");
     assert_eq!(hits.load(Ordering::SeqCst), 0);
 }
 
 #[test]
 #[serial_test::serial]
-fn fetch_abort_is_checked_again_on_the_next_redirect_hop() {
+fn fetch_abort_during_a_redirect_hop_does_not_reach_the_next_one() {
     let target_hits = Arc::new(AtomicUsize::new(0));
     let target = spawn_one(
         b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nland".to_vec(),
@@ -302,19 +316,26 @@ fn fetch_abort_is_checked_again_on_the_next_redirect_hop() {
         };
         let mut buffer = [0u8; 1024];
         let _ = stream.read(&mut buffer);
-        amberjs::web_api::fetch::abort_in_flight_fetch();
+        // Answer well after the script has aborted this hop.
+        thread::sleep(Duration::from_millis(300));
         let raw = format!(
             "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         );
         let _ = stream.write_all(raw.as_bytes());
     });
-    let script = format!(r#"fetch({redirect:?}, {{ redirect: 'follow' }});"#);
-    let error = run_js(&script).expect_err("second hop should abort");
+    let script = format!(
+        r#"
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(), 50);
+        fetch({redirect:?}, {{ redirect: 'follow', signal: controller.signal }});
+        "#
+    );
+    let error = run_js(&script).expect_err("the first hop should abort");
     assert!(
         error.contains("aborted"),
         "expected abort before the next hop, got {error}"
     );
-    thread::sleep(Duration::from_millis(150));
+    thread::sleep(Duration::from_millis(450));
     assert_eq!(target_hits.load(Ordering::SeqCst), 0);
 }
 
@@ -350,8 +371,10 @@ fn fetch_integrity_is_checked_on_the_redirect_hop_and_the_final_body() {
     );
     let ok_script = format!(
         r#"
-        const response = fetch({ok_redirect:?}, {{ redirect: 'follow', integrity: {good:?} }});
-        response.status + ':' + response.redirected + ':' + response.text();
+        (async () => {{
+            const response = await fetch({ok_redirect:?}, {{ redirect: 'follow', integrity: {good:?} }});
+            return response.status + ':' + response.redirected + ':' + await response.text();
+        }})();
         "#
     );
     let output = run_js(&ok_script).expect("matching integrity");
@@ -464,12 +487,14 @@ fn fetch_redirect_error_rejects() {
     );
     let script = format!(
         r#"
-        try {{
-            fetch({url:?}, {{ redirect: 'error' }});
-            'no-throw';
-        }} catch (error) {{
-            String(error && error.message ? error.message : error);
-        }}
+        (async () => {{
+            try {{
+                await fetch({url:?}, {{ redirect: 'error' }});
+                return 'no-throw';
+            }} catch (error) {{
+                return String(error && error.message ? error.message : error);
+            }}
+        }})();
         "#
     );
     let output = run_js(&script).expect("redirect error");
@@ -496,18 +521,20 @@ fn fetch_follow_rewrites_303_and_preserves_307() {
     });
     let script = format!(
         r#"
-        const rewritten = fetch({url:?} + '/see-other', {{
-            method: 'POST',
-            body: 'secret',
-            redirect: 'follow'
-        }});
-        const preserved = fetch({url:?} + '/keep', {{
-            method: 'POST',
-            body: 'secret',
-            redirect: 'follow'
-        }});
-        rewritten.status + ':' + rewritten.redirected + ':' + rewritten.text()
-            + '#' + preserved.status + ':' + preserved.redirected + ':' + preserved.text();
+        (async () => {{
+            const rewritten = await fetch({url:?} + '/see-other', {{
+                method: 'POST',
+                body: 'secret',
+                redirect: 'follow'
+            }});
+            const preserved = await fetch({url:?} + '/keep', {{
+                method: 'POST',
+                body: 'secret',
+                redirect: 'follow'
+            }});
+            return rewritten.status + ':' + rewritten.redirected + ':' + await rewritten.text()
+                + '#' + preserved.status + ':' + preserved.redirected + ':' + await preserved.text();
+        }})();
         "#
     );
     let output = run_js(&script).expect("follow rewrite");
@@ -520,12 +547,14 @@ fn fetch_follow_stops_after_twenty_hops() {
     let url = spawn_router(|_| http_raw(302, "Found", &[("Location", "/loop")], ""));
     let script = format!(
         r#"
-        try {{
-            fetch({url:?} + '/loop');
-            'no-throw';
-        }} catch (error) {{
-            String(error && error.message ? error.message : error);
-        }}
+        (async () => {{
+            try {{
+                await fetch({url:?} + '/loop');
+                return 'no-throw';
+            }} catch (error) {{
+                return String(error && error.message ? error.message : error);
+            }}
+        }})();
         "#
     );
     let output = run_js(&script).expect("redirect cap");
@@ -551,13 +580,366 @@ fn fetch_follow_drops_authorization_on_cross_origin() {
     let start = spawn_router(move |_| http_raw(302, "Found", &[("Location", &location)], ""));
     let script = format!(
         r#"
-        const response = fetch({start:?} + '/', {{
-            headers: {{ Authorization: 'Bearer secret' }},
-            redirect: 'follow'
-        }});
-        response.status + ':' + response.redirected + ':' + response.text();
+        (async () => {{
+            const response = await fetch({start:?} + '/', {{
+                headers: {{ Authorization: 'Bearer secret' }},
+                redirect: 'follow'
+            }});
+            return response.status + ':' + response.redirected + ':' + await response.text();
+        }})();
         "#
     );
     let output = run_js(&script).expect("cross-origin redirect");
     assert_eq!(output, "200:true:stripped", "got {output}");
+}
+
+/// Send `head`, then each chunk after its delay. Serves every connection on its
+/// own thread, so overlapping requests overlap here too.
+fn spawn_slow(head: &'static str, chunks: &'static [(u64, &'static str)]) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let address = listener.local_addr().expect("addr");
+    thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            thread::spawn(move || {
+                let _ = stream.set_nodelay(true);
+                read_until_request_headers(&mut stream);
+                let _ = stream.write_all(head.as_bytes());
+                for (delay_ms, chunk) in chunks {
+                    thread::sleep(Duration::from_millis(*delay_ms));
+                    if stream.write_all(chunk.as_bytes()).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    format!("http://{address}")
+}
+
+fn run_cli(file_name: &str, script: &str) -> String {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join(file_name);
+    std::fs::write(&file, script).expect("write script");
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_amber"))
+        .arg("run")
+        .arg(&file)
+        // Nothing listens there: loopback requests must not use a proxy.
+        .env("HTTP_PROXY", "http://127.0.0.1:1")
+        .env("http_proxy", "http://127.0.0.1:1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn amber");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while child.try_wait().expect("wait for amber").is_none() {
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let output = child.wait_with_output().expect("collect output");
+            panic!("amber run did not exit: {output:?}");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let output = child.wait_with_output().expect("collect output");
+    assert!(output.status.success(), "amber run failed: {output:?}");
+    String::from_utf8_lossy(&output.stdout).to_string()
+}
+
+#[test]
+#[serial_test::serial]
+fn fetch_and_body_methods_return_promises() {
+    let url = spawn_router(|_| {
+        http_raw(
+            200,
+            "OK",
+            &[("Content-Type", "application/json")],
+            r#"{"n":1}"#,
+        )
+    });
+    let script = format!(
+        r#"
+        (async () => {{
+            const pending = fetch({url:?});
+            const seen = [pending instanceof Promise, pending.status === undefined];
+            const [a, b, c, d] = await Promise.all([pending, fetch({url:?}), fetch({url:?}), fetch({url:?})]);
+            const reads = [a.json(), b.text(), c.arrayBuffer(), d.blob()];
+            seen.push(reads.every((read) => read instanceof Promise), a.bodyUsed);
+            const [json, text, buffer, blob] = await Promise.all(reads);
+            seen.push(json.n, text, buffer instanceof ArrayBuffer, buffer.byteLength);
+            seen.push(blob instanceof Blob, blob.size, blob.type);
+            const again = a.text();
+            seen.push(again instanceof Promise, await again.catch((error) => error.name));
+            return seen.join('|');
+        }})();
+        "#
+    );
+    assert_eq!(
+        run_js(&script).expect("promises"),
+        r#"true|true|true|true|1|{"n":1}|true|7|true|7|application/json|true|TypeError"#
+    );
+}
+
+#[test]
+#[serial_test::serial]
+fn fetch_failures_reject_and_never_throw() {
+    let script = r#"
+        (async () => {
+            const calls = [
+                () => fetch(),
+                () => fetch('http://127.0.0.1:1/'),
+                () => fetch('http://127.0.0.1:1/', { redirect: 'sideways' }),
+                () => fetch('http://127.0.0.1:1/', { mode: 'sideways' }),
+                () => fetch('http://127.0.0.1:1/', { get method() { throw new RangeError('getter'); } }),
+                () => new Response('not json').json(),
+            ];
+            const names = [];
+            for (const call of calls) {
+                let promise;
+                try { promise = call(); } catch (error) { names.push('threw ' + error.name); continue; }
+                names.push(await promise.then(() => 'resolved', (error) => error.name));
+            }
+            return names.join('|');
+        })();
+        "#;
+    assert_eq!(
+        run_js(script).expect("rejections"),
+        "TypeError|TypeError|TypeError|TypeError|RangeError|SyntaxError"
+    );
+}
+
+#[test]
+#[serial_test::serial]
+fn fetch_reaches_a_server_in_the_same_process() {
+    let script = r#"
+        const http = require('http');
+        const server = http.createServer((req, res) => {
+            const chunks = [];
+            req.on('data', (chunk) => chunks.push(chunk));
+            req.on('end', () => setTimeout(() => res.end(req.method + req.url + chunks.join('')), 20));
+        });
+        const listening = new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+        (async () => {
+            await listening;
+            const base = 'http://127.0.0.1:' + server.address().port;
+            const first = await (await fetch(base + '/a')).text();
+            const rest = await Promise.all(['/b', '/c'].map(async (path) => {
+                const response = await fetch(base + path, { method: 'POST', body: 'x' });
+                return response.text();
+            }));
+            server.close();
+            return [first, ...rest].join('|');
+        })();
+        "#;
+    assert_eq!(run_js(script).expect("self fetch"), "GET/a|POST/bx|POST/cx");
+}
+
+#[test]
+#[serial_test::serial]
+fn amber_run_top_level_await_fetches_its_own_server_and_exits() {
+    let stdout = run_cli(
+        "self.mjs",
+        r#"
+        const server = require('http').createServer((req, res) => res.end('own ' + req.url));
+        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const response = await fetch(`http://127.0.0.1:${server.address().port}/tla`);
+        console.log(await response.text());
+        server.close();
+        "#,
+    );
+    assert!(stdout.contains("own /tla"), "got {stdout}");
+}
+
+#[test]
+#[serial_test::serial]
+fn a_request_handler_can_await_fetch_while_the_server_keeps_running() {
+    let upstream = spawn_router(|request| http_raw(200, "OK", &[], &request.path));
+    let script = format!(
+        r#"
+        const http = require('http');
+        const server = http.createServer(async (req, res) => {{
+            const response = await fetch({upstream:?} + req.url);
+            res.end('proxied ' + await response.text());
+        }});
+        server.listen(0, '127.0.0.1', async () => {{
+            const response = await fetch('http://127.0.0.1:' + server.address().port + '/up');
+            console.log(await response.text());
+            server.close();
+        }});
+        "#
+    );
+    let stdout = run_cli("proxy.js", &script);
+    assert!(stdout.contains("proxied /up"), "got {stdout}");
+}
+
+#[test]
+#[serial_test::serial]
+fn a_worker_can_fetch_from_a_server_on_the_main_thread() {
+    let stdout = run_cli(
+        "worker.js",
+        r#"
+        const http = require('http');
+        const { Worker } = require('worker_threads');
+        const server = http.createServer((req, res) => res.end('main ' + req.url));
+        server.listen(0, '127.0.0.1', () => {
+            const url = `http://127.0.0.1:${server.address().port}/from-worker`;
+            // No message listener: only the pending fetch keeps this worker alive.
+            const worker = new Worker(`
+                const { parentPort } = require('worker_threads');
+                fetch('${url}').then((response) => response.text()).then((text) => parentPort.postMessage(text));
+            `, { eval: true });
+            worker.on('message', (text) => console.log(text));
+            worker.on('exit', () => server.close());
+        });
+        "#,
+    );
+    assert!(stdout.contains("main /from-worker"), "got {stdout}");
+}
+
+#[test]
+#[serial_test::serial]
+fn timers_run_and_requests_overlap_while_fetch_is_pending() {
+    let url = spawn_slow(
+        "",
+        &[(
+            400,
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+        )],
+    );
+    let script = format!(
+        r#"
+        (async () => {{
+            let ticks = 0;
+            const interval = setInterval(() => ticks++, 10);
+            const texts = await Promise.all([1, 2, 3].map(async () => (await fetch({url:?})).text()));
+            clearInterval(interval);
+            return texts.join() + '|' + (ticks >= 5);
+        }})();
+        "#
+    );
+    let started = Instant::now();
+    assert_eq!(run_js(&script).expect("overlap"), "ok,ok,ok|true");
+    assert!(
+        started.elapsed() < Duration::from_millis(1100),
+        "three 400 ms requests ran one after another: {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+#[serial_test::serial]
+fn abort_rejects_a_pending_request_with_the_signal_reason() {
+    let url = spawn_slow(
+        "",
+        &[(3000, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")],
+    );
+    let script = format!(
+        r#"
+        (async () => {{
+            const byDefault = new AbortController();
+            const custom = new AbortController();
+            setTimeout(() => {{ byDefault.abort(); custom.abort('mine'); }}, 30);
+            const errors = await Promise.all([
+                fetch({url:?}, {{ signal: byDefault.signal }}).catch((error) => error),
+                fetch({url:?}, {{ signal: custom.signal }}).catch((error) => error),
+                fetch({url:?}, {{ signal: AbortSignal.timeout(30) }}).catch((error) => error),
+            ]);
+            return [errors[0].name, errors[0] === byDefault.signal.reason, errors[1], errors[2].name].join('|');
+        }})();
+        "#
+    );
+    let started = Instant::now();
+    assert_eq!(
+        run_js(&script).expect("abort"),
+        "AbortError|true|mine|TimeoutError"
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "abort waited for the server: {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+#[serial_test::serial]
+fn abort_rejects_an_unfinished_body_read_but_not_a_finished_one() {
+    let url = spawn_slow(
+        "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nAAA",
+        &[(3000, "BBB")],
+    );
+    let done = spawn_router(|_| http_raw(200, "OK", &[], "whole"));
+    let script = format!(
+        r#"
+        (async () => {{
+            const text = new AbortController();
+            const stream = new AbortController();
+            const textRead = (await fetch({url:?}, {{ signal: text.signal }})).text();
+            const reader = (await fetch({url:?}, {{ signal: stream.signal }})).body.getReader();
+            const first = await reader.read();
+            const secondRead = reader.read();
+            setTimeout(() => {{ text.abort(); stream.abort(); }}, 30);
+            const errors = await Promise.all([textRead, secondRead].map((read) => read.catch((error) => error.name)));
+
+            const finished = new AbortController();
+            const response = await fetch({done:?}, {{ signal: finished.signal }});
+            const copy = response.clone();
+            await response.text();
+            finished.abort();
+            return [first.value.length, ...errors, await copy.text()].join('|');
+        }})();
+        "#
+    );
+    let started = Instant::now();
+    assert_eq!(
+        run_js(&script).expect("body abort"),
+        "3|AbortError|AbortError|whole"
+    );
+    assert!(started.elapsed() < Duration::from_millis(1500));
+}
+
+#[test]
+#[serial_test::serial]
+fn overlapping_reads_settle_in_call_order() {
+    let url = spawn_slow(
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+        &[
+            (40, "1\r\na\r\n"),
+            (40, "1\r\nb\r\n"),
+            (40, "1\r\nc\r\n0\r\n\r\n"),
+        ],
+    );
+    let script = format!(
+        r#"
+        (async () => {{
+            const reader = (await fetch({url:?})).body.getReader();
+            const order = [];
+            await Promise.all([0, 1, 2, 3].map(async (index) => {{
+                const {{ done, value }} = await reader.read();
+                order.push(index + ':' + (done ? 'done' : String.fromCharCode(...value)));
+            }}));
+            return order.join('|');
+        }})();
+        "#
+    );
+    assert_eq!(run_js(&script).expect("reads"), "0:a|1:b|2:c|3:done");
+}
+
+#[test]
+#[serial_test::serial]
+fn a_truncated_body_rejects_for_the_response_and_its_clone() {
+    let url = spawn_slow(
+        "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nAAA",
+        &[],
+    );
+    let script = format!(
+        r#"
+        (async () => {{
+            const response = await fetch({url:?});
+            const copy = response.clone();
+            const first = await response.text().catch((error) => error.name);
+            const second = await copy.text().catch((error) => error.name);
+            return first + '|' + second;
+        }})();
+        "#
+    );
+    assert_eq!(run_js(&script).expect("truncated"), "TypeError|TypeError");
 }
