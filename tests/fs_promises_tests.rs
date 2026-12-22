@@ -359,6 +359,7 @@ fn test_fs_promises_readfile_error_handling() {
     let code = r#"
         const fsPromises = require('fs/promises');
         const result = fsPromises.readFile("/nonexistent/path/to/file.txt");
+        result.catch(() => {});
         typeof result.catch;
     "#;
 

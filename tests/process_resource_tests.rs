@@ -353,7 +353,7 @@ fn test_set_max_listeners_returns_process() {
     let mut runtime =
         amberjs::runtime_minimal::MinimalRuntime::new().expect("Failed to create runtime");
     let code = r#"
-        let result = process.setMaxListeners('uncaughtException', 20);
+        let result = process.setMaxListeners(20);
         result === process;
     "#;
     let result = runtime.execute_code(code).expect("Execution failed");
@@ -364,21 +364,21 @@ fn test_set_max_listeners_returns_process() {
     );
 }
 
-/// Test process.setMaxListeners() sets value for specific event
+/// Test process.setMaxListeners() sets the default max listeners value
 #[test]
 #[serial]
 fn test_set_max_listeners_sets_value() {
     let mut runtime =
         amberjs::runtime_minimal::MinimalRuntime::new().expect("Failed to create runtime");
     let code = r#"
-        process.setMaxListeners('uncaughtException', 25);
-        process.getMaxListeners('uncaughtException') === 25;
+        process.setMaxListeners(25);
+        process.getMaxListeners() === 25;
     "#;
     let result = runtime.execute_code(code).expect("Execution failed");
     assert_eq!(
         result.trim(),
         "true",
-        "setMaxListeners should set value for specific event"
+        "setMaxListeners should set the default max listeners value"
     );
 }
 
@@ -389,45 +389,49 @@ fn test_set_max_listeners_unlimited() {
     let mut runtime =
         amberjs::runtime_minimal::MinimalRuntime::new().expect("Failed to create runtime");
     let code = r#"
-        process.setMaxListeners('testEvent', 0);
-        process.getMaxListeners('testEvent') === 0;
+        process.setMaxListeners(0);
+        process.getMaxListeners() === 0;
     "#;
     let result = runtime.execute_code(code).expect("Execution failed");
     assert_eq!(result.trim(), "true", "0 should mean unlimited");
 }
 
-/// Test process.setMaxListeners() with negative value becomes 0
+/// Node 22: a negative max listeners value throws ERR_OUT_OF_RANGE
 #[test]
 #[serial]
-fn test_set_max_listeners_negative_becomes_zero() {
+fn test_set_max_listeners_negative_throws_range_error() {
     let mut runtime =
         amberjs::runtime_minimal::MinimalRuntime::new().expect("Failed to create runtime");
     let code = r#"
-        process.setMaxListeners('testEvent', -5);
-        process.getMaxListeners('testEvent') === 0;
+        (() => {
+            try { process.setMaxListeners(-5); return false; } catch (e) {
+                return e.name === 'RangeError' && e.code === 'ERR_OUT_OF_RANGE'
+                    && e instanceof RangeError;
+            }
+        })()
     "#;
     let result = runtime.execute_code(code).expect("Execution failed");
-    assert_eq!(
-        result.trim(),
-        "true",
-        "Negative values should become 0 (unlimited)"
-    );
+    assert_eq!(result.trim(), "true", "Node 22 throws RangeError for -5");
 }
 
-/// Test process.setMaxListeners() with no arguments defaults to unlimited
+/// Node 22: setMaxListeners() with no argument throws ERR_INVALID_ARG_TYPE
 #[test]
 #[serial]
 fn test_set_max_listeners_no_args() {
     let mut runtime = amberjs::runtime_minimal::MinimalRuntime::new().expect("Execution failed");
     let code = r#"
-        process.setMaxListeners();
-        process.getMaxListeners() === 0;
+        (() => {
+            try { process.setMaxListeners(); return false; } catch (e) {
+                return e.name === 'TypeError' && e.code === 'ERR_INVALID_ARG_TYPE'
+                    && e.message.includes('Received undefined');
+            }
+        })()
     "#;
     let result = runtime.execute_code(code).expect("Execution failed");
     assert_eq!(
         result.trim(),
         "true",
-        "No arguments should default to unlimited"
+        "Node 22 throws TypeError for undefined"
     );
 }
 
@@ -438,12 +442,10 @@ fn test_set_max_listeners_chainable() {
     let mut runtime =
         amberjs::runtime_minimal::MinimalRuntime::new().expect("Failed to create runtime");
     let code = r#"
-        process.setMaxListeners('event1', 15)
-              .setMaxListeners('event2', 20)
-              .setMaxListeners('event3', 0);
-        process.getMaxListeners('event1') === 15 &&
-        process.getMaxListeners('event2') === 20 &&
-        process.getMaxListeners('event3') === 0;
+        process.setMaxListeners(15)
+              .setMaxListeners(20)
+              .setMaxListeners(0);
+        process.getMaxListeners() === 0;
     "#;
     let result = runtime.execute_code(code).expect("Execution failed");
     assert_eq!(result.trim(), "true", "setMaxListeners should be chainable");

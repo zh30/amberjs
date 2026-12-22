@@ -273,6 +273,7 @@ mod tests {
     fn test_read_returns_promise() {
         let code = r#"
             const result = navigator.clipboard.read();
+            result.catch(() => {});
             result instanceof Promise
         "#;
 
@@ -287,6 +288,7 @@ mod tests {
     fn test_write_returns_promise() {
         let code = r#"
             const result = navigator.clipboard.write([]);
+            result.catch(() => {});
             result instanceof Promise
         "#;
 

@@ -181,16 +181,20 @@ pub fn init_web_api(
             } catch (_) {
                 event = { type: 'unhandledrejection', promise: promise, reason: reason };
             }
+            let handled = false;
             try {
                 if (typeof globalThis.onunhandledrejection === 'function') {
+                    handled = true;
                     globalThis.onunhandledrejection(event);
                 }
             } catch (_) {}
             try {
                 if (typeof globalThis.dispatchEvent === 'function') {
-                    globalThis.dispatchEvent(event);
+                    if (globalThis.dispatchEvent(event) === false) handled = true;
                 }
             } catch (_) {}
+            if (event && event.defaultPrevented) handled = true;
+            return handled;
         };
     })();
     "#;

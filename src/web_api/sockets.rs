@@ -100,6 +100,12 @@ pub fn setup_sockets_api(
                     rejectClosed = reject;
                 });
                 this._resolveClosed = resolveClosed;
+                // Internal sink: these promises reject on connect failure even
+                // when user code only observes one of them; an unobserved
+                // internal rejection must not crash the process as unhandled.
+                // User handlers attached later still see the rejection.
+                this.opened.catch(() => {});
+                this.closed.catch(() => {});
 
                 // Establish connection
                 __amber_socket_connect(hostname, port, options.secureTransport || 'off', options.sni || null, options.alpn || [])

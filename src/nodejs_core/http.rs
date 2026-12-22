@@ -4743,10 +4743,7 @@ pub fn process_http_request_in_v8_inner<'a>(
             v8::tc_scope!(let tc_scope, scope);
             let r = dispatch_fn.call(tc_scope, undefined, &args);
             if r.is_none() && tc_scope.has_caught() {
-                if let Some(exc) = tc_scope.exception() {
-                    let msg = exc.to_rust_string_lossy(tc_scope);
-                    eprintln!("[Amber HTTP Dispatch Error] {}", msg);
-                }
+                super::uncaught::settle(tc_scope);
             }
             r
         };
@@ -4827,10 +4824,7 @@ pub fn process_http_request_in_v8_inner<'a>(
         v8::tc_scope!(let tc_scope, scope);
         let r = handler_fn.call(tc_scope, this_val, &args);
         if r.is_none() && tc_scope.has_caught() {
-            if let Some(exc) = tc_scope.exception() {
-                let msg = exc.to_rust_string_lossy(tc_scope);
-                eprintln!("[Amber HTTP Handler Error] {}", msg);
-            }
+            super::uncaught::settle(tc_scope);
         }
         r
     };
