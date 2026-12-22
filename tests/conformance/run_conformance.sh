@@ -43,7 +43,8 @@ if [[ "${1:-}" == "--self-test" ]]; then
 fi
 
 # A failed install is not fatal here: the smoke fixtures then SKIP and the gate fails.
-if ! "$ROOT/tests/conformance/install_framework_deps.sh"; then
+# npm's default retries take minutes when offline, so fail fast.
+if ! npm_config_fetch_retries=0 "$ROOT/tests/conformance/install_framework_deps.sh"; then
   echo "Framework packages are not installed at the pinned versions. With npm and network access, run:" >&2
   echo "  ./tests/conformance/install_framework_deps.sh" >&2
 fi
