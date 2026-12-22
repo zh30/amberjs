@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://amberjs.com"><img src="https://img.shields.io/badge/docs-amberjs.com-0f172a" alt="Docs"></a>
-  <a href="https://github.com/zh30/amberjs/releases/tag/v1.17.0"><img src="https://img.shields.io/badge/release-v1.17.0-22c55e" alt="Release"></a>
+  <a href="https://github.com/zh30/amberjs/releases"><img src="https://img.shields.io/badge/release-v1.18.0%20(upcoming)-22c55e" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-yellow" alt="License"></a>
   <a href="https://github.com/zh30/amberjs/actions/workflows/ci.yml"><img src="https://github.com/zh30/amberjs/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://crates.io/crates/amberjs"><img src="https://img.shields.io/crates/v/amberjs.svg" alt="crates.io"></a>
@@ -45,7 +45,7 @@ Use it when you want **one binary** that can:
 - speak MCP / JSON-RPC over stdio
 - do in-process tensors via `amber:ai` (no Python sidecar)
 
-It is **not** a drop-in Node.js replacement. APIs land incrementally and are scored in `tests/conformance/` (**55/55** on Node.js Conformance 5.0). Closest cousins: [Deno](https://github.com/denoland/deno) (V8 + Rust, permissioned) and [Bun](https://github.com/oven-sh/bun) (all-in-one CLI). Amber keeps V8, adds an agent/MCP host, and labels every command Stable / Preview / Experimental.
+It is **not** a drop-in Node.js replacement. APIs land incrementally and are scored in `tests/conformance/` (**64/64** PASS on the Node.js conformance scorecard; CI gate ≥55 PASS, 0 FAIL, 0 SKIP). Closest cousins: [Deno](https://github.com/denoland/deno) (V8 + Rust, permissioned) and [Bun](https://github.com/oven-sh/bun) (all-in-one CLI). Amber keeps V8, adds an agent/MCP host, and labels every command Stable / Preview / Experimental.
 
 The only user-facing capability map is [Current Scope](docs/CURRENT_SCOPE.md). Historical `docs/STAGE_*` numbers are not current facts.
 
@@ -60,7 +60,7 @@ Prebuilt archives: macOS (arm64, x64), Linux gnu (x64, arm64), Windows (x64 zip)
 curl -fsSL https://get.amberjs.com/install.sh | sh
 
 # pin a release
-curl -fsSL https://get.amberjs.com/install.sh | AMBER_VERSION=v1.17.0 sh
+curl -fsSL https://get.amberjs.com/install.sh | AMBER_VERSION=v1.18.0 sh
 ```
 
 Windows (PowerShell):
@@ -132,7 +132,7 @@ amber test --watch
 
 `amber test --parallel` runs discovered test files concurrently (one V8 isolate per worker thread). `amber test --coverage` writes execution lcov via oxc instrumentation (unexecuted lines stay `DA:line,0`).
 
-WinterCG-style HTTP (Preview):
+WinterCG-style HTTP (Stable `amber serve`; cleartext and `--https` have separate contracts):
 
 ```js
 // app.js
@@ -202,21 +202,18 @@ amber repl
 amber snapshot [build|status|clean]
 amber session <tool>           JSON-RPC over stdin
 amber mcp [tool]               MCP stdio server
-amber compile <file> [-o myapp]  Host SEA (linux/macos/windows). Contract: docs/COMPILE_CONTRACT.md
+amber compile <file> [-o myapp]  Host SEA (linux/windows; macOS needs local build). Contract: docs/COMPILE_CONTRACT.md
 amber install [--frozen-lockfile]  Direct package.json deps. Not npm. Contract: docs/INSTALL_CONTRACT.md
+amber serve <file> [--https --cert --key]  WinterTC handler. Contract: docs/SERVE_HTTP_CONTRACT.md
+amber run --inspect / --inspect-brk  CDP subset (G5)
 amber --version | amber version
 amber bundle <entry> [-o dist/bundle.js] [--minify]
+TypeScript / TSX execution (oxc transpile-only, G36)
 ```
 
-**Preview** — present, contract still tightening:
+**Preview** — present, contract still tightening: most `nodejs_core` / `web_api` APIs outside numbered Stable contracts; `amber:db`, `amber:kv`, Landlock `--sandbox=strict`, package commands beyond `install`, and editor extensions.
 
-```text
-amber serve [--https --cert --key]
-amber run --inspect / --inspect-brk
-TypeScript / TSX execution
-```
-
-**Experimental** — do not treat as product promises: `amber debug`, `amber init` / `create` / `add` / `remove` / `prune` / `x` / `upgrade`, N-API hello `process.dlopen`, `fmt` / `lint` / `task` / `bench` / `profile` / `deploy`. `amber install` is the Stable exception above; it is not a full npm install.
+**Experimental** — do not treat as product promises: `amber debug`, `amber init` / `create` / `add` / `remove` / `prune` / `x` / `upgrade`, minimal N-API `process.dlopen` (self-built addons only; not full Node native-module compatibility), `fmt` / `lint` / `task` / `bench` / `profile` / `deploy` / `record` / `replay`. `amber install` is the Stable exception above; it is not a full npm install.
 
 Full flags: [CLI usage guide](docs/CLI_USAGE_GUIDE.md).
 
@@ -224,7 +221,7 @@ Full flags: [CLI usage guide](docs/CLI_USAGE_GUIDE.md).
 
 ## Compatibility
 
-| | Amber 1.17.0 | Node.js | Bun | Deno |
+| | Amber 1.18.0 | Node.js | Bun | Deno |
 | --- | --- | --- | --- | --- |
 | Engine | V8 + Rust | V8 + C++ | JavaScriptCore + Zig | V8 + Rust |
 | TypeScript | oxc, transpile-only | loaders / `tsc` | built-in | built-in |
@@ -234,7 +231,7 @@ Full flags: [CLI usage guide](docs/CLI_USAGE_GUIDE.md).
 | Test runner | built-in `amber test` | external | `bun test` | `deno test` |
 | Native AI | `amber:ai` | — | — | — |
 
-Node modules that exist today include `fs`, `path`, `os`, `url`, `buffer`, `events`, `stream`, `crypto`, `http`, `http2`, `net`, `child_process` (`execSync` / `spawnSync`), `zlib`, `util`, `worker_threads`. Web: `fetch`, Streams, Web Crypto, URL, `Worker`. **Coverage is per-API**, not “Node compatible.” WinterTC baseline: `DOMException`, `URLPattern`, `ReadableStream.from`, `amber:sockets`, `import.meta.main`.
+Node modules that exist today include `fs`, `path`, `os`, `url`, `buffer`, `events`, `stream`, `crypto`, `http`, `https`, `tls`, `http2`, `net`, `child_process`, `zlib`, `util`, `worker_threads`, and CommonJS `require` / `import.meta` in real ES modules. Web: `fetch` (Promise-based G9), Streams, Web Crypto, URL, `Worker`. **Coverage is per-API**, not “Node compatible.” See [Current Scope](docs/CURRENT_SCOPE.md) for Stable contract numbers (G1–G80).
 
 On Apple M2 Max (2026-09-16), suite 2.0 URL / `fetch` / `ReadableStream` beat Node.js; Express on Amber was ~68k req/s vs Node ~19k. Numbers live in [`benchmarks/`](benchmarks/) with command, hardware, and a correctness check. This README does not reprint them as product SLAs.
 
