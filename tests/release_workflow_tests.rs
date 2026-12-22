@@ -677,6 +677,33 @@ fn ci_gates_are_fail_closed_and_cover_oses() {
 }
 
 #[test]
+fn contract_steps_run_in_the_required_checks_job() {
+    let yaml = ci_yaml();
+    assert!(
+        yaml.contains("name: Format, Lint, Test, Package")
+            && yaml.contains("name: Release Build (${{ matrix.os }})")
+            && yaml.contains("os: [ubuntu-latest"),
+        "the main ruleset requires these exact check names"
+    );
+
+    let (checks, other_jobs) = yaml
+        .split_once("\n  release-build:")
+        .expect("release-build job follows checks");
+    assert!(
+        checks.contains("cargo test --test vm_newcontext_contract_tests"),
+        "the vm runInNewContext contract must run in the required checks job"
+    );
+    assert!(
+        !other_jobs.contains("_contract_tests"),
+        "contract tests outside the checks job do not block merges"
+    );
+    assert!(
+        !yaml.contains("Preview contract"),
+        "every contract pinned in ci.yml is Stable in docs/CURRENT_SCOPE.md"
+    );
+}
+
+#[test]
 fn docker_workflow_publishes_ghcr_on_v_tags() {
     let yaml = docker_yaml();
     assert!(

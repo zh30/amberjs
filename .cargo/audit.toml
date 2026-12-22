@@ -1,47 +1,48 @@
-# Pre-existing lockfile advisories at v1.9.1. cargo-audit remains fail-closed:
-# any RUSTSEC id *not* listed here fails CI. Do not add new IDs without a
-# comment and a follow-up upgrade issue.
+# cargo-audit is fail-closed: any vulnerability id *not* listed here fails CI.
+#
+# Every entry must still match Cargo.lock and must name the affected package,
+# what pulls it in, and the condition for removing the entry. Do not add an id
+# without all three and a follow-up upgrade issue.
+#
+# To find entries that no longer match, audit the lockfile from a directory
+# without this file and compare the ids:
+#   mkdir -p /tmp/audit && cp Cargo.lock /tmp/audit/ && (cd /tmp/audit && cargo audit)
+#
+# Last checked 2026-12-22 (advisory-db 068bac9e): 7 of 7 entries match.
 [advisories]
 ignore = [
-    "RUSTSEC-2020-0071",
-    "RUSTSEC-2022-0004",
+    # rust-crypto 0.2.36: AES miscomputation. No patched release (unmaintained).
+    # Source: direct dependency in Cargo.toml.
+    # Remove when: rust-crypto is dropped from Cargo.toml.
     "RUSTSEC-2022-0011",
-    "RUSTSEC-2024-0421",
-    "RUSTSEC-2024-0437",
-    "RUSTSEC-2025-0046",
-    "RUSTSEC-2025-0118",
-    "RUSTSEC-2026-0006",
-    "RUSTSEC-2026-0007",
+
+    # rustc-serialize 0.3.25: stack overflow on deeply nested JSON. No patched release.
+    # Source: rust-crypto 0.2.36.
+    # Remove when: rust-crypto is dropped from Cargo.toml.
+    "RUSTSEC-2022-0004",
+
+    # time 0.1.45: potential segfault. Fixed in >= 0.2.23, which rust-crypto cannot use.
+    # Source: rust-crypto 0.2.36.
+    # Remove when: rust-crypto is dropped from Cargo.toml.
+    "RUSTSEC-2020-0071",
+
+    # time 0.3.44: stack exhaustion DoS. Fixed in >= 0.3.47.
+    # Source: tracing-appender 0.2.5, plist 1.8.0 (syntect), simple_asn1 0.6.3 (jsonwebtoken).
+    # Remove when: Cargo.lock has time >= 0.3.47.
     "RUSTSEC-2026-0009",
-    "RUSTSEC-2026-0020",
-    "RUSTSEC-2026-0021",
-    "RUSTSEC-2026-0049",
-    "RUSTSEC-2026-0067",
-    "RUSTSEC-2026-0068",
-    "RUSTSEC-2026-0085",
-    "RUSTSEC-2026-0086",
-    "RUSTSEC-2026-0087",
-    "RUSTSEC-2026-0088",
-    "RUSTSEC-2026-0089",
-    "RUSTSEC-2026-0091",
-    "RUSTSEC-2026-0092",
-    "RUSTSEC-2026-0093",
-    "RUSTSEC-2026-0094",
-    "RUSTSEC-2026-0095",
-    "RUSTSEC-2026-0096",
-    "RUSTSEC-2026-0098",
-    "RUSTSEC-2026-0099",
-    "RUSTSEC-2026-0104",
-    "RUSTSEC-2026-0114",
-    "RUSTSEC-2026-0149",
-    "RUSTSEC-2026-0176",
-    "RUSTSEC-2026-0177",
-    "RUSTSEC-2026-0182",
-    "RUSTSEC-2026-0188",
+
+    # quick-xml 0.38.4: quadratic duplicate-attribute check. Fixed in >= 0.41.0.
+    # Source: plist 1.8.0, from syntect 5.3.0.
+    # Remove when: Cargo.lock has a plist that uses quick-xml >= 0.41.0.
     "RUSTSEC-2026-0194",
+
+    # quick-xml 0.38.4: unbounded namespace allocation in NsReader. Fixed in >= 0.41.0.
+    # Source: plist 1.8.0, from syntect 5.3.0.
+    # Remove when: Cargo.lock has a plist that uses quick-xml >= 0.41.0.
     "RUSTSEC-2026-0195",
+
+    # crossbeam-epoch 0.9.18: invalid pointer dereference in fmt::Pointer. Fixed in >= 0.9.20.
+    # Source: crossbeam 0.8.5, sled 0.34.7, crossbeam-deque 0.8.6 (rayon-core).
+    # Remove when: Cargo.lock has crossbeam-epoch >= 0.9.20.
     "RUSTSEC-2026-0204",
-    "RUSTSEC-2026-0222",
-    "RUSTSEC-2026-0258",
-    "RUSTSEC-2026-0269",
 ]
