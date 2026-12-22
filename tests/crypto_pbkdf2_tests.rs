@@ -269,16 +269,14 @@ console.log(result.length === 32 ? 'PASS' : 'FAIL');
 #[serial]
 fn test_pbkdf2_sync_zero_iterations() {
     let code = r#"
-const result = crypto.pbkdf2Sync('password', 'salt', 0, 32, 'sha256');
-console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
-console.log(result.length === 32 ? 'PASS' : 'FAIL');
+try {
+    crypto.pbkdf2Sync('password', 'salt', 0, 32, 'sha256');
+    console.log('no error');
+} catch (error) {
+    console.log(error instanceof RangeError, error.code);
+}
 "#;
-    let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected zero iterations to work: {}",
-        output
-    );
+    assert_eq!(run_js_test(code).trim(), "true ERR_OUT_OF_RANGE");
 }
 
 #[test]

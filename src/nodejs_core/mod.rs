@@ -6,6 +6,8 @@ pub mod child_process;
 pub mod child_process_fork;
 pub mod commonjs_resolver;
 pub mod crypto;
+pub(crate) mod crypto_dh;
+pub(crate) mod crypto_kdf;
 pub mod diagnostics_channel;
 pub mod dns; // v0.3.67: DNS lookup and resolve API
 pub mod events;
