@@ -15,7 +15,7 @@ fn run_script(script: &str) -> std::process::Output {
     fs::write(&temp_file, script).unwrap();
 
     // Run amberjs with the script
-    let output = Command::new("./target/debug/amber")
+    let output = Command::new(env!("CARGO_BIN_EXE_amber"))
         .arg("run")
         .arg(&temp_file)
         .stdin(Stdio::null())

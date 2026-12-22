@@ -144,7 +144,16 @@ mod package_lock_tests {
         let cache_dir = temp_dir.path().join("cache");
         let node_modules = temp_dir.path().join("node_modules");
 
+        let registry_dir = temp_dir.path().join("registry");
+        fs::create_dir_all(&registry_dir).unwrap();
+        fs::write(
+            registry_dir.join("ms"),
+            r#"{"versions":{"2.1.3":{},"4.17.21":{},"5.0.0":{}}}"#,
+        )
+        .unwrap();
+
         let config = amberjs::package_manager::PackageManagerConfig {
+            registry_url: format!("file://{}", registry_dir.display()),
             cache_dir,
             node_modules_dir: node_modules.clone(),
             ..Default::default()
@@ -158,6 +167,7 @@ mod package_lock_tests {
 
         let version_range = "^4.17.21";
         let exact_version = pm.resolve_version("ms", version_range).unwrap();
+        assert_eq!(exact_version, "4.17.21");
 
         // With save_exact, the version should be converted to exact
         // In a real implementation, install_package_with_exact would be called

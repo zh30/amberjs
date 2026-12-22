@@ -156,12 +156,22 @@ fn test_net_connect_localhost_default() {
 fn test_net_socket_pending_state() {
     let mut runtime = MinimalRuntime::new().expect("Failed to create runtime");
 
+    // 只 bind 不 listen：测试期间端口被占住，且连接必定被拒绝，
+    // 不依赖本机 80 端口空闲或 localhost 的解析结果。
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind("127.0.0.1:0".parse().unwrap())
+        .expect("bind loopback");
+    let port = reserved.local_addr().expect("local addr").port();
+
     // 测试连接创建后处于 pending 状态
-    let code = r#"
-        const socket = net.connect({ port: 80 });
+    let code = format!(
+        r#"
+        const socket = net.connect({{ port: {port}, host: '127.0.0.1' }});
         socket.connecting;
-    "#;
-    let result = runtime.execute_code(code).expect("Execution failed");
+    "#
+    );
+    let result = runtime.execute_code(&code).expect("Execution failed");
     assert_eq!(
         result.trim(),
         "true",
