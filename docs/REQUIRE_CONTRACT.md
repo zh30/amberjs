@@ -42,11 +42,24 @@ After resolution, a file module is loaded as follows:
 | TSX / JSX | `.tsx` / `.jsx` | `module.exports` after oxc transpile |
 | ES module | `.mjs`, or `.js` when nearest `"type"` is `"module"` | The ESM namespace object (named exports as properties). If the module has an export named `"module.exports"` (`export { x as 'module.exports' }`), `require` returns that value instead, as in Node |
 
-CommonJS wrappers receive `(module, exports, __dirname, __filename)` and a local `require` / `require.resolve` bound to that module directory. Assigning `module.exports = value` replaces what later `require` calls receive. Property writes on `exports` work when `module.exports` was not replaced.
+CommonJS wrappers receive `(module, exports, __dirname, __filename, require)`, where `require` / `require.resolve` are bound to that module directory. Assigning `module.exports = value` replaces what later `require` calls receive. Property writes on `exports` work when `module.exports` was not replaced.
 
-The same absolute path returns the same exports object on later `require` calls (identity cache). `require.cache` is not defined.
+The cache holds the `module` object of each absolute path, and every `require` returns its current `module.exports`. Later `require` calls therefore return the same exports object. `require.cache` is not defined.
 
-Circular CommonJS graphs see the partial `exports` object of a module that is still evaluating. Two-way `require` between file modules completes without throwing.
+In a circular CommonJS graph, `require` of a module that is still evaluating returns its `module.exports` at that moment, as in Node. If the module already reassigned `module.exports`, the requirer gets the new value; otherwise it gets the partial `exports` object. Two-way `require` between file modules completes without throwing.
+
+### Load failures
+
+An error raised while a module loads reaches the caller of `require` unchanged, through any number of nested `require` calls:
+
+- A thrown value keeps its identity, including values that are not `Error` objects.
+- A missing dependency throws the resolution error described under [Failure messages](#failure-messages), from the module that asked for it.
+- A CommonJS file that does not parse throws `SyntaxError`. Its `stack` names the file, line, and column.
+- An ES module that throws during evaluation, or fails to compile, throws that error. So does an `import` of a CommonJS file that throws.
+
+A CommonJS module that fails to load is removed from the cache, so a later `require` runs it again. Modules that finished loading before the failure stay cached. An error that no one catches ends `amber run` with exit code 1.
+
+Stack frames use the module's own file name and line numbers.
 
 `module.children` exists as an array on the entry module and stays empty. It is not a Node-compatible children list.
 

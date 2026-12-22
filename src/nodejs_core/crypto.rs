@@ -370,6 +370,7 @@ thread_local! {
     static NEXT_CRYPTO_ID: std::cell::Cell<u32> = std::cell::Cell::new(1);
     static CACHED_HASH_PROTO: std::cell::RefCell<Option<v8::Global<v8::Object>>> = const { std::cell::RefCell::new(None) };
     static CACHED_HMAC_PROTO: std::cell::RefCell<Option<v8::Global<v8::Object>>> = const { std::cell::RefCell::new(None) };
+    static CACHED_KEY_OBJECT_PROTO: std::cell::RefCell<Option<v8::Global<v8::Object>>> = const { std::cell::RefCell::new(None) };
 }
 
 fn parse_hash_algorithm(
@@ -730,6 +731,157 @@ fn sha1_digest_bytes(data: &[u8]) -> Vec<u8> {
     hasher.finalize().to_vec()
 }
 
+/// Installs `crypto.KeyObject`. Instances come only from `createSecretKey`,
+/// `createPrivateKey` and `createPublicKey`.
+fn install_key_object_class(scope: &mut v8::PinScope, crypto_obj: v8::Local<v8::Object>) {
+    let class_name = v8::String::new(scope, "KeyObject").unwrap();
+    let template = v8::FunctionTemplate::new(
+        scope,
+        |scope: &mut v8::PinScope,
+         _args: v8::FunctionCallbackArguments,
+         _retval: v8::ReturnValue| {
+            let message = v8::String::new(
+                scope,
+                "KeyObject cannot be constructed directly; use createSecretKey, createPrivateKey or createPublicKey",
+            )
+            .unwrap();
+            let error = v8::Exception::type_error(scope, message);
+            scope.throw_exception(error);
+        },
+    );
+    template.set_class_name(class_name);
+    let details_key = v8::String::new(scope, "asymmetricKeyDetails").unwrap();
+    let details_getter = v8::FunctionTemplate::new(scope, asymmetric_key_details_getter);
+    template.prototype_template(scope).set_accessor_property(
+        details_key.into(),
+        Some(details_getter),
+        None,
+        v8::PropertyAttribute::NONE,
+    );
+    let size_key = v8::String::new(scope, "symmetricKeySize").unwrap();
+    let size_getter = v8::FunctionTemplate::new(
+        scope,
+        |scope: &mut v8::PinScope,
+         args: v8::FunctionCallbackArguments,
+         mut retval: v8::ReturnValue| {
+            if let Some(bytes) = secret_key_object_bytes(scope, args.this().into()) {
+                retval.set(v8::Integer::new(scope, bytes.len() as i32).into());
+            }
+        },
+    );
+    template.prototype_template(scope).set_accessor_property(
+        size_key.into(),
+        Some(size_getter),
+        None,
+        v8::PropertyAttribute::NONE,
+    );
+    let class = template.get_function(scope).unwrap();
+    crypto_obj.set(scope, class_name.into(), class.into());
+
+    let prototype_key = v8::String::new(scope, "prototype").unwrap();
+    let prototype = class
+        .get(scope, prototype_key.into())
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+        .map(|prototype| v8::Global::new(scope, prototype));
+    CACHED_KEY_OBJECT_PROTO.with(|p| *p.borrow_mut() = prototype);
+}
+
+/// An empty object for which `instanceof crypto.KeyObject` is true.
+pub(crate) fn new_key_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
+    let key_object = v8::Object::new(scope);
+    let prototype =
+        CACHED_KEY_OBJECT_PROTO.with(|p| p.borrow().as_ref().map(|g| v8::Local::new(scope, g)));
+    if let Some(prototype) = prototype {
+        key_object.set_prototype(scope, prototype.into());
+    }
+    key_object
+}
+
+fn key_object_string(
+    scope: &mut v8::PinScope,
+    key: v8::Local<v8::Object>,
+    name: &str,
+) -> Option<String> {
+    let name = v8::String::new(scope, name)?;
+    let value = key.get(scope, name.into())?;
+    value.is_string().then(|| value.to_rust_string_lossy(scope))
+}
+
+/// Bytes of a `createSecretKey` result, which keeps them as base64 in `pem`.
+fn secret_key_object_bytes(
+    scope: &mut v8::PinScope,
+    value: v8::Local<v8::Value>,
+) -> Option<Vec<u8>> {
+    let key = v8::Local::<v8::Object>::try_from(value).ok()?;
+    if key_object_string(scope, key, "type")? != "secret" {
+        return None;
+    }
+    BASE64_STANDARD
+        .decode(key_object_string(scope, key, "pem")?)
+        .ok()
+}
+
+/// RSA: `{ modulusLength, publicExponent }`. EC: `{ namedCurve }`. Other
+/// asymmetric keys: `{}`. Secret keys: `undefined`.
+fn asymmetric_key_details_getter(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut retval: v8::ReturnValue,
+) {
+    use openssl::pkey::PKey;
+
+    let this = args.this();
+    let (Some(key_type), Some(pem)) = (
+        key_object_string(scope, this, "type"),
+        key_object_string(scope, this, "pem"),
+    ) else {
+        return;
+    };
+    let public_key = match key_type.as_str() {
+        "private" => PKey::private_key_from_pem(pem.as_bytes())
+            .and_then(|key| key.public_key_to_pem())
+            .and_then(|pem| PKey::public_key_from_pem(&pem)),
+        "public" => PKey::public_key_from_pem(pem.as_bytes()),
+        _ => return,
+    };
+    let Ok(public_key) = public_key else {
+        return;
+    };
+
+    let details = v8::Object::new(scope);
+    if let Ok(rsa) = public_key.rsa() {
+        let modulus_key = v8::String::new(scope, "modulusLength").unwrap();
+        let modulus_length = v8::Integer::new(scope, rsa.n().num_bits());
+        details.set(scope, modulus_key.into(), modulus_length.into());
+
+        let words: Vec<u64> = rsa
+            .e()
+            .to_vec()
+            .rchunks(8)
+            .map(|chunk| {
+                chunk
+                    .iter()
+                    .fold(0, |word, byte| word << 8 | u64::from(*byte))
+            })
+            .collect();
+        let exponent_key = v8::String::new(scope, "publicExponent").unwrap();
+        if let Some(exponent) = v8::BigInt::new_from_words(scope, false, &words) {
+            details.set(scope, exponent_key.into(), exponent.into());
+        }
+    } else if let Ok(ec) = public_key.ec_key() {
+        if let Some(curve) = ec
+            .group()
+            .curve_name()
+            .and_then(|curve| curve.short_name().ok())
+        {
+            let curve_key = v8::String::new(scope, "namedCurve").unwrap();
+            let curve = v8::String::new(scope, curve).unwrap();
+            details.set(scope, curve_key.into(), curve.into());
+        }
+    }
+    retval.set(details.into());
+}
+
 /// 设置Crypto API
 pub fn setup_crypto_api(
     scope: &mut v8::ContextScope<v8::HandleScope>,
@@ -835,6 +987,8 @@ pub fn setup_crypto_api(
     let hmac_proto_key = v8::String::new(scope, "_HmacPrototype").unwrap();
     crypto_obj.set(scope, hmac_proto_key.into(), hmac_proto.into());
     CACHED_HMAC_PROTO.with(|p| *p.borrow_mut() = Some(v8::Global::new(scope, hmac_proto)));
+
+    install_key_object_class(scope, crypto_obj);
 
     // 设置crypto对象到全局
     global.set(scope, crypto_key.into(), crypto_obj.into());
@@ -1139,6 +1293,8 @@ fn create_hmac_callback(
     let key_encoding = hmac_key_encoding_arg(scope, &args);
     let key_bytes = if args.length() <= 1 || args.get(1).is_undefined() {
         Vec::new()
+    } else if let Some(bytes) = secret_key_object_bytes(scope, args.get(1)) {
+        bytes
     } else {
         match bytes_from_update_value(scope, args.get(1), key_encoding.as_deref()) {
             Ok(bytes) => bytes,
