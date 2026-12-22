@@ -831,7 +831,7 @@ fn server_listen_callback(
     if let Err(error) = crate::permissions::check_global_permission(
         crate::permissions::PermissionKind::Network,
         crate::permissions::PermissionAction::Listen,
-        crate::permissions::ResourceId::Url(format!("tcp://{}:{}", host, port)),
+        crate::permissions::tcp_resource(&host, port),
     ) {
         let listening_key = v8::String::new(scope, "listening").unwrap();
         let listening_val = v8::Boolean::new(scope, false);
@@ -1170,7 +1170,7 @@ fn net_connect_callback(
     if let Err(error) = crate::permissions::check_global_permission(
         crate::permissions::PermissionKind::Network,
         crate::permissions::PermissionAction::Connect,
-        crate::permissions::ResourceId::Url(format!("tcp://{}:{}", host, port)),
+        crate::permissions::tcp_resource(&host, port as u16),
     ) {
         let error_message = v8::String::new(scope, &error.to_string()).unwrap();
         let error_obj = v8::Exception::error(scope, error_message);

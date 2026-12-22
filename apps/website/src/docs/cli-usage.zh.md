@@ -42,11 +42,12 @@ id: "cli-usage"
 
 | 参数 | 作用 |
 | :--- | :--- |
-| `--sandbox` | 默认拒绝文件、网络、环境变量和子进程访问 |
-| `--allow-read <path>` / `--allow-write <path>` | 放行一个精确路径（可重复） |
+| `--sandbox` | 默认拒绝文件、网络、环境变量、进程、原生代码和原始内存访问 |
+| `--allow-read <path>` / `--allow-write <path>` | 放行一个文件，或一个目录及其下的全部内容（可重复） |
 | `--allow-net <host>` / `--allow-listen <host>` | 放行对某主机或 URL 的出站连接或监听 |
 | `--allow-env <NAME>` / `--allow-run <command>` | 放行一个环境变量或一个命令 |
-| `--deny-fs`、`--deny-net`、`--deny-env`、`--deny-run` | 不开完整沙箱，只拒绝某一类能力 |
+| `--allow-ffi <library>` | 为 `amber:ffi` 或 `process.dlopen` 放行一个原生库（可重复） |
+| `--deny-fs`、`--deny-net`、`--deny-env`、`--deny-run` | 不开完整沙箱，只拒绝某一类能力。`--deny-run` 包括原生代码和原始内存 |
 | `--permission-policy <file>` | 从 JSON 加载放行与拒绝规则 |
 | `--audit-log <file>` | 把每次权限判定以 JSONL 追加写入 |
 | `--seed <u64>` | 为 `Math.random`、`crypto.getRandomValues`、`crypto.randomBytes` 设定种子 |

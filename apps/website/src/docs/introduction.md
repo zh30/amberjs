@@ -15,7 +15,7 @@ Amber is open source under the MIT license. The source lives at [github.com/zh30
 - **A V8 runtime written in Rust.** The CLI runs scripts on V8 through `src/runtime_minimal.rs`. TypeScript and TSX are transpiled with oxc before they run.
 - **One binary, many commands.** `amber run`, `amber test`, `amber bundle`, `amber compile`, `amber install`, and `amber serve` all live in the same executable.
 - **A Node.js and Web API surface with written contracts.** Each Stable API has a contract file in `docs/` and an integration test in `tests/`. The contract lists what works and where it stops.
-- **A host for agent tools.** `amber run --sandbox` denies file, network, environment, and process access unless you allow it. `amber session` and `amber mcp` call exported functions from a tool file over JSON-RPC.
+- **A host for agent tools.** `amber run --sandbox` denies file, network, environment, process, and native-code access unless you allow it. `amber session` and `amber mcp` call exported functions from a tool file over JSON-RPC.
 
 ## What Amber is not
 

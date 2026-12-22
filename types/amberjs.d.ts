@@ -748,7 +748,7 @@ declare module "weights" {
 
 declare module "amber:security" {
   export interface PermissionDescriptor {
-    name: "read" | "write" | "net" | "listen" | "env" | "run";
+    name: "read" | "write" | "net" | "listen" | "env" | "run" | "ffi";
     path?: string;
     host?: string;
     varName?: string;

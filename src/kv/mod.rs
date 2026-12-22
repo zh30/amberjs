@@ -4,6 +4,7 @@
 //! with in-memory mode, disk WAL persistence, prefix range scanning, TTL expiration,
 //! atomic increments, and batch operations for autonomous AI Agent memory and state.
 
+use crate::permissions::PermissionAction;
 use once_cell::sync::Lazy;
 use rusty_v8 as v8;
 use serde::{Deserialize, Serialize};
@@ -74,6 +75,11 @@ pub struct KVStore {
     wal_file: Option<File>,
 }
 
+fn check_store_path(action: PermissionAction, path: &Path) -> std::io::Result<()> {
+    crate::permissions::check_path(action, path)
+        .map_err(|message| std::io::Error::new(std::io::ErrorKind::PermissionDenied, message))
+}
+
 impl KVStore {
     pub fn new_memory() -> Self {
         Self {
@@ -84,7 +90,10 @@ impl KVStore {
     }
 
     pub fn open<P: AsRef<Path>>(path: P) -> std::io::Result<Self> {
-        let p = path.as_ref().to_path_buf();
+        // Absolute, so that compaction still targets this file after `process.chdir`.
+        let p = std::path::absolute(path.as_ref())?;
+        check_store_path(PermissionAction::Read, &p)?;
+        check_store_path(PermissionAction::Write, &p)?;
         if let Some(parent) = p.parent() {
             if !parent.as_os_str().is_empty() {
                 let _ = std::fs::create_dir_all(parent);
@@ -330,6 +339,7 @@ impl KVStore {
         self.prune_expired();
 
         let temp_path = p.with_extension("tmp-compact");
+        check_store_path(PermissionAction::Write, &temp_path)?;
         {
             let mut temp_file = OpenOptions::new()
                 .create(true)

@@ -15,7 +15,7 @@ Amber 以 MIT 协议开源，源码在 [github.com/zh30/amberjs](https://github.
 - **用 Rust 写的 V8 运行时。** CLI 通过 `src/runtime_minimal.rs` 在 V8 上执行脚本。TypeScript 和 TSX 先经 oxc 转译再运行。
 - **一个二进制，多个命令。** `amber run`、`amber test`、`amber bundle`、`amber compile`、`amber install`、`amber serve` 都在同一个可执行文件里。
 - **有书面契约的 Node.js 与 Web API。** 每个 Stable API 在 `docs/` 下有契约文件，在 `tests/` 下有集成测试。契约写明能做什么、边界在哪里。
-- **Agent 工具的宿主。** `amber run --sandbox` 默认拒绝文件、网络、环境变量和子进程访问，除非你显式放行。`amber session` 和 `amber mcp` 通过 JSON-RPC 调用工具文件导出的函数。
+- **Agent 工具的宿主。** `amber run --sandbox` 默认拒绝文件、网络、环境变量、进程和原生代码访问，除非你显式放行。`amber session` 和 `amber mcp` 通过 JSON-RPC 调用工具文件导出的函数。
 
 ## Amber 不是什么
 

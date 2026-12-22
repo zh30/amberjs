@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `--allow-ffi <library>` and the policy key `allow_ffi` allow one native library for `amber:ffi` or `process.dlopen`.
 - `util.stripVTControlCharacters` and `assert.notStrictEqual`, which commander and yargs import.
 - Conformance fixtures `commander_smoke.mjs` and `yargs_smoke.mjs`; the runner now also picks up `.mjs` fixtures (64/64).
 
@@ -31,6 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **ES module builtin imports**: ES modules could import nine builtins. They can now import every builtin that `require` can load, as `x` and `node:x`, with default and named exports. An unknown name reports `No such built-in module: node:x`.
 - TypeScript dependencies that use `import` / `export` load from ES modules instead of failing in the CommonJS wrapper. `require` of a `.ts` file whose only module syntax is `import type` works too.
 - `createRequire` accepts `file:` URL strings, and `require` of an ES module honours an export named `"module.exports"`.
+
+### Changed
+
+- **Permission-check coverage**: `--sandbox`, `--deny-net` and `--deny-run` apply the same permission checks to every module that uses files, the network, processes, native code or raw memory. `--deny-run` includes native code and raw memory.
+- `amber:wasm` pointer functions accept only addresses inside a live buffer that was passed to `ptr()`, and throw for any other address.
+- `require.resolve` of a relative or absolute path needs read access to that path.
 
 ### Removed
 

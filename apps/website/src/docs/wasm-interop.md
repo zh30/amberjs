@@ -42,6 +42,8 @@ shared.ptr;                // bigint host address of linear memory
 memory.asUint8Array(0, 1)[0]; // 77
 ```
 
+Addresses are checked. Functions that take one accept only memory inside a buffer that you passed to `wasm.ptr()` in the same isolate and that is still referenced; any other address throws. Under `--sandbox` and `--deny-run`, `ptr` and every function that uses an address or creates an alias throws `permission denied`. A normal view such as `new Uint8Array(memory.buffer)` keeps working.
+
 This module is **Preview**. Its API may change, and it is covered by `tests/wasm_zero_copy_tests.rs` rather than a Stable contract. The FFI pointer helpers and `Tensor` views on the same module are Preview too.
 
 ## Not claimed

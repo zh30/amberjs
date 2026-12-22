@@ -3,7 +3,7 @@ use serde::Serialize;
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::sync::RwLock;
@@ -15,6 +15,8 @@ pub enum PermissionKind {
     Environment,
     Network,
     Process,
+    /// Native code and raw memory: `amber:ffi`, N-API addons, `amber:wasm` pointers.
+    Native,
 }
 
 impl PermissionKind {
@@ -24,6 +26,7 @@ impl PermissionKind {
             Self::Environment => "Environment",
             Self::Network => "Network",
             Self::Process => "Process",
+            Self::Native => "Native",
         }
     }
 }
@@ -35,6 +38,12 @@ pub enum PermissionAction {
     Execute,
     Connect,
     Listen,
+    /// Send a signal to a process this runtime did not create.
+    Signal,
+    /// Load a native library into this process.
+    Load,
+    /// Turn an address into readable or writable memory. No allow flag grants this.
+    RawMemory,
 }
 
 impl PermissionAction {
@@ -45,6 +54,9 @@ impl PermissionAction {
             Self::Execute => "Execute",
             Self::Connect => "Connect",
             Self::Listen => "Listen",
+            Self::Signal => "Signal",
+            Self::Load => "Load",
+            Self::RawMemory => "RawMemory",
         }
     }
 }
@@ -179,10 +191,40 @@ impl ResourceBroker {
             PermissionAction::Read,
             ResourceId::Any,
         );
-        self.deny(
-            PermissionKind::Process,
-            PermissionAction::Execute,
-            ResourceId::Any,
+        self.deny_run();
+    }
+
+    /// Deny child processes and everything that could stand in for one: signals to
+    /// other processes, native libraries, and raw memory. Used by `--deny-run`.
+    pub fn deny_run(&mut self) {
+        for (kind, action) in [
+            (PermissionKind::Process, PermissionAction::Execute),
+            (PermissionKind::Process, PermissionAction::Signal),
+            (PermissionKind::Native, PermissionAction::Load),
+            (PermissionKind::Native, PermissionAction::RawMemory),
+        ] {
+            self.deny(kind, action, ResourceId::Any);
+        }
+    }
+
+    /// Allow one native library (`--allow-ffi`). A value with a path separator names a
+    /// file or directory. A bare name is matched as the dynamic linker sees it, and also
+    /// as a file when one exists in the working directory.
+    pub fn allow_native_library(&mut self, library: &str) {
+        if !has_path_separator(library) {
+            self.allow(
+                PermissionKind::Native,
+                PermissionAction::Load,
+                ResourceId::Name(library.to_string()),
+            );
+            if !Path::new(library).exists() {
+                return;
+            }
+        }
+        self.allow(
+            PermissionKind::Native,
+            PermissionAction::Load,
+            ResourceId::Path(PathBuf::from(library)),
         );
     }
 
@@ -362,17 +404,51 @@ fn normalize_path(path: PathBuf) -> PathBuf {
         return canonical;
     }
 
-    let Some(parent) = path.parent() else {
-        return path;
-    };
-    let Some(file_name) = path.file_name().map(|name| name.to_os_string()) else {
-        return parent.canonicalize().unwrap_or(path);
-    };
-
-    match parent.canonicalize() {
-        Ok(parent) => parent.join(file_name),
-        Err(_) => path,
+    // Resolve symlinks up to the deepest directory that exists, then apply the rest
+    // lexically. `..` after a missing directory must not survive into rule matching:
+    // recursive mkdir creates that directory and then follows the `..`.
+    let components: Vec<_> = path.components().collect();
+    for split in (1..components.len()).rev() {
+        let base: PathBuf = components[..split].iter().collect();
+        let Ok(mut resolved) = base.canonicalize() else {
+            continue;
+        };
+        for component in &components[split..] {
+            match component {
+                Component::ParentDir => {
+                    resolved.pop();
+                }
+                Component::CurDir => {}
+                other => resolved.push(other),
+            }
+        }
+        return resolved;
     }
+    path
+}
+
+fn has_path_separator(name: &str) -> bool {
+    name.contains(std::path::is_separator)
+}
+
+/// Resource for a TCP endpoint. The host must read back unchanged from the URL, so a
+/// host containing URL syntax cannot match a rule for a different host.
+pub fn tcp_resource(host: &str, port: u16) -> ResourceId {
+    let url = if host.contains(':') && !host.starts_with('[') {
+        format!("tcp://[{host}]:{port}")
+    } else {
+        format!("tcp://{host}:{port}")
+    };
+    if is_plain_host(host) {
+        ResourceId::Url(url)
+    } else {
+        ResourceId::Name(url)
+    }
+}
+
+/// False when `host` carries URL delimiters that would change which host a URL names.
+pub fn is_plain_host(host: &str) -> bool {
+    !host.contains(|c: char| c.is_whitespace() || c.is_control() || "/\\?#@%".contains(c))
 }
 
 /// First token of a shell command (`ls -la` → `ls`). Used for `--allow-run`.
@@ -576,15 +652,176 @@ pub fn check_global_permission(
     if !has_restrictions() {
         return Ok(());
     }
-    GLOBAL_RESOURCE_BROKER
+    let broker = GLOBAL_RESOURCE_BROKER
         .read()
-        .expect("resource broker lock poisoned")
-        .check_result(kind, action, resource)
+        .expect("resource broker lock poisoned");
+    if kind == PermissionKind::FileSystem && names_process_environment(&resource) {
+        broker.check_result(
+            PermissionKind::Environment,
+            PermissionAction::Read,
+            ResourceId::Any,
+        )?;
+    }
+    broker.check_result(kind, action, resource)
+}
+
+/// `/proc/<pid>/environ` holds every environment variable, so reading it needs access to
+/// all of them on top of access to the file.
+fn names_process_environment(resource: &ResourceId) -> bool {
+    let ResourceId::Path(path) = resource else {
+        return false;
+    };
+    // Resolving the path is only worth it when it can end up there.
+    path.file_name().is_some_and(|name| name == "environ")
+        && normalize_path(path.clone()).starts_with("/proc")
+}
+
+/// Check a filesystem path and report denials as the text JavaScript sees.
+pub fn check_path(action: PermissionAction, path: &Path) -> Result<(), String> {
+    check_global_permission(
+        PermissionKind::FileSystem,
+        action,
+        ResourceId::Path(path.to_path_buf()),
+    )
+    .map_err(|error| error.to_string())
+}
+
+/// `amber:wasm` addresses and `amber:ffi` memory access.
+pub fn check_raw_memory() -> Result<(), PermissionError> {
+    check_global_permission(
+        PermissionKind::Native,
+        PermissionAction::RawMemory,
+        ResourceId::Any,
+    )
+}
+
+/// How a library argument is matched: files by path, bare names as the linker sees them.
+pub fn native_library_resource(library: &str) -> ResourceId {
+    if has_path_separator(library) {
+        ResourceId::Path(PathBuf::from(library))
+    } else {
+        ResourceId::Name(library.to_string())
+    }
+}
+
+/// Name that `--allow-ffi` uses for `dlopen(null)`, the running executable.
+pub const FFI_SELF: &str = "self";
+
+/// Check a library before it is loaded and return what to pass to the loader. Path
+/// arguments come back resolved, so the file that was checked is the file that loads.
+pub fn authorize_ffi_library(library: Option<&str>) -> Result<Option<String>, PermissionError> {
+    match library {
+        Some(library) if has_path_separator(library) => authorize_native_addon(library).map(Some),
+        name => {
+            check_global_permission(
+                PermissionKind::Native,
+                PermissionAction::Load,
+                ResourceId::Name(name.unwrap_or(FFI_SELF).to_string()),
+            )?;
+            Ok(name.map(str::to_string))
+        }
+    }
+}
+
+/// Like [`authorize_ffi_library`], for `process.dlopen`, whose argument is always a file.
+pub fn authorize_native_addon(filename: &str) -> Result<String, PermissionError> {
+    if !has_restrictions() {
+        return Ok(filename.to_string());
+    }
+    let path = normalize_path(PathBuf::from(filename));
+    let resource = ResourceId::Path(path.clone());
+    check_global_permission(
+        PermissionKind::Native,
+        PermissionAction::Load,
+        resource.clone(),
+    )?;
+    path.into_os_string()
+        .into_string()
+        .map_err(|_| PermissionError::Denied {
+            kind: PermissionKind::Native,
+            action: PermissionAction::Load,
+            resource,
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parent_components_after_a_missing_directory_are_resolved() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("allowed")).unwrap();
+        let mut broker = ResourceBroker::default();
+        broker.deny_all();
+        broker.allow(
+            PermissionKind::FileSystem,
+            PermissionAction::Write,
+            ResourceId::Path(root.join("allowed")),
+        );
+        let decide = |path: &str| {
+            broker.decide(
+                PermissionKind::FileSystem,
+                PermissionAction::Write,
+                &normalize_resource(ResourceId::Path(root.join(path))),
+            )
+        };
+        assert_eq!(decide("allowed/new/deep/file"), PermissionDecision::Allow);
+        assert_eq!(decide("allowed/new/../file"), PermissionDecision::Allow);
+        assert_eq!(decide("allowed/new/../../file"), PermissionDecision::Deny);
+    }
+
+    #[test]
+    fn deny_run_covers_signals_and_native_code() {
+        let mut broker = ResourceBroker::default();
+        broker.deny_run();
+        for (kind, action) in [
+            (PermissionKind::Process, PermissionAction::Execute),
+            (PermissionKind::Process, PermissionAction::Signal),
+            (PermissionKind::Native, PermissionAction::Load),
+            (PermissionKind::Native, PermissionAction::RawMemory),
+        ] {
+            assert_eq!(
+                broker.decide(kind, action, &ResourceId::Any),
+                PermissionDecision::Deny
+            );
+        }
+        assert_eq!(
+            broker.decide(
+                PermissionKind::FileSystem,
+                PermissionAction::Read,
+                &ResourceId::Any
+            ),
+            PermissionDecision::Allow
+        );
+    }
+
+    #[test]
+    fn tcp_resource_does_not_match_a_rule_for_another_host() {
+        let mut broker = ResourceBroker::default();
+        broker.deny_all();
+        for host in ["allowed.test", "[::1]"] {
+            broker.allow(
+                PermissionKind::Network,
+                PermissionAction::Connect,
+                ResourceId::Name(host.to_string()),
+            );
+        }
+        let decide = |host: &str| {
+            broker.decide(
+                PermissionKind::Network,
+                PermissionAction::Connect,
+                &tcp_resource(host, 80),
+            )
+        };
+        assert_eq!(decide("allowed.test"), PermissionDecision::Allow);
+        assert_eq!(decide("::1"), PermissionDecision::Allow);
+        assert_eq!(decide("other.test"), PermissionDecision::Deny);
+        assert_eq!(decide("allowed.test#.other.test"), PermissionDecision::Deny);
+        assert_eq!(decide("allowed.test/other"), PermissionDecision::Deny);
+        assert_eq!(decide("x@allowed.test"), PermissionDecision::Deny);
+    }
 
     #[test]
     fn process_command_name_uses_argv0() {

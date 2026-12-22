@@ -185,8 +185,8 @@ export const STABLE: readonly StableItem[] = [
     name: "Capability sandbox",
     api: "--sandbox · --allow-* · --permission-policy · --audit-log",
     limits: {
-      en: "Deny-by-default fs/net/env/run with exact allows and a JSONL audit trail.",
-      zh: "默认拒绝 fs/net/env/run，按精确路径/主机放行，并写入 JSONL 审计日志。",
+      en: "Deny-by-default fs/net/env/run/native code with explicit allows and a JSONL audit trail.",
+      zh: "默认拒绝 fs/net/env/run/原生代码，需明确放行，并写入 JSONL 审计日志。",
     },
   },
   {

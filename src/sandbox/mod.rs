@@ -143,7 +143,11 @@ pub fn setup_sandbox_api(
                 return;
             }
             let path_str = args.get(0).to_rust_string_lossy(scope);
-            match crate::permissions::set_audit_log_path(Some(std::path::PathBuf::from(path_str))) {
+            let path = std::path::PathBuf::from(path_str);
+            let started =
+                crate::permissions::check_path(crate::permissions::PermissionAction::Write, &path)
+                    .and_then(|()| crate::permissions::set_audit_log_path(Some(path)));
+            match started {
                 Ok(_) => rv.set(v8::Boolean::new(scope, true).into()),
                 Err(e) => {
                     let msg = v8::String::new(scope, &e).unwrap();

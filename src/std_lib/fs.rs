@@ -1,9 +1,14 @@
 //! High-level filesystem extensions (`amber:std/fs`).
 
+use crate::permissions::{check_path, PermissionAction};
 use anyhow::Result;
 use std::fs;
 use std::path::Path;
 use walkdir::WalkDir;
+
+fn check(action: PermissionAction, path: &Path) -> Result<()> {
+    check_path(action, path).map_err(anyhow::Error::msg)
+}
 
 pub struct FileEntry {
     pub path: String,
@@ -19,13 +24,17 @@ pub fn walk_dir_sync(
     max_depth: Option<usize>,
     exts: Option<&[String]>,
 ) -> Result<Vec<FileEntry>> {
+    check(PermissionAction::Read, dir)?;
     let mut entries = Vec::new();
     let mut walker = WalkDir::new(dir);
     if let Some(depth) = max_depth {
         walker = walker.max_depth(depth);
     }
 
-    for entry in walker.into_iter().filter_map(|e| e.ok()) {
+    let readable = walker.into_iter().filter_entry(|entry| {
+        !entry.file_type().is_dir() || check(PermissionAction::Read, entry.path()).is_ok()
+    });
+    for entry in readable.filter_map(|e| e.ok()) {
         let path = entry.path();
         if path == dir {
             continue;
@@ -65,6 +74,8 @@ pub fn walk_dir_sync(
 
 /// Recursively copy a directory to destination
 pub fn copy_dir_sync(src: &Path, dest: &Path) -> Result<()> {
+    check(PermissionAction::Read, src)?;
+    check(PermissionAction::Write, dest)?;
     if !dest.exists() {
         fs::create_dir_all(dest)?;
     }
@@ -77,6 +88,8 @@ pub fn copy_dir_sync(src: &Path, dest: &Path) -> Result<()> {
         if src_path.is_dir() {
             copy_dir_sync(&src_path, &dest_path)?;
         } else {
+            check(PermissionAction::Read, &src_path)?;
+            check(PermissionAction::Write, &dest_path)?;
             fs::copy(&src_path, &dest_path)?;
         }
     }
@@ -86,6 +99,7 @@ pub fn copy_dir_sync(src: &Path, dest: &Path) -> Result<()> {
 
 /// Remove all files and directories inside a folder without deleting the folder itself
 pub fn empty_dir_sync(dir: &Path) -> Result<()> {
+    check(PermissionAction::Write, dir)?;
     if !dir.exists() {
         fs::create_dir_all(dir)?;
         return Ok(());

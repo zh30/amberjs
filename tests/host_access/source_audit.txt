@@ -1,0 +1,93 @@
+# Every compiled source file that uses host primitives, and the kinds it uses:
+# file | env | net | process | native. See `host_primitives` in host_access_matrix_tests.rs.
+#
+# A file that fails the test is new here or gained a kind. If scripts can reach the new use,
+# check it against the resource broker, add a probe to probes.js, then update this list.
+
+# Behind script APIs. Each use is checked, and probes.js covers it.
+src/ai_engine/candle_engine.rs: file
+src/database/sqlite.rs: file
+src/database/vector.rs: file
+src/ffi/mod.rs: native
+src/kv/mod.rs: file
+src/napi/mod.rs: native # opens what `process.dlopen` allowed
+src/nodejs_core/child_pids.rs: process
+src/nodejs_core/child_process.rs: process
+src/nodejs_core/child_process_fork.rs: env net process # the IPC channel to a fork
+src/nodejs_core/commonjs_resolver.rs: file
+src/nodejs_core/dns.rs: file net
+src/nodejs_core/fast_path.rs: file
+src/nodejs_core/fs.rs: file
+src/nodejs_core/fs_watch.rs: file
+src/nodejs_core/http.rs: file net
+src/nodejs_core/mod.rs: file
+src/nodejs_core/net.rs: net
+src/nodejs_core/os.rs: file env process # HOME for `os.homedir`, `sysctl` on macOS
+src/nodejs_core/process.rs: file env native
+src/nodejs_core/secure/h2_engine.rs: net
+src/nodejs_core/secure/tls_engine.rs: net
+src/nodejs_core/tcp_async.rs: net
+src/replay/mod.rs: file
+src/runtime_minimal.rs: file env net
+src/runtime_minimal/esm_host.rs: file
+src/sandbox/virtual_fs.rs: file
+src/sockets/mod.rs: net
+src/std_lib/dotenv.rs: file
+src/std_lib/fs.rs: file
+src/std_lib/mod.rs: file
+src/wasm/mod.rs: file
+src/web_api/fetch.rs: net
+src/web_api/websocket.rs: net
+src/web_api/worker_host.rs: file
+src/weights/mod.rs: file
+
+# The permission checks themselves.
+crates/amber_sandbox/src/landlock.rs: file env
+crates/amber_sandbox/src/permissions.rs: file
+crates/amber_sandbox/src/virtual_fs.rs: file
+src/permissions.rs: file
+src/sandbox/os_enforce.rs: file env
+
+# Runs around a script with paths that the CLI user chose: transpile cache, snapshots, import map, inspector.
+crates/amber_transpile/src/cache.rs: file
+crates/amber_transpile/src/compiler.rs: file
+crates/amber_transpile/src/lib.rs: file
+src/test262_host.rs: env
+src/tooling/coverage.rs: file
+src/tooling/import_map.rs: file
+src/tooling/inspector.rs: net
+src/tooling/profiler.rs: file
+src/typescript/cache.rs: file env
+src/typescript/compiler.rs: file
+src/typescript/mod.rs: file
+src/v8_snapshot/manager.rs: file
+src/v8_snapshot/mod.rs: file env
+
+# CLI commands.
+src/agent.rs: file
+src/https_serve.rs: file net
+src/main.rs: file env net
+src/package_manager.rs: file process
+src/task_runner.rs: file env process
+src/testing/coverage/mod.rs: file
+src/testing/perf/benchmark.rs: file
+src/testing/perf/regression_detector.rs: file
+src/testing/test_discoverer.rs: file
+src/tooling/benchmark.rs: file
+src/tooling/bundler.rs: file
+src/tooling/compiler.rs: file process
+src/tooling/deploy.rs: file
+src/tooling/dlx.rs: file env net process
+src/tooling/formatter.rs: file
+src/tooling/linter.rs: file
+src/types_export.rs: file
+src/watcher.rs: file
+src/watcher_websocket.rs: net
+
+# Compiled, but no script API calls it.
+src/ecosystem_lite.rs: file
+src/lib.rs: file env
+src/memory/mod.rs: file
+src/memory/phase2_memory_engine.rs: file
+src/memory/zero_copy_enhanced.rs: file
+src/nodejs_core/require.rs: file native

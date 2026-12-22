@@ -3,19 +3,9 @@
 
 use anyhow::{anyhow, Result};
 use rusty_v8 as v8;
-use std::ffi::CStr;
 use std::fs::File;
 
-#[allow(unused_unsafe)]
-unsafe extern "C" fn noop_backing_store_deleter(
-    _data: *mut std::ffi::c_void,
-    _byte_length: usize,
-    _deleter_data: *mut std::ffi::c_void,
-) {
-    unsafe {
-        let _ = _data;
-    }
-}
+pub(crate) mod raw_memory;
 
 unsafe extern "C" fn mmap_backing_store_deleter(
     _data: *mut std::ffi::c_void,
@@ -24,91 +14,9 @@ unsafe extern "C" fn mmap_backing_store_deleter(
 ) {
     if !deleter_data.is_null() {
         unsafe {
-            drop(Box::from_raw(deleter_data as *mut memmap2::Mmap));
+            drop(Box::from_raw(deleter_data as *mut memmap2::MmapMut));
         }
     }
-}
-
-fn to_raw_ptr(scope: &mut v8::PinScope, val: v8::Local<v8::Value>) -> usize {
-    if val.is_big_int() {
-        if let Ok(bi) = v8::Local::<v8::BigInt>::try_from(val) {
-            return bi.u64_value().0 as usize;
-        }
-    } else if val.is_number() {
-        return val.integer_value(scope).unwrap_or(0) as usize;
-    }
-    0
-}
-
-fn extract_target_ptr(scope: &mut v8::PinScope, arg: v8::Local<v8::Value>) -> usize {
-    if arg.is_array_buffer_view() {
-        if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(arg) {
-            let byte_offset = view.byte_offset();
-            if let Some(ab) = view.buffer(scope) {
-                let store = ab.get_backing_store();
-                if let Some(data) = store.data() {
-                    return unsafe { (data.as_ptr() as *mut u8).add(byte_offset) as usize };
-                }
-            }
-        }
-    } else if arg.is_array_buffer() {
-        if let Ok(ab) = v8::Local::<v8::ArrayBuffer>::try_from(arg) {
-            let store = ab.get_backing_store();
-            if let Some(data) = store.data() {
-                return data.as_ptr() as usize;
-            }
-        }
-    } else if arg.is_shared_array_buffer() {
-        if let Ok(sab) = v8::Local::<v8::SharedArrayBuffer>::try_from(arg) {
-            let store = sab.get_backing_store();
-            if let Some(data) = store.data() {
-                return data.as_ptr() as usize;
-            }
-        }
-    } else if arg.is_object() {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(arg) {
-            // Check if it's WebAssembly.Memory (has .buffer property)
-            let buffer_key = v8::String::new(scope, "buffer").unwrap();
-            if let Some(buf_val) = obj.get(scope, buffer_key.into()) {
-                if buf_val.is_array_buffer() {
-                    if let Ok(ab) = v8::Local::<v8::ArrayBuffer>::try_from(buf_val) {
-                        let store = ab.get_backing_store();
-                        if let Some(data) = store.data() {
-                            return data.as_ptr() as usize;
-                        }
-                    }
-                } else if buf_val.is_shared_array_buffer() {
-                    if let Ok(sab) = v8::Local::<v8::SharedArrayBuffer>::try_from(buf_val) {
-                        let store = sab.get_backing_store();
-                        if let Some(data) = store.data() {
-                            return data.as_ptr() as usize;
-                        }
-                    }
-                }
-            }
-            // Check if it's amber:ai.Tensor (has .data property)
-            let data_key = v8::String::new(scope, "data").unwrap();
-            if let Some(tensor_data) = obj.get(scope, data_key.into()) {
-                if tensor_data.is_array_buffer_view() || tensor_data.is_object() {
-                    let ptr = extract_target_ptr(scope, tensor_data);
-                    if ptr != 0 {
-                        return ptr;
-                    }
-                }
-            }
-            // Check if it has a .ptr property
-            let ptr_key = v8::String::new(scope, "ptr").unwrap();
-            if let Some(p_val) = obj.get(scope, ptr_key.into()) {
-                let ptr = to_raw_ptr(scope, p_val);
-                if ptr != 0 {
-                    return ptr;
-                }
-            }
-        }
-    } else if arg.is_big_int() || arg.is_number() {
-        return to_raw_ptr(scope, arg);
-    }
-    0
 }
 
 /// Initialize the `amber:wasm` subsystem in V8 context
@@ -118,292 +26,7 @@ pub fn setup_wasm_api(
 ) -> Result<()> {
     let global = context.global(scope);
 
-    // 1. wasm.ptr(target) -> BigInt
-    let ptr_fn = v8::Function::new(
-        scope,
-        |scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
-            if args.length() == 0 || args.get(0).is_null_or_undefined() {
-                rv.set(v8::BigInt::new_from_u64(scope, 0).into());
-                return;
-            }
-            let ptr = extract_target_ptr(scope, args.get(0));
-            rv.set(v8::BigInt::new_from_u64(scope, ptr as u64).into());
-        },
-    )
-    .unwrap();
-
-    // 2. wasm.copyMemory(srcPtr, dstPtr, length) -> boolean
-    let copy_memory_fn = v8::Function::new(
-        scope,
-        |scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
-            if args.length() < 3 {
-                let err = v8::String::new(
-                    scope,
-                    "copyMemory requires 3 arguments (srcPtr, dstPtr, length)",
-                )
-                .unwrap();
-                let exc = v8::Exception::type_error(scope, err);
-                scope.throw_exception(exc);
-                return;
-            }
-            let src = to_raw_ptr(scope, args.get(0));
-            let dst = to_raw_ptr(scope, args.get(1));
-            let len = args.get(2).integer_value(scope).unwrap_or(0) as usize;
-
-            if src == 0 || dst == 0 {
-                let err = v8::String::new(scope, "copyMemory: null pointer provided").unwrap();
-                let exc = v8::Exception::error(scope, err);
-                scope.throw_exception(exc);
-                return;
-            }
-
-            if len > 0 {
-                unsafe {
-                    libc::memmove(dst as *mut libc::c_void, src as *const libc::c_void, len);
-                }
-            }
-            rv.set(v8::Boolean::new(scope, true).into());
-        },
-    )
-    .unwrap();
-
-    // 3. wasm.fillMemory(ptr, value, length) -> boolean
-    let fill_memory_fn = v8::Function::new(
-        scope,
-        |scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
-            if args.length() < 3 {
-                let err = v8::String::new(
-                    scope,
-                    "fillMemory requires 3 arguments (ptr, value, length)",
-                )
-                .unwrap();
-                let exc = v8::Exception::type_error(scope, err);
-                scope.throw_exception(exc);
-                return;
-            }
-            let ptr = to_raw_ptr(scope, args.get(0));
-            let val = (args.get(1).integer_value(scope).unwrap_or(0) & 0xFF) as libc::c_int;
-            let len = args.get(2).integer_value(scope).unwrap_or(0) as usize;
-
-            if ptr == 0 {
-                let err = v8::String::new(scope, "fillMemory: null pointer provided").unwrap();
-                let exc = v8::Exception::error(scope, err);
-                scope.throw_exception(exc);
-                return;
-            }
-
-            if len > 0 {
-                unsafe {
-                    libc::memset(ptr as *mut libc::c_void, val, len);
-                }
-            }
-            rv.set(v8::Boolean::new(scope, true).into());
-        },
-    )
-    .unwrap();
-
-    // 4. wasm.compareMemory(ptr1, ptr2, length) -> number
-    let compare_memory_fn = v8::Function::new(
-        scope,
-        |scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
-            if args.length() < 3 {
-                let err = v8::String::new(
-                    scope,
-                    "compareMemory requires 3 arguments (ptr1, ptr2, length)",
-                )
-                .unwrap();
-                let exc = v8::Exception::type_error(scope, err);
-                scope.throw_exception(exc);
-                return;
-            }
-            let p1 = to_raw_ptr(scope, args.get(0));
-            let p2 = to_raw_ptr(scope, args.get(1));
-            let len = args.get(2).integer_value(scope).unwrap_or(0) as usize;
-
-            if p1 == 0 || p2 == 0 {
-                let err = v8::String::new(scope, "compareMemory: null pointer provided").unwrap();
-                let exc = v8::Exception::error(scope, err);
-                scope.throw_exception(exc);
-                return;
-            }
-
-            let cmp = if len == 0 {
-                0
-            } else {
-                unsafe { libc::memcmp(p1 as *const libc::c_void, p2 as *const libc::c_void, len) }
-            };
-            rv.set(v8::Integer::new(scope, cmp).into());
-        },
-    )
-    .unwrap();
-
-    // 5. wasm.read(ptr, type)
-    let read_fn = v8::Function::new(
-        scope,
-        |scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
-            let ptr = to_raw_ptr(scope, args.get(0));
-            if ptr == 0 {
-                rv.set(v8::null(scope).into());
-                return;
-            }
-            let type_str = if args.length() > 1 {
-                args.get(1).to_rust_string_lossy(scope)
-            } else {
-                "u8".to_string()
-            };
-
-            match type_str.as_str() {
-                "u8" => unsafe {
-                    rv.set(v8::Integer::new(scope, *(ptr as *const u8) as i32).into())
-                },
-                "i8" => unsafe {
-                    rv.set(v8::Integer::new(scope, *(ptr as *const i8) as i32).into())
-                },
-                "u16" => unsafe {
-                    rv.set(v8::Integer::new(scope, *(ptr as *const u16) as i32).into())
-                },
-                "i16" => unsafe {
-                    rv.set(v8::Integer::new(scope, *(ptr as *const i16) as i32).into())
-                },
-                "u32" => unsafe {
-                    rv.set(v8::Number::new(scope, *(ptr as *const u32) as f64).into())
-                },
-                "i32" => unsafe { rv.set(v8::Integer::new(scope, *(ptr as *const i32)).into()) },
-                "u64" => unsafe {
-                    rv.set(v8::BigInt::new_from_u64(scope, *(ptr as *const u64)).into())
-                },
-                "i64" => unsafe {
-                    rv.set(v8::BigInt::new_from_i64(scope, *(ptr as *const i64)).into())
-                },
-                "f32" => unsafe {
-                    rv.set(v8::Number::new(scope, *(ptr as *const f32) as f64).into())
-                },
-                "f64" => unsafe { rv.set(v8::Number::new(scope, *(ptr as *const f64)).into()) },
-                _ => rv.set(v8::null(scope).into()),
-            }
-        },
-    )
-    .unwrap();
-
-    // 6. wasm.write(ptr, val, type)
-    let write_fn = v8::Function::new(
-        scope,
-        |scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
-            let ptr = to_raw_ptr(scope, args.get(0));
-            if ptr == 0 {
-                rv.set(v8::Boolean::new(scope, false).into());
-                return;
-            }
-            let val = args.get(1);
-            let type_str = if args.length() > 2 {
-                args.get(2).to_rust_string_lossy(scope)
-            } else {
-                "u8".to_string()
-            };
-
-            match type_str.as_str() {
-                "u8" => unsafe { *(ptr as *mut u8) = val.integer_value(scope).unwrap_or(0) as u8 },
-                "i8" => unsafe { *(ptr as *mut i8) = val.integer_value(scope).unwrap_or(0) as i8 },
-                "u16" => unsafe {
-                    *(ptr as *mut u16) = val.integer_value(scope).unwrap_or(0) as u16
-                },
-                "i16" => unsafe {
-                    *(ptr as *mut i16) = val.integer_value(scope).unwrap_or(0) as i16
-                },
-                "u32" => unsafe {
-                    *(ptr as *mut u32) = val.number_value(scope).unwrap_or(0.0) as u32
-                },
-                "i32" => unsafe {
-                    *(ptr as *mut i32) = val.integer_value(scope).unwrap_or(0) as i32
-                },
-                "u64" => {
-                    let num = if val.is_big_int() {
-                        v8::Local::<v8::BigInt>::try_from(val)
-                            .map(|b| b.u64_value().0)
-                            .unwrap_or(0)
-                    } else {
-                        val.integer_value(scope).unwrap_or(0) as u64
-                    };
-                    unsafe { *(ptr as *mut u64) = num };
-                }
-                "i64" => {
-                    let num = if val.is_big_int() {
-                        v8::Local::<v8::BigInt>::try_from(val)
-                            .map(|b| b.i64_value().0)
-                            .unwrap_or(0)
-                    } else {
-                        val.integer_value(scope).unwrap_or(0) as i64
-                    };
-                    unsafe { *(ptr as *mut i64) = num };
-                }
-                "f32" => unsafe {
-                    *(ptr as *mut f32) = val.number_value(scope).unwrap_or(0.0) as f32
-                },
-                "f64" => unsafe { *(ptr as *mut f64) = val.number_value(scope).unwrap_or(0.0) },
-                _ => {
-                    rv.set(v8::Boolean::new(scope, false).into());
-                    return;
-                }
-            }
-            rv.set(v8::Boolean::new(scope, true).into());
-        },
-    )
-    .unwrap();
-
-    // 7. wasm.readCString(ptr)
-    let read_cstring_fn = v8::Function::new(
-        scope,
-        |scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
-            let ptr = to_raw_ptr(scope, args.get(0)) as *const libc::c_char;
-            if ptr.is_null() {
-                rv.set(v8::null(scope).into());
-                return;
-            }
-            let s = unsafe { CStr::from_ptr(ptr) };
-            let v8_str = v8::String::new(scope, &s.to_string_lossy()).unwrap();
-            rv.set(v8_str.into());
-        },
-    )
-    .unwrap();
-
-    // 8. wasm.readString(ptr, length)
-    let read_string_fn = v8::Function::new(
-        scope,
-        |scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
-            let ptr = to_raw_ptr(scope, args.get(0)) as *const u8;
-            let len = args.get(1).integer_value(scope).unwrap_or(0) as usize;
-            if ptr.is_null() {
-                rv.set(v8::null(scope).into());
-                return;
-            }
-            let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
-            let s = String::from_utf8_lossy(slice);
-            let v8_str = v8::String::new(scope, &s).unwrap();
-            rv.set(v8_str.into());
-        },
-    )
-    .unwrap();
-
-    // 9. wasm.writeString(ptr, str)
-    let write_string_fn = v8::Function::new(
-        scope,
-        |scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
-            let ptr = to_raw_ptr(scope, args.get(0)) as *mut u8;
-            if ptr.is_null() {
-                rv.set(v8::Integer::new(scope, 0).into());
-                return;
-            }
-            let s = args.get(1).to_rust_string_lossy(scope);
-            let bytes = s.as_bytes();
-            unsafe {
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
-            }
-            rv.set(v8::Integer::new(scope, bytes.len() as i32).into());
-        },
-    )
-    .unwrap();
-
-    // 10. wasm.loadModuleMmap(path) -> Promise<WebAssembly.Module> (Truly Zero-Copy)
+    // wasm.loadModuleMmap(path) -> Promise<WebAssembly.Module> (Truly Zero-Copy)
     let load_module_mmap_fn = v8::Function::new(
         scope,
         |scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
@@ -419,6 +42,16 @@ pub fn setup_wasm_api(
             let resolver = v8::PromiseResolver::new(scope).unwrap();
             rv.set(resolver.get_promise(scope).into());
 
+            if let Err(message) = crate::permissions::check_path(
+                crate::permissions::PermissionAction::Read,
+                path_str.as_ref(),
+            ) {
+                let err = v8::String::new(scope, &message).unwrap();
+                let exc = v8::Exception::error(scope, err);
+                resolver.reject(scope, exc);
+                return;
+            }
+
             let file = match File::open(&path_str) {
                 Ok(f) => f,
                 Err(e) => {
@@ -430,7 +63,7 @@ pub fn setup_wasm_api(
                 }
             };
 
-            let mmap = match unsafe { memmap2::Mmap::map(&file) } {
+            let mmap = match unsafe { memmap2::MmapOptions::new().map_copy(&file) } {
                 Ok(m) => m,
                 Err(e) => {
                     let err = v8::String::new(scope, &format!("Failed to mmap wasm file: {}", e))
@@ -441,9 +74,9 @@ pub fn setup_wasm_api(
                 }
             };
 
-            // Truly zero-copy ArrayBuffer backed directly by OS mmap page
-            let mmap_box = Box::new(mmap);
-            let ptr = mmap_box.as_ptr() as *mut std::ffi::c_void;
+            // Copy-on-write, because script can get hold of this buffer and write to it.
+            let mut mmap_box = Box::new(mmap);
+            let ptr = mmap_box.as_mut_ptr() as *mut std::ffi::c_void;
             let len = mmap_box.len();
             let deleter_data = Box::into_raw(mmap_box) as *mut std::ffi::c_void;
 
@@ -485,214 +118,11 @@ pub fn setup_wasm_api(
     )
     .unwrap();
 
-    // 11. wasm.createBufferFromPointer(ptr, byteLength, shared) -> ArrayBuffer | SharedArrayBuffer
-    let create_buffer_from_pointer_fn = v8::Function::new(
-        scope,
-        |scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
-            if args.length() < 2 {
-                let err = v8::String::new(
-                    scope,
-                    "createBufferFromPointer requires 2 arguments (ptr, byteLength)",
-                )
-                .unwrap();
-                let exc = v8::Exception::type_error(scope, err);
-                scope.throw_exception(exc);
-                return;
-            }
-            let ptr = to_raw_ptr(scope, args.get(0));
-            let len = args.get(1).integer_value(scope).unwrap_or(0) as usize;
-            if ptr == 0 {
-                let err = v8::String::new(scope, "createBufferFromPointer: null pointer provided")
-                    .unwrap();
-                let exc = v8::Exception::error(scope, err);
-                scope.throw_exception(exc);
-                return;
-            }
-            let shared = if args.length() > 2 {
-                args.get(2).boolean_value(scope)
-            } else {
-                false
-            };
-
-            if shared {
-                let backing_store = unsafe {
-                    v8::SharedArrayBuffer::new_backing_store_from_ptr(
-                        ptr as *mut std::ffi::c_void,
-                        len,
-                        noop_backing_store_deleter,
-                        std::ptr::null_mut(),
-                    )
-                };
-                let sab =
-                    v8::SharedArrayBuffer::with_backing_store(scope, &backing_store.make_shared());
-                rv.set(sab.into());
-            } else {
-                let backing_store = unsafe {
-                    v8::ArrayBuffer::new_backing_store_from_ptr(
-                        ptr as *mut std::ffi::c_void,
-                        len,
-                        noop_backing_store_deleter,
-                        std::ptr::null_mut(),
-                    )
-                };
-                let ab = v8::ArrayBuffer::with_backing_store(scope, &backing_store.make_shared());
-                rv.set(ab.into());
-            }
-        },
-    )
-    .unwrap();
-
-    // 12. wasm.sliceZeroCopy(target, byteOffset, byteLength) -> ArrayBuffer | SharedArrayBuffer
-    let slice_zero_copy_fn = v8::Function::new(
-        scope,
-        |scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
-            if args.length() < 1 {
-                let err =
-                    v8::String::new(scope, "sliceZeroCopy requires at least 1 argument (target)")
-                        .unwrap();
-                let exc = v8::Exception::type_error(scope, err);
-                scope.throw_exception(exc);
-                return;
-            }
-            let base_ptr = extract_target_ptr(scope, args.get(0));
-            if base_ptr == 0 {
-                let err = v8::String::new(scope, "sliceZeroCopy: target has invalid null pointer")
-                    .unwrap();
-                let exc = v8::Exception::error(scope, err);
-                scope.throw_exception(exc);
-                return;
-            }
-            let offset = if args.length() > 1 {
-                args.get(1).integer_value(scope).unwrap_or(0) as usize
-            } else {
-                0
-            };
-            let len = if args.length() > 2 && !args.get(2).is_null_or_undefined() {
-                args.get(2).integer_value(scope).unwrap_or(0) as usize
-            } else {
-                let arg0 = args.get(0);
-                if arg0.is_array_buffer_view() {
-                    if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(arg0) {
-                        view.byte_length().saturating_sub(offset)
-                    } else {
-                        0
-                    }
-                } else if arg0.is_array_buffer() {
-                    if let Ok(ab) = v8::Local::<v8::ArrayBuffer>::try_from(arg0) {
-                        ab.byte_length().saturating_sub(offset)
-                    } else {
-                        0
-                    }
-                } else if arg0.is_shared_array_buffer() {
-                    if let Ok(sab) = v8::Local::<v8::SharedArrayBuffer>::try_from(arg0) {
-                        sab.byte_length().saturating_sub(offset)
-                    } else {
-                        0
-                    }
-                } else if arg0.is_object() {
-                    if let Ok(obj) = v8::Local::<v8::Object>::try_from(arg0) {
-                        let buffer_key = v8::String::new(scope, "buffer").unwrap();
-                        if let Some(buf_val) = obj.get(scope, buffer_key.into()) {
-                            if buf_val.is_array_buffer() {
-                                if let Ok(ab) = v8::Local::<v8::ArrayBuffer>::try_from(buf_val) {
-                                    ab.byte_length().saturating_sub(offset)
-                                } else {
-                                    0
-                                }
-                            } else if buf_val.is_shared_array_buffer() {
-                                if let Ok(sab) =
-                                    v8::Local::<v8::SharedArrayBuffer>::try_from(buf_val)
-                                {
-                                    sab.byte_length().saturating_sub(offset)
-                                } else {
-                                    0
-                                }
-                            } else {
-                                0
-                            }
-                        } else {
-                            0
-                        }
-                    } else {
-                        0
-                    }
-                } else {
-                    0
-                }
-            };
-
-            let is_shared = args.get(0).is_shared_array_buffer()
-                || (args.get(0).is_object() && {
-                    if let Ok(obj) = v8::Local::<v8::Object>::try_from(args.get(0)) {
-                        let buffer_key = v8::String::new(scope, "buffer").unwrap();
-                        obj.get(scope, buffer_key.into())
-                            .map(|b| b.is_shared_array_buffer())
-                            .unwrap_or(false)
-                    } else {
-                        false
-                    }
-                });
-
-            let final_ptr = base_ptr + offset;
-            if is_shared {
-                let backing_store = unsafe {
-                    v8::SharedArrayBuffer::new_backing_store_from_ptr(
-                        final_ptr as *mut std::ffi::c_void,
-                        len,
-                        noop_backing_store_deleter,
-                        std::ptr::null_mut(),
-                    )
-                };
-                let sab =
-                    v8::SharedArrayBuffer::with_backing_store(scope, &backing_store.make_shared());
-                rv.set(sab.into());
-            } else {
-                let backing_store = unsafe {
-                    v8::ArrayBuffer::new_backing_store_from_ptr(
-                        final_ptr as *mut std::ffi::c_void,
-                        len,
-                        noop_backing_store_deleter,
-                        std::ptr::null_mut(),
-                    )
-                };
-                let ab = v8::ArrayBuffer::with_backing_store(scope, &backing_store.make_shared());
-                rv.set(ab.into());
-            }
-        },
-    )
-    .unwrap();
-
     // Attach native binding bag
     let native_obj = v8::Object::new(scope);
-    let k_ptr = v8::String::new(scope, "ptr").unwrap();
-    let k_copy = v8::String::new(scope, "copyMemory").unwrap();
-    let k_fill = v8::String::new(scope, "fillMemory").unwrap();
-    let k_cmp = v8::String::new(scope, "compareMemory").unwrap();
-    let k_read = v8::String::new(scope, "read").unwrap();
-    let k_write = v8::String::new(scope, "write").unwrap();
-    let k_read_cstr = v8::String::new(scope, "readCString").unwrap();
-    let k_read_str = v8::String::new(scope, "readString").unwrap();
-    let k_write_str = v8::String::new(scope, "writeString").unwrap();
+    raw_memory::install(scope, native_obj);
     let k_mmap = v8::String::new(scope, "loadModuleMmap").unwrap();
-    let k_create_buf = v8::String::new(scope, "createBufferFromPointer").unwrap();
-    let k_slice = v8::String::new(scope, "sliceZeroCopy").unwrap();
-
-    native_obj.set(scope, k_ptr.into(), ptr_fn.into());
-    native_obj.set(scope, k_copy.into(), copy_memory_fn.into());
-    native_obj.set(scope, k_fill.into(), fill_memory_fn.into());
-    native_obj.set(scope, k_cmp.into(), compare_memory_fn.into());
-    native_obj.set(scope, k_read.into(), read_fn.into());
-    native_obj.set(scope, k_write.into(), write_fn.into());
-    native_obj.set(scope, k_read_cstr.into(), read_cstring_fn.into());
-    native_obj.set(scope, k_read_str.into(), read_string_fn.into());
-    native_obj.set(scope, k_write_str.into(), write_string_fn.into());
     native_obj.set(scope, k_mmap.into(), load_module_mmap_fn.into());
-    native_obj.set(
-        scope,
-        k_create_buf.into(),
-        create_buffer_from_pointer_fn.into(),
-    );
-    native_obj.set(scope, k_slice.into(), slice_zero_copy_fn.into());
 
     let k_amber_wasm_native = v8::String::new(scope, "__amber_wasm_native").unwrap();
     global.set(scope, k_amber_wasm_native.into(), native_obj.into());
@@ -939,9 +369,8 @@ pub fn setup_wasm_api(
             if (!memory || !(memory instanceof WebAssembly.Memory)) {
                 throw new TypeError('shareMemory requires a WebAssembly.Memory instance');
             }
-            const ptr = native.ptr(memory);
             return {
-                ptr,
+                get ptr() { return native.ptr(memory); },
                 get byteLength() { return memory.buffer.byteLength; },
                 get buffer() { return memory.buffer; },
                 get uint8() { return new Uint8Array(memory.buffer); },
@@ -1082,7 +511,7 @@ pub fn setup_wasm_api(
                 dtype,
                 length: totalElements,
                 byteLength: view.byteLength,
-                ptr: native.ptr(view)
+                get ptr() { return native.ptr(view); }
             };
         }
 

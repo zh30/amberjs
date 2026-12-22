@@ -8,6 +8,8 @@ use std::sync::RwLock;
 
 use once_cell::sync::Lazy;
 
+use crate::permissions::{check_path, PermissionAction};
+
 #[derive(Clone, Hash, Eq, PartialEq)]
 struct ResolutionCacheKey {
     parent_dir: PathBuf,
@@ -131,6 +133,11 @@ const BUILTIN_MODULES: &[&str] = &[
     "worker_threads",
     "zlib",
 ];
+
+/// Names that resolve to modules built into the runtime.
+pub fn builtin_modules() -> &'static [&'static str] {
+    BUILTIN_MODULES
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ResolvedModule {
@@ -384,7 +391,15 @@ fn resolve_module_with_conditions(
         } else {
             parent_dir.join(specifier)
         };
-        return resolve_path_candidate(&candidate, conditions)?
+        let resolved = resolve_path_candidate(&candidate, conditions);
+        // The same answer whether or not the file exists.
+        let target = match &resolved {
+            Ok(Some(path)) => path,
+            _ => &candidate,
+        };
+        check_path(PermissionAction::Read, target)
+            .map_err(|error| CommonJsResolveError::with_reason(specifier, parent_dir, error))?;
+        return resolved?
             .map(ResolvedModule::File)
             .ok_or_else(|| CommonJsResolveError::new(specifier, parent_dir));
     }

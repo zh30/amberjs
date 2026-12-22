@@ -60,7 +60,8 @@ struct PermissionCliOptions {
     /// Deny JavaScript environment variable reads unless explicitly allowed
     #[arg(long = "deny-env")]
     deny_env: bool,
-    /// Deny JavaScript child process execution unless explicitly allowed
+    /// Deny JavaScript child processes, signals to other processes, FFI, native addons,
+    /// and raw memory access unless explicitly allowed
     #[arg(long = "deny-run")]
     deny_run: bool,
     /// Deny all JavaScript I/O, then overlay --allow-* / --permission-policy.
@@ -97,6 +98,11 @@ struct PermissionCliOptions {
     /// Allow JavaScript child process execution for an exact command name (repeatable)
     #[arg(long = "allow-run", value_name = "COMMAND")]
     allow_run: Vec<String>,
+    /// Allow one native library for `amber:ffi` or `process.dlopen` (repeatable). A path
+    /// allows that file or directory; a bare name such as `libm.so.6` is looked up by the
+    /// dynamic linker; `self` is the running executable. Native code is not sandboxed.
+    #[arg(long = "allow-ffi", value_name = "LIBRARY")]
+    allow_ffi: Vec<String>,
     /// Seed for deterministic PRNG (Math.random & crypto.getRandomValues)
     #[arg(long = "seed", value_name = "SEED")]
     seed: Option<u64>,
@@ -139,6 +145,7 @@ struct PermissionPolicyRules {
     allow_listen: Vec<String>,
     allow_env: Vec<String>,
     allow_run: Vec<String>,
+    allow_ffi: Vec<String>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -643,6 +650,8 @@ fn effective_os_sandbox_rules(options: &PermissionCliOptions) -> Result<Effectiv
         allow_net: options.allow_net.clone(),
         allow_listen: options.allow_listen.clone(),
     };
+    // The loader opens and maps the library, so Landlock has to let it be read.
+    let mut libraries = options.allow_ffi.clone();
     let mut deny_net = options.deny_net;
     if let Some(policy_path) = &options.policy {
         let contents = std::fs::read_to_string(policy_path).map_err(|e| {
@@ -668,7 +677,18 @@ fn effective_os_sandbox_rules(options: &PermissionCliOptions) -> Result<Effectiv
         );
         rules.allow_net.extend(p.allow_net);
         rules.allow_listen.extend(p.allow_listen);
+        libraries.extend(
+            p.allow_ffi
+                .iter()
+                .map(|library| resolve_policy_library(base_dir, library)),
+        );
     }
+    rules.allow_read.extend(
+        libraries
+            .into_iter()
+            .map(PathBuf::from)
+            .filter(|library| library.exists()),
+    );
     if deny_net {
         rules.allow_net.clear();
         rules.allow_listen.clear();
@@ -851,11 +871,7 @@ fn apply_permission_cli_options(options: &PermissionCliOptions) -> Result<()> {
     }
 
     if options.deny_run {
-        broker.deny(
-            PermissionKind::Process,
-            PermissionAction::Execute,
-            ResourceId::Any,
-        );
+        broker.deny_run();
     }
 
     for path in &options.allow_read {
@@ -904,6 +920,10 @@ fn apply_permission_cli_options(options: &PermissionCliOptions) -> Result<()> {
             PermissionAction::Execute,
             ResourceId::Name(command.clone()),
         );
+    }
+
+    for library in &options.allow_ffi {
+        broker.allow_native_library(library);
     }
 
     Ok(())
@@ -978,11 +998,7 @@ fn apply_permission_policy_rules(
     }
 
     if rules.deny_run {
-        broker.deny(
-            PermissionKind::Process,
-            PermissionAction::Execute,
-            ResourceId::Any,
-        );
+        broker.deny_run();
     }
 
     for path in &rules.allow_read {
@@ -1031,6 +1047,21 @@ fn apply_permission_policy_rules(
             PermissionAction::Execute,
             ResourceId::Name(command.clone()),
         );
+    }
+
+    for library in &rules.allow_ffi {
+        broker.allow_native_library(&resolve_policy_library(base_dir, library));
+    }
+}
+
+/// Paths in a policy are relative to the policy file. Bare library names are not paths.
+fn resolve_policy_library(base_dir: &Path, library: &str) -> String {
+    if library.contains(std::path::is_separator) {
+        resolve_policy_path(base_dir, Path::new(library))
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        library.to_string()
     }
 }
 

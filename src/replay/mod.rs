@@ -5,6 +5,7 @@
 // - Emits portable, serialized .amber-trace.json artifacts
 // - Offline replay with divergence detection (pinpoints the exact step where an agent deviates)
 
+use crate::permissions::{check_path, PermissionAction};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -138,6 +139,7 @@ impl ReplayEngine {
         if let Some(ref path_str) = target_path {
             let json = serde_json::to_string_pretty(&trace)
                 .map_err(|e| format!("Failed to serialize trace: {}", e))?;
+            check_path(PermissionAction::Write, path_str.as_ref())?;
             let mut file = File::create(path_str)
                 .map_err(|e| format!("Failed to write trace file '{}': {}", path_str, e))?;
             file.write_all(json.as_bytes())
@@ -161,6 +163,7 @@ impl ReplayEngine {
     }
 
     pub fn load_trace_from_file(&mut self, path: &str) -> Result<(), String> {
+        check_path(PermissionAction::Read, path.as_ref())?;
         let mut file =
             File::open(path).map_err(|e| format!("Failed to open trace file '{}': {}", path, e))?;
         let mut content = String::new();
@@ -300,7 +303,9 @@ impl ReplayEngine {
         self.step_cursor = 0;
         self.script_path = None;
         self.output_path = None;
-        crate::permissions::reset_runtime_permission_state();
+        // Only what this engine sets. The permission broker and audit log belong to the host.
+        crate::permissions::set_deterministic_seed(None);
+        crate::permissions::set_frozen_time_ms(None);
     }
 }
 
