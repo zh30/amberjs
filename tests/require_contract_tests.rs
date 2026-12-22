@@ -131,13 +131,13 @@ fn resolve_builtins_and_unknown_node_prefix() {
     let code = r#"
         const missing = (() => {
           try { require('node:not-a-real-builtin'); return 'ok'; }
-          catch (e) { return [e.name, e.code === undefined, e.message].join(':'); }
+          catch (e) { return [e.name, e.code, e.message].join(':'); }
         })();
         [require.resolve('fs'), require.resolve('node:path'), missing].join('|');
     "#;
     assert_eq!(
         run(code),
-        "fs|path|Error:true:Cannot find module 'node:not-a-real-builtin'"
+        "fs|path|Error:ERR_UNKNOWN_BUILTIN_MODULE:Cannot find module 'node:not-a-real-builtin'"
     );
 }
 
@@ -253,11 +253,11 @@ fn package_exports_block_unexported_subpath_with_reason_token() {
         globalThis.__dirname = '{root}';
         try {{ require('pkg/secret.js'); 'leak'; }}
         catch (e) {{
-          [e.message.includes('ERR_PACKAGE_PATH_NOT_EXPORTED'), e.code === undefined].join('|');
+          [e.message.includes('ERR_PACKAGE_PATH_NOT_EXPORTED'), e.code, e.requireStack === undefined].join('|');
         }}
         "#
     );
-    assert_eq!(run(&code), "true|true");
+    assert_eq!(run(&code), "true|ERR_PACKAGE_PATH_NOT_EXPORTED|true");
 }
 
 #[test]
@@ -293,7 +293,7 @@ fn package_imports_hash_and_node_modules_walk() {
 
 #[test]
 #[serial]
-fn missing_relative_has_message_without_code() {
+fn missing_relative_has_message_and_code() {
     let dir = TempDir::new().expect("temp");
     let root = js_path(dir.path());
     let code = format!(
@@ -301,11 +301,11 @@ fn missing_relative_has_message_without_code() {
         globalThis.__dirname = '{root}';
         try {{ require('./missing-file.js'); 'ok'; }}
         catch (e) {{
-          [e.name, e.code === undefined, e.message.includes("Cannot find module './missing-file.js' from")].join('|');
+          [e.name, e.code, e.message.includes("Cannot find module './missing-file.js' from")].join('|');
         }}
         "#
     );
-    assert_eq!(run(&code), "Error|true|true");
+    assert_eq!(run(&code), "Error|MODULE_NOT_FOUND|true");
 }
 
 #[test]
@@ -740,4 +740,75 @@ fn deeply_nested_requires_load_in_an_unoptimized_build() {
     let (stdout, stderr, code) = run_cli(&files);
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(stdout, "40");
+}
+
+#[test]
+#[serial]
+fn missing_module_code_supports_optional_dependencies() {
+    let (stdout, stderr, code) = run_cli(&[
+        (
+            "optional.js",
+            r#"
+            module.exports = (load) => {
+              try {
+                return load();
+              } catch (error) {
+                if (error.code !== 'MODULE_NOT_FOUND') throw error;
+                return 'fallback';
+              }
+            };
+            "#,
+        ),
+        ("wrapper.js", "module.exports = require('./lib/inner.js');"),
+        ("lib/inner.js", "require('not-installed');"),
+        (
+            "lib/resolves.js",
+            "module.exports = () => require.resolve('./absent.js');",
+        ),
+        ("broken.js", "null.field;"),
+        (
+            "entry.js",
+            r#"
+            const path = require('path');
+            const optional = require('./optional.js');
+            const names = (error) => error.requireStack.map((file) => path.basename(file)).join('<');
+            const created = require('module').createRequire(path.join(__dirname, 'lib', 'virtual.js'));
+
+            console.log(optional(() => require('not-installed')));
+            console.log(optional(() => require.resolve('not-installed')));
+            console.log(optional(() => require('./wrapper.js')));
+            console.log(optional(() => created('./absent.js')));
+            try {
+              optional(() => require('./broken.js'));
+            } catch (error) {
+              console.log(error.name, error.code, error.requireStack);
+            }
+            const loads = [
+              () => require('not-installed'),
+              () => require('./wrapper.js'),
+              () => require('./lib/resolves.js')(),
+              () => require.resolve('node:not-a-real-builtin'),
+              () => created('./absent.js'),
+            ];
+            for (const load of loads) {
+              try {
+                load();
+              } catch (error) {
+                console.log(error.code, names(error));
+              }
+            }
+            "#,
+        ),
+    ]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(
+        stdout,
+        "fallback\nfallback\nfallback\nfallback\n\
+         TypeError undefined undefined\n\
+         MODULE_NOT_FOUND entry.js\n\
+         MODULE_NOT_FOUND inner.js<wrapper.js<entry.js\n\
+         MODULE_NOT_FOUND resolves.js<entry.js\n\
+         MODULE_NOT_FOUND entry.js\n\
+         MODULE_NOT_FOUND virtual.js"
+    );
 }

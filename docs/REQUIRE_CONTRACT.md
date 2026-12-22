@@ -26,7 +26,7 @@ The contract is not feature-gated. Library users that construct `MinimalRuntime`
 
 `require('fs')`, `require('node:fs')`, and the other names in the resolver builtin list return the object already installed on the runtime (or throw when that object is missing). `require.resolve('fs')` and `require.resolve('node:path')` return the bare names `"fs"` and `"path"`.
 
-An unknown `node:…` or `amber:…` specifier throws `Error` whose message is `Cannot find module '…'`. There is no `error.code`.
+An unknown `node:…` or `amber:…` specifier throws `Error` whose message is `Cannot find module '…'` and whose `code` is `ERR_UNKNOWN_BUILTIN_MODULE`. `require.resolve` of the same name throws `MODULE_NOT_FOUND`, as in Node.
 
 Loading a builtin through `require` does **not** promote that module's API to Stable. Callers must use the module's own contract (or treat it as Preview).
 
@@ -76,11 +76,16 @@ Stack frames use the module's own file name and line numbers.
 
 ### Failure messages
 
-Unresolved relative or package paths throw `Error` whose message is `Cannot find module '<specifier>' from '<parentDir>'`.
+Unresolved relative or package paths throw `Error` whose message is `Cannot find module '<specifier>' from '<parentDir>'`, from `require`, `require.resolve`, and `createRequire(…)`. The error has:
 
-Package configuration failures put the Node-shaped token in the message string (still no `error.code`):
+- `code`: `'MODULE_NOT_FOUND'`, so `if (error.code !== 'MODULE_NOT_FOUND') throw error` works around optional dependencies.
+- `requireStack`: an array of file paths. The first is the file that made the request, followed by the file that first required it, up to the entry.
 
-| Token in `error.message` | Meaning |
+A dependency that is missing inside an existing module has the same `code`; `requireStack[0]` tells the two cases apart.
+
+Package configuration failures put the Node-shaped token in the message string and in `error.code`. They have no `requireStack`:
+
+| `error.code`, also in `error.message` | Meaning |
 | :--- | :--- |
 | `ERR_PACKAGE_PATH_NOT_EXPORTED` | Subpath not listed in `"exports"` (or blocked by `null`) |
 | `ERR_PACKAGE_IMPORT_NOT_DEFINED` | `#` import missing from `"imports"` |
@@ -95,7 +100,7 @@ Under `amber run --sandbox` (and any other permission-broker deny of filesystem 
 - Full Node `Module` class, `Module._load`, `Module._resolveFilename`, `Module.createRequire` from a separate class instance, or `require.extensions`.
 - `require.cache` as a user-visible map (the runtime cache is internal).
 - Populated `module.children` / `module.parent` graphs for nested loads (`module.parent` on the entry is `null`).
-- `error.code === 'MODULE_NOT_FOUND'` (or any `error.code` on resolve failures).
+- Node's `Require stack:` lines in `error.message`. The paths are in `error.requireStack`.
 - `createRequire(…).resolve` and `createRequire(…).main`.
 - npm lifecycle, Yarn/pnpm resolution, or reading lockfiles during `require`.
 - Promoting builtin module method tables to Stable by naming them here.

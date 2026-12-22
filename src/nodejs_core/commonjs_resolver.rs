@@ -197,6 +197,18 @@ impl CommonJsResolveError {
         }
     }
 
+    /// Node's `error.code` for this failure. `None` when the lookup was refused
+    /// (for example by the sandbox) rather than unsuccessful.
+    pub fn code(&self) -> Option<&str> {
+        match &self.reason {
+            None => Some("MODULE_NOT_FOUND"),
+            Some(reason) => reason
+                .split_once(':')
+                .map(|(token, _)| token)
+                .filter(|token| token.starts_with("ERR_")),
+        }
+    }
+
     fn package_path_not_exported(package_root: &Path, export_key: &str) -> Self {
         let package_json_path = package_root.join("package.json");
         Self::with_reason(
@@ -576,14 +588,12 @@ fn resolve_package_import(
             );
         }
 
-        return Err(CommonJsResolveError::package_import_not_defined(
-            dir, specifier,
-        ));
+        // The nearest package.json defines no `imports`, so Node reports a
+        // plain missing module rather than an unexported import.
+        return Err(CommonJsResolveError::new(specifier, parent_dir));
     }
 
-    Err(CommonJsResolveError::package_import_not_defined(
-        parent_dir, specifier,
-    ))
+    Err(CommonJsResolveError::new(specifier, parent_dir))
 }
 
 fn resolve_package_import_resolution(

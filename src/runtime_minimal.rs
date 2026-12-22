@@ -4378,6 +4378,52 @@ struct PreparedCjsModule<'s> {
     cache_key: v8::Local<'s, v8::String>,
 }
 
+thread_local! {
+    /// The file that first required each loaded CommonJS module.
+    static MODULE_REQUIRERS: std::cell::RefCell<std::collections::HashMap<String, String>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// File of the module whose `require` is running, or the entry file.
+fn current_module_filename(scope: &mut v8::PinScope) -> String {
+    let global = scope.get_current_context().global(scope);
+    get_string_property(scope, global, "__filename").unwrap_or_default()
+}
+
+/// Throws a failed module lookup with Node's `code`, and for `MODULE_NOT_FOUND`
+/// also `requireStack`: the requiring file, then the file that required it, up
+/// to the entry.
+fn throw_resolve_error(scope: &mut v8::PinScope, message: &str, code: Option<&str>) {
+    let message = v8::String::new(scope, message).unwrap();
+    let error = v8::Exception::error(scope, message);
+    if let (Ok(error), Some(code)) = (v8::Local::<v8::Object>::try_from(error), code) {
+        let code_key = v8::String::new(scope, "code").unwrap();
+        let code_value = v8::String::new(scope, code).unwrap();
+        error.set(scope, code_key.into(), code_value.into());
+
+        if code == "MODULE_NOT_FOUND" {
+            let mut files = vec![current_module_filename(scope)];
+            MODULE_REQUIRERS.with(|requirers| {
+                let requirers = requirers.borrow();
+                while let Some(requirer) = files.last().and_then(|file| requirers.get(file)) {
+                    if files.contains(requirer) {
+                        break;
+                    }
+                    files.push(requirer.clone());
+                }
+            });
+            let stack = v8::Array::new(scope, 0);
+            for (index, file) in files.iter().enumerate() {
+                let file = v8::String::new(scope, file).unwrap();
+                stack.set_index(scope, index as u32, file.into());
+            }
+            let stack_key = v8::String::new(scope, "requireStack").unwrap();
+            error.set(scope, stack_key.into(), stack.into());
+        }
+    }
+    scope.throw_exception(error);
+}
+
 /// Script name of the helper below, so it can be told apart from user frames.
 const MODULE_REQUIRE_SCRIPT: &str = "amber:internal/require";
 
@@ -17206,9 +17252,7 @@ impl MinimalRuntime {
                     return None;
                 }
 
-                let error_str = v8::String::new(scope, &error.to_string()).unwrap();
-                let error_obj = v8::Exception::error(scope, error_str);
-                scope.throw_exception(error_obj.into());
+                throw_resolve_error(scope, &error.to_string(), error.code());
                 return None;
             }
         };
@@ -17475,6 +17519,12 @@ impl MinimalRuntime {
                     let exports_obj = v8::Object::new(scope);
                     module_obj.set(scope, module_exports_key.into(), exports_obj.into());
                     cache_obj.set(scope, cache_key.into(), module_obj.into());
+                    let requirer = current_module_filename(scope);
+                    MODULE_REQUIRERS.with(|requirers| {
+                        requirers
+                            .borrow_mut()
+                            .insert(module_path.to_string_lossy().to_string(), requirer);
+                    });
 
                     // Set up __dirname and __filename for the module
                     let module_dirname = module_path
@@ -17555,9 +17605,7 @@ impl MinimalRuntime {
 
         // Throw error for unknown modules
         let error_msg = format!("Cannot find module '{}'", module_id_str);
-        let error_str = v8::String::new(scope, &error_msg).unwrap();
-        let error_obj = v8::Exception::error(scope, error_str);
-        scope.throw_exception(error_obj.into());
+        throw_resolve_error(scope, &error_msg, Some("MODULE_NOT_FOUND"));
         None
     }
 
@@ -17663,6 +17711,8 @@ impl MinimalRuntime {
         let module_exports_key = v8::String::new(scope, "exports").unwrap().into();
         module_obj.set(scope, module_exports_key, exports_obj.clone().into());
 
+        MODULE_REQUIRERS.with(|requirers| requirers.borrow_mut().clear());
+
         // Create require function
         let require_fn = v8::Function::new(
             scope,
@@ -17685,9 +17735,7 @@ impl MinimalRuntime {
                         builtin_name.to_string()
                     } else {
                         let error_msg = format!("Cannot find module '{}'", requested_module_id_str);
-                        let error_str = v8::String::new(scope, &error_msg).unwrap();
-                        let error_obj = v8::Exception::error(scope, error_str);
-                        scope.throw_exception(error_obj.into());
+                        throw_resolve_error(scope, &error_msg, Some("ERR_UNKNOWN_BUILTIN_MODULE"));
                         return;
                     }
                 } else if let Some(amber_name) = requested_module_id_str.strip_prefix("amber:") {
@@ -17698,9 +17746,7 @@ impl MinimalRuntime {
                         amber_name.to_string()
                     } else {
                         let error_msg = format!("Cannot find module '{}'", requested_module_id_str);
-                        let error_str = v8::String::new(scope, &error_msg).unwrap();
-                        let error_obj = v8::Exception::error(scope, error_str);
-                        scope.throw_exception(error_obj.into());
+                        throw_resolve_error(scope, &error_msg, Some("ERR_UNKNOWN_BUILTIN_MODULE"));
                         return;
                     }
                 } else {
@@ -17756,9 +17802,7 @@ impl MinimalRuntime {
                                 retval.set(resolved_str.into());
                             }
                             Err(error) => {
-                                let error_str = v8::String::new(scope, &error.to_string()).unwrap();
-                                let error_obj = v8::Exception::error(scope, error_str);
-                                scope.throw_exception(error_obj.into());
+                                throw_resolve_error(scope, &error.to_string(), error.code());
                             }
                         }
                         return;
@@ -17811,8 +17855,10 @@ impl MinimalRuntime {
   if (!globalThis.module) return;
   globalThis.module.createRequire = function(filename) {
     var dir = '.';
+    var file = String(filename);
     if (typeof filename === 'string' && /^file:/i.test(filename)) {
       filename = globalThis.require('url').fileURLToPath(filename);
+      file = filename;
     }
     if (typeof filename === 'string') {
       var idx = Math.max(filename.lastIndexOf('/'), filename.lastIndexOf('\\'));
@@ -17821,13 +17867,16 @@ impl MinimalRuntime {
       var href = String(filename.href).replace(/^file:\/\//, '');
       var idx2 = href.lastIndexOf('/');
       dir = idx2 >= 0 ? (href.slice(0, idx2) || '/') : href;
+      file = href;
     }
     var req = globalThis.require;
     return function createdRequire(id) {
       var prev = globalThis.__dirname;
+      var prevFile = globalThis.__filename;
       globalThis.__dirname = dir;
+      globalThis.__filename = file;
       try { return req(id); }
-      finally { globalThis.__dirname = prev; }
+      finally { globalThis.__dirname = prev; globalThis.__filename = prevFile; }
     };
   };
 })();
