@@ -539,82 +539,65 @@ pub fn generate_performance_report(
     std::fs::write(&report_path, "Report generation temporarily disabled")?;
     Ok(report_path)
 }
+/// Formats like `util.format`. `None` means a JavaScript exception is pending (for example from a
+/// custom inspect function); callers print nothing and let V8 rethrow it.
+pub(crate) fn format_console_args<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+) -> Option<String> {
+    use crate::nodejs_core::inspect;
+    inspect::format_values(scope, &inspect::arguments(args))
+}
+
 /// Console callback functions for V8 integration
-pub fn console_log_callback(
-    _scope: &mut v8::PinScope,
-    args: v8::FunctionCallbackArguments,
+pub fn console_log_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    // Convert all arguments to strings and print them
-    let mut output = String::new();
-    for i in 0..args.length() {
-        if i > 0 {
-            output.push(' ');
-        }
-        let arg: _ = args.get(i);
-        let arg_str: _ = arg
-            .to_string(_scope)
-            .unwrap_or_else(|| v8::String::new(_scope, "<unknown>").unwrap());
-        output.push_str(&arg_str.to_rust_string_lossy(_scope));
+    if let Some(text) = format_console_args(scope, &args) {
+        println!("{text}");
     }
-    println!("{}", output);
 }
-fn format_console_args(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -> String {
-    let mut output = String::new();
-    for i in 0..args.length() {
-        if i > 0 {
-            output.push(' ');
-        }
-        let arg = args.get(i);
-        if arg.is_native_error() {
-            let stack_key = v8::String::new(scope, "stack").unwrap();
-            if let Some(obj) = arg.to_object(scope) {
-                if let Some(stack_val) = obj.get(scope, stack_key.into()) {
-                    if !stack_val.is_undefined() {
-                        output.push_str(&stack_val.to_rust_string_lossy(scope));
-                        continue;
-                    }
-                }
-            }
-        }
-        let arg_str = arg
-            .to_string(scope)
-            .unwrap_or_else(|| v8::String::new(scope, "<unknown>").unwrap());
-        output.push_str(&arg_str.to_rust_string_lossy(scope));
+
+pub fn console_error_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue,
+) {
+    if let Some(text) = format_console_args(scope, &args) {
+        eprintln!("{text}");
     }
-    output
 }
 
-pub fn console_error_callback(
-    scope: &mut v8::PinScope,
-    args: v8::FunctionCallbackArguments,
+pub fn console_warn_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    eprintln!("{}", format_console_args(scope, &args));
+    if let Some(text) = format_console_args(scope, &args) {
+        eprintln!("{text}");
+    }
 }
 
-pub fn console_warn_callback(
-    scope: &mut v8::PinScope,
-    args: v8::FunctionCallbackArguments,
+pub fn console_info_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    eprintln!("{}", format_console_args(scope, &args));
+    if let Some(text) = format_console_args(scope, &args) {
+        println!("{text}");
+    }
 }
 
-pub fn console_info_callback(
-    scope: &mut v8::PinScope,
-    args: v8::FunctionCallbackArguments,
+pub fn console_debug_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    println!("{}", format_console_args(scope, &args));
-}
-
-pub fn console_debug_callback(
-    scope: &mut v8::PinScope,
-    args: v8::FunctionCallbackArguments,
-    _rv: v8::ReturnValue,
-) {
-    println!("{}", format_console_args(scope, &args));
+    if let Some(text) = format_console_args(scope, &args) {
+        println!("{text}");
+    }
 }
 
 /// Console table callback - formats data as a table
@@ -901,14 +884,16 @@ pub fn console_group_end_callback(
 }
 
 /// Console trace callback - prints a stack trace
-pub fn console_trace_callback(
-    _scope: &mut v8::PinScope,
-    args: v8::FunctionCallbackArguments,
+pub fn console_trace_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
     let message = if args.length() > 0 {
-        let arg = args.get(0);
-        arg.to_string(_scope).unwrap().to_rust_string_lossy(_scope)
+        let Some(message) = format_console_args(scope, &args) else {
+            return;
+        };
+        message
     } else {
         "console.trace".to_string()
     };
@@ -917,61 +902,35 @@ pub fn console_trace_callback(
 }
 
 /// Console assert callback - asserts a condition
-pub fn console_assert_callback(
-    scope: &mut v8::PinScope,
-    args: v8::FunctionCallbackArguments,
+pub fn console_assert_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    if args.length() == 0 {
+    use crate::nodejs_core::inspect;
+
+    if args.length() == 0 || args.get(0).is_true() {
         return;
     }
-
-    let assertion = args.get(0);
-    let is_truthy = assertion.is_true();
-
-    if !is_truthy {
-        // Assertion failed - print message
-        let mut message = "Assertion failed".to_string();
-        for i in 1..args.length() {
-            let arg = args.get(i);
-            let arg_str = arg.to_string(scope).unwrap().to_rust_string_lossy(scope);
-            message.push_str(&format!(": {}", arg_str));
-        }
-        println!("{}", message);
+    let details = &inspect::arguments(&args)[1..];
+    let Some(text) = inspect::format_values(scope, details) else {
+        return;
+    };
+    match details.first() {
+        None => println!("Assertion failed"),
+        Some(first) if first.is_string() => println!("Assertion failed: {text}"),
+        Some(_) => println!("Assertion failed {text}"),
     }
 }
 
 /// Console dir callback - prints object representation
-pub fn console_dir_callback(
-    scope: &mut v8::PinScope,
-    args: v8::FunctionCallbackArguments,
+pub fn console_dir_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    if args.length() == 0 {
-        println!("console.dir: no object provided");
-        return;
-    }
-
-    let obj = args.get(0);
-    if obj.is_object() {
-        let obj_local = v8::Local::<v8::Object>::try_from(obj).unwrap();
-        let keys = obj_local
-            .get_own_property_names(scope, Default::default())
-            .unwrap();
-        let length = keys.length();
-
-        println!("{{");
-        for i in 0..length {
-            let key = keys.get_index(scope, i).unwrap();
-            let key_str = key.to_string(scope).unwrap().to_rust_string_lossy(scope);
-            let value = obj_local.get(scope, key).unwrap();
-            let value_str = value.to_string(scope).unwrap().to_rust_string_lossy(scope);
-            println!("  {}: {},", key_str, value_str);
-        }
-        println!("}}");
-    } else {
-        let value_str = obj.to_string(scope).unwrap().to_rust_string_lossy(scope);
-        println!("{}", value_str);
+    if let Some(text) = crate::nodejs_core::inspect::format_dir(scope, &args) {
+        println!("{text}");
     }
 }
 

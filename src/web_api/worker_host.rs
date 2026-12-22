@@ -315,21 +315,7 @@ fn run_worker_thread(
 
         // Console for worker
         let console = v8::Object::new(scope);
-        let log_fn = v8::Function::new(
-            scope,
-            |scope: &mut v8::PinScope,
-             args: v8::FunctionCallbackArguments,
-             _rv: v8::ReturnValue| {
-                let mut parts = Vec::new();
-                for i in 0..args.length() {
-                    if let Some(s) = args.get(i).to_string(scope) {
-                        parts.push(s.to_rust_string_lossy(scope));
-                    }
-                }
-                println!("{}", parts.join(" "));
-            },
-        )
-        .unwrap();
+        let log_fn = v8::Function::new(scope, crate::console_log_callback).unwrap();
         let log_key = v8::String::new(scope, "log").unwrap();
         let error_key = v8::String::new(scope, "error").unwrap();
         let warn_key = v8::String::new(scope, "warn").unwrap();

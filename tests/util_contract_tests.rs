@@ -58,7 +58,7 @@ fn format_and_inspect_basics() {
         "#;
     assert_eq!(
         run(code),
-        "Hello world, count: 42|%s x|hi 1 2|null|undefined|'ab'|Array(2)|{ a: 1, b: 'two' }|true"
+        "Hello world, count: 42|%s x|hi 1 2|null|undefined|'ab'|[ 1, 2 ]|{ a: 1, b: 'two' }|true"
     );
 }
 
