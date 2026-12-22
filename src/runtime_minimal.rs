@@ -17869,11 +17869,7 @@ impl MinimalRuntime {
                                     let error_obj = v8::Exception::type_error(scope, error_str);
                                     scope.throw_exception(error_obj.into());
                                 } else {
-                                    throw_resolve_error(
-                                        scope,
-                                        &error.to_string(),
-                                        error.code(),
-                                    );
+                                    throw_resolve_error(scope, &error.to_string(), error.code());
                                 }
                             }
                         }
