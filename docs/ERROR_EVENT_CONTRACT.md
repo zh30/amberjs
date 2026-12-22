@@ -30,7 +30,7 @@ These are ordinary own data properties. They are not getters, and they are not r
 
 `globalThis.onerror` starts as a function that returns `false`. Assigning a function replaces it. `globalThis.window` is an alias of `globalThis` so `window.onerror` is the same binding.
 
-When `MinimalRuntime` / `amber run` hits an uncaught exception, the runtime calls `onerror(message, filename, lineno, colno, error)` if it is a function. If that call returns `true`, the exception is treated as handled and is not re-thrown to the caller. Arguments: `message` is a string, `filename` / `lineno` / `colno` may be empty or zero for script throws, and `error` is the thrown value when available.
+When `MinimalRuntime` / `amber run` hits an uncaught exception, the runtime calls `onerror(message, filename, lineno, colno, error)` if it is a function. If that call returns `true`, the exception is treated as handled and is not re-thrown to the caller. Arguments: `message` is a string, `filename` / `lineno` / `colno` may be empty or zero for script throws, and `error` is the thrown value when available. This includes exceptions from timers, `process.nextTick`, `queueMicrotask`, and callbacks the event loop delivers.
 
 ## Limits
 

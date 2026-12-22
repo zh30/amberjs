@@ -248,26 +248,20 @@ fn test_multiple_next_ticks_with_args() {
 fn test_next_tick_error_propagation() {
     cleanup_global_state();
     let mut runtime = MinimalRuntime::new().unwrap();
-    // Error in nextTick should not stop other callbacks
-    runtime
+    // As in Node, an uncaught error in nextTick ends the run
+    let error = runtime
         .execute_code(
             r#"
         globalThis.__order = [];
         process.nextTick(() => globalThis.__order.push('first'));
         process.nextTick(() => { throw new Error('test'); });
         process.nextTick(() => globalThis.__order.push('third'));
-        setImmediate(() => globalThis.__order.join(','));
+        setImmediate(() => globalThis.__order.push('immediate'));
     "#,
         )
-        .unwrap();
-    let result = read_order(&mut runtime);
-    // Error in second nextTick should not prevent third from executing
-    // The error handling depends on implementation
-    assert!(
-        result.trim().contains("first") && result.trim().contains("third"),
-        "nextTick errors should not stop other callbacks. Got: {}",
-        result.trim()
-    );
+        .unwrap_err();
+    assert!(error.to_string().contains("Error: test"), "{error}");
+    assert_eq!(read_order(&mut runtime).trim(), "first");
 }
 
 #[test]

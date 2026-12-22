@@ -281,7 +281,8 @@ fn test_process_exit_code() {
     let mut runtime = MinimalRuntime::new().unwrap();
     let result = runtime.execute_code("typeof process.exitCode");
     assert!(result.is_ok());
-    assert_eq!(result.unwrap().trim(), "number");
+    // Node: undefined until the script assigns it.
+    assert_eq!(result.unwrap().trim(), "undefined");
 }
 
 #[test]

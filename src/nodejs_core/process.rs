@@ -497,11 +497,10 @@ pub fn execute_next_tick_callbacks(scope: &mut v8::PinScope) {
             for NextTickCallback { callback, args } in callbacks.into_iter() {
                 let callback_local = v8::Local::new(scope, callback);
                 if let Ok(func) = v8::Local::<v8::Function>::try_from(callback_local) {
-                    let undefined = v8::undefined(scope);
                     // Convert Global args to Local args for the function call
                     let args_local: Vec<v8::Local<v8::Value>> =
                         args.iter().map(|g| v8::Local::new(scope, g)).collect();
-                    let _ = func.call(scope, undefined.into(), &args_local);
+                    super::uncaught::call(scope, func, &args_local);
                 }
             }
 
@@ -671,6 +670,97 @@ fn wrap_process_env_proxy<'scope>(
         Some(value) if value.is_object() => value.to_object(scope).unwrap_or(env_obj),
         _ => env_obj,
     }
+}
+
+/// `process.exitCode` and `process.exit()`, with Node's validation. The last
+/// value assigned is mirrored into `EXIT_CODE` for the CLI to exit with.
+fn install_exit_code(scope: &mut v8::PinScope, process_obj: v8::Local<v8::Object>) {
+    EXIT_CODE.with(|code| *code.lock().unwrap() = 0);
+    let store = v8::Function::new(
+        scope,
+        |scope: &mut v8::PinScope,
+         args: v8::FunctionCallbackArguments,
+         _retval: v8::ReturnValue| {
+            let value = args.get(0).int32_value(scope).unwrap_or(0);
+            EXIT_CODE.with(|code| *code.lock().unwrap() = value);
+        },
+    )
+    .unwrap();
+    let really_exit = v8::Function::new(
+        scope,
+        |_scope: &mut v8::PinScope,
+         _args: v8::FunctionCallbackArguments,
+         _retval: v8::ReturnValue| std::process::exit(get_exit_code()),
+    )
+    .unwrap();
+    let code = v8::String::new(
+        scope,
+        r#"
+(function(process, store, reallyExit) {
+  let exitCode;
+  function received(value) {
+    if (typeof value === 'function') return `function ${value.name}`;
+    if (typeof value === 'object') {
+      const name = value.constructor && value.constructor.name;
+      return name ? `an instance of ${name}` : '[Object: null prototype]';
+    }
+    if (typeof value === 'string') {
+      const text = value.length > 28 ? `${value.slice(0, 25)}...` : value;
+      return `type string ('${text}')`;
+    }
+    return `type ${typeof value} (${String(value)}${typeof value === 'bigint' ? 'n' : ''})`;
+  }
+  function fail(Base, code, message) {
+    const error = new Base(message);
+    error.code = code;
+    return error;
+  }
+  Object.defineProperty(process, 'exitCode', {
+    enumerable: true,
+    configurable: false,
+    get() { return exitCode; },
+    set(value) {
+      let code = value === null ? undefined : value;
+      if (typeof code === 'string' && code !== '' && !Number.isNaN(Number(code))) {
+        code = Number(code);
+      }
+      if (code !== undefined) {
+        if (typeof code !== 'number') {
+          throw fail(TypeError, 'ERR_INVALID_ARG_TYPE',
+            `The "code" argument must be of type number. Received ${received(code)}`);
+        }
+        if (!Number.isInteger(code)) {
+          throw fail(RangeError, 'ERR_OUT_OF_RANGE',
+            `The value of "code" is out of range. It must be an integer. Received ${code}`);
+        }
+        if (!Number.isSafeInteger(code)) {
+          throw fail(RangeError, 'ERR_OUT_OF_RANGE',
+            `The value of "code" is out of range. It must be >= ${Number.MIN_SAFE_INTEGER} && <= ${Number.MAX_SAFE_INTEGER}. Received ${code}`);
+        }
+      }
+      exitCode = code;
+      store(code);
+    }
+  });
+  process.exit = function exit(code) {
+    if (arguments.length !== 0) process.exitCode = code;
+    reallyExit();
+  };
+})
+"#,
+    )
+    .unwrap();
+    let script = v8::Script::compile(scope, code, None).unwrap();
+    let install = script.run(scope).unwrap();
+    let install = v8::Local::<v8::Function>::try_from(install).unwrap();
+    let undefined = v8::undefined(scope).into();
+    install
+        .call(
+            scope,
+            undefined,
+            &[process_obj.into(), store.into(), really_exit.into()],
+        )
+        .unwrap();
 }
 
 fn create_process_env_object<'scope>(
@@ -874,9 +964,6 @@ pub fn setup_process_api(
     let memory_key = v8::String::new(scope, "memory").unwrap(); // v0.3.240: Add memory() alias
     let uptime_key = v8::String::new(scope, "uptime").unwrap();
     let hrtime_key = v8::String::new(scope, "hrtime").unwrap();
-    let exit_key = v8::String::new(scope, "exit").unwrap();
-    let exit_code_key = v8::String::new(scope, "exitCode").unwrap();
-    let exit_code_value = v8::Integer::new(scope, 0);
     let next_tick_key = v8::String::new(scope, "nextTick").unwrap();
     let features_key = v8::String::new(scope, "features").unwrap();
     let debug_key = v8::String::new(scope, "debug").unwrap();
@@ -1143,19 +1230,6 @@ pub fn setup_process_api(
     // Add bigint method to the hrtime function object
     let bigint_key = v8::String::new(scope, "bigint").unwrap();
     hrtime_func.set(scope, bigint_key.into(), hrtime_bigint_fn.into());
-    let exit_fn = v8::FunctionTemplate::new(
-        scope,
-        |_scope: &mut v8::PinScope,
-         args: v8::FunctionCallbackArguments,
-         _retval: v8::ReturnValue| {
-            let code = args
-                .get(0)
-                .to_integer(_scope)
-                .map(|i| i.value() as i32)
-                .unwrap_or(0);
-            std::process::exit(code);
-        },
-    );
     let next_tick_fn = v8::FunctionTemplate::new(
         scope,
         |scope: &mut v8::PinScope,
@@ -1191,7 +1265,6 @@ pub fn setup_process_api(
     let memory_usage_func = memory_usage_fn.get_function(scope).unwrap();
     let memory_func = memory_fn.get_function(scope).unwrap(); // v0.3.240
     let uptime_func = uptime_fn.get_function(scope).unwrap();
-    let exit_func = exit_fn.get_function(scope).unwrap();
     let next_tick_func = next_tick_fn.get_function(scope).unwrap();
 
     // Create argv array
@@ -1276,8 +1349,7 @@ pub fn setup_process_api(
     process_obj.set(scope, memory_key.into(), memory_func.into()); // v0.3.240
     process_obj.set(scope, uptime_key.into(), uptime_func.into());
     process_obj.set(scope, hrtime_key.into(), hrtime_func.into());
-    process_obj.set(scope, exit_key.into(), exit_func.into());
-    process_obj.set(scope, exit_code_key.into(), exit_code_value.into());
+    install_exit_code(scope, process_obj);
     process_obj.set(scope, next_tick_key.into(), next_tick_func.into());
     process_obj.set(scope, features_key.into(), features_obj.into());
     process_obj.set(scope, is_amber_key.into(), is_amber_value.into());
