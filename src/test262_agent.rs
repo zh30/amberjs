@@ -279,6 +279,7 @@ fn run_agent_thread(
 
     let params = v8::CreateParams::default().allow_atomics_wait(true);
     let mut isolate = v8::Isolate::new(params);
+    crate::heap_limit::install_handlers(&mut isolate);
     isolate.set_allow_atomics_wait(true);
 
     {

@@ -74,7 +74,7 @@ amber run --seed 42 --freeze-time 2026-01-01T00:00:00Z agent.js
 amber run --timeout 5000 --max-memory 256 tool.js
 ```
 
-`--timeout` stops a script after that many milliseconds. `--max-memory` caps the isolate heap in megabytes.
+`--timeout` stops a script after that many milliseconds. `--max-memory` caps the JavaScript heap of each isolate in megabytes, and the process exits with an error at the limit. It does not count memory outside the V8 heap, such as `ArrayBuffer` contents, and child processes do not inherit it.
 
 ## What this is not
 

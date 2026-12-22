@@ -4742,27 +4742,13 @@ impl MinimalRuntime {
         })
     }
 
-    /// Create runtime with custom max heap memory limit in megabytes
+    /// Create a runtime whose heap is limited to `max_memory_mb` megabytes.
+    ///
+    /// The limit is process-wide and fixed when V8 starts, so this fails if V8
+    /// is already running with a different limit. See [`crate::heap_limit`].
     pub fn with_memory_limit(max_memory_mb: usize) -> Result<Self> {
-        crate::initialize_v8()?;
-        let initial = (16 * 1024 * 1024).min(max_memory_mb * 1024 * 1024);
-        let maximum = max_memory_mb * 1024 * 1024;
-        let create_params = Self::isolate_create_params(initial, maximum);
-        let mut isolate = v8::Isolate::new(create_params);
-        Self::configure_isolate(&mut isolate);
-        Ok(Self {
-            isolate,
-            context: None,
-            apis_initialized: false,
-            extended_apis_initialized: false,
-            process_argv: Self::default_process_argv(),
-            main_module_dir: Self::default_main_module_dir(),
-            main_module_filename: Self::default_main_module_filename(),
-            esm_module_cache: HashMap::new(),
-            esm_module_cache_fingerprints: HashMap::new(),
-            timer_drain_limit_ms: Self::DEFAULT_TIMER_DRAIN_LIMIT_MS,
-            http_server_keep_alive: false,
-        })
+        crate::heap_limit::set_max_heap_mb(max_memory_mb)?;
+        Self::new()
     }
 
     /// Get a thread-safe IsolateHandle for execution termination (watchdog timer)
@@ -4846,6 +4832,7 @@ impl MinimalRuntime {
     }
 
     fn configure_isolate(isolate: &mut v8::OwnedIsolate) {
+        crate::heap_limit::install_handlers(isolate);
         // v0.3.270: 设置显式微任务策略。Explicit 模式下，V8 只在调用
         // perform_microtask_checkpoint 时执行微任务，确保 nextTick 回调在 Promise
         // microtasks 之前执行。
