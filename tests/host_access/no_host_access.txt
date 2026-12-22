@@ -304,7 +304,15 @@ process.memoryUsage
 process.nextTick
 process.off
 process.on
-process.removeListener
+process.emit
+process.eventNames
+process.listenerCount
+process.listeners
+process.once
+process.prependListener
+process.prependOnceListener
+process.rawListeners
+process.removeAllListeners
 process.setMaxListeners
 process.stderr.write
 process.stdin.__startReadable
