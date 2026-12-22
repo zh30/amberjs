@@ -234,4 +234,4 @@ v1.16.0 预编译包当前覆盖：
 - Linux aarch64 (`amber-v<ver>-aarch64-unknown-linux-gnu.tar.gz`)
 - Windows x64 (`amber-v<ver>-x86_64-pc-windows-msvc.zip`)
 
-Homebrew `Formula/amber.rb` SHA256 由 GitHub Release job 从上述 tar.gz 回写。容器镜像 `ghcr.io/zh30/amberjs` 仅为 linux/amd64。
+目前还不能通过 Homebrew、winget 或 npm 安装：`Formula/amber.rb` 的 SHA256 仍是占位值，tap 中也没有该公式。容器镜像 `ghcr.io/zh30/amberjs` 仅为 linux/amd64。

@@ -32,14 +32,13 @@ await socket.opened;
 ## Install
 
 ```bash
-curl -fsSL https://amber.zhanghe.dev/install.sh | sh
-brew install zh30/tap/amber
+curl -fsSL https://get.amberjs.com/install.sh | sh
 ```
 
 Windows:
 
 ```powershell
-irm https://amber.zhanghe.dev/install.ps1 | iex
+irm https://get.amberjs.com/install.ps1 | iex
 ```
 
 ---
@@ -48,4 +47,4 @@ irm https://amber.zhanghe.dev/install.ps1 | iex
 
 v1.9.0 is additive. v1.8.0 `amber:bus`, `amber:grammar`, and `amber:checkpoint` APIs are unchanged.
 
-Live GitHub Release assets, GHCR images, and Homebrew bottle hashes appear after the `v1.9.0` tag is pushed.
+Live GitHub Release assets and GHCR images appear after the `v1.9.0` tag is pushed.

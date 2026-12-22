@@ -65,6 +65,9 @@ jobs:
       - name: Run tests
         run: cargo test
 
+      - name: Manifest version consistency
+        run: cargo test --test version_consistency_tests
+
       - name: Feature matrix (compile-only)
         run: |
           set -e

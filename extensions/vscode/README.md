@@ -55,23 +55,19 @@ The extension is unlisted; install the `.vsix` locally. Marketplace publishing i
 ## Setup
 
 ### 1. Install Amber Runtime
-Ensure the `amber` binary is on your PATH. GitHub Release asset names match `.github/workflows/release-assets.yml`:
+Ensure the `amber` binary is on your PATH.
 
 ```bash
-# macOS Apple Silicon
-curl -fsSL https://github.com/zh30/amberjs/releases/download/v1.9.1/amber-v1.9.1-aarch64-apple-darwin.tar.gz | tar -xz
-# macOS Intel
-curl -fsSL https://github.com/zh30/amberjs/releases/download/v1.9.1/amber-v1.9.1-x86_64-apple-darwin.tar.gz | tar -xz
-# Linux x64
-curl -fsSL https://github.com/zh30/amberjs/releases/download/v1.9.1/amber-v1.9.1-x86_64-unknown-linux-gnu.tar.gz | tar -xz
-# Linux arm64
-curl -fsSL https://github.com/zh30/amberjs/releases/download/v1.9.1/amber-v1.9.1-aarch64-unknown-linux-gnu.tar.gz | tar -xz
-# Windows x64
-# amber-v1.9.1-x86_64-pc-windows-msvc.zip  (see install.ps1)
-
-curl -fsSL https://amber.zhanghe.dev/install.sh | sh
-brew install zh30/tap/amber
+# macOS / Linux
+curl -fsSL https://get.amberjs.com/install.sh | sh
 ```
+
+```powershell
+# Windows
+irm https://get.amberjs.com/install.ps1 | iex
+```
+
+Archives for each platform are on [GitHub Releases](https://github.com/zh30/amberjs/releases).
 
 ### 2. Configure Extension
 1. Open Settings (`Ctrl+,`)

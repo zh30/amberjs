@@ -839,7 +839,7 @@ dependencies = [
 
 [[package]]
 name = "zed-amberjs"
-version = "1.9.1"
+version = "1.17.0"
 dependencies = [
  "tempfile",
  "zed_extension_api",

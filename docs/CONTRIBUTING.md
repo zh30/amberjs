@@ -590,6 +590,7 @@ pub fn execute_string(&self, code: &str) -> Result<Value> {
    - 修订号：向后兼容的问题修正
 
 2. **发布检查清单**:
+   - [ ] 所有清单版本与根 `Cargo.toml` 一致（`cargo test --test version_consistency_tests`）
    - [ ] 所有测试通过
    - [ ] 文档更新
    - [ ] 性能基准测试通过

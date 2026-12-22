@@ -7,7 +7,7 @@ documents behavior from the current CLI in `src/main.rs`. See
 ## Install a release
 
 ```bash
-curl -fsSL https://amber.zhanghe.dev/install.sh | sh
+curl -fsSL https://get.amberjs.com/install.sh | sh
 amber --version
 amber eval "1 + 1"
 ```
@@ -15,7 +15,7 @@ amber eval "1 + 1"
 Windows (PowerShell):
 
 ```powershell
-irm https://amber.zhanghe.dev/install.ps1 | iex
+irm https://get.amberjs.com/install.ps1 | iex
 ```
 
 ## Build from source

@@ -314,7 +314,7 @@ Optimization sprint notes (2026-09-10 v1.9.1):
 - N-API Experimental host (`process.dlopen` → `napi_register_module_v1` / `napi_module_register`): broad V8-backed surface exercised by compiled C addons (`tests/napi_full_tests.rs`). Not Prisma/sharp/better-sqlite3; gaps listed in the Experimental section above.
 - TypeScript thrown stacks map to `.ts` lines; `amber test --parallel` runs file-level workers; `amber test --coverage` is execution coverage.
 - rustc pinned to 1.97.1; CI feature matrix is `benchmarks` + `observability` (empty `ai` feature is not in the matrix). `cargo-audit` is fail-closed; `cargo deny` checks advisories/licenses.
-- GHCR images are linux/amd64 only. Homebrew SHA256 is rewritten from Release archives (macOS entries are not verified in CI while macOS CI is disabled (runner quota); the updater leaves them untouched when no macOS archive exists). Winget manifest URL uses the Windows zip name.
+- GHCR images are linux/amd64 only. Homebrew, winget, and npm are not install channels yet (details in the Experimental GHCR entry).
 
 v1.9.0 notes (kept for history):
 
@@ -466,7 +466,7 @@ Current experimental scope:
 - V8 snapshot behavior beyond the tested `amber snapshot [build|status|clean]` smoke, plus benchmarking helpers, performance reporting, memory/fallback/error support modules, and ecosystem-lite helpers beyond the behaviors covered by current tests.
 - Optional Cargo features (see **Cargo Features**): `benchmarks` is in the CI compile matrix. `observability` is also matrix-checked but currently enables optional deps only — `src/observability` / `monitor` remain commented out in `src/lib.rs` and do not rustc. `cloudnative`, `enterprise`, and `multilang` exist in `Cargo.toml` but are not CI-gated (they may not compile). Empty `ai` and `verbose_logging` gate no product modules (`ai` does not enable `src/ai*`; default `amber:ai` compiles without it; `verbose_logging` only toggles a few `eprintln!` paths in testing helpers). The optional `tch` feature is not in this tree.
 - Workspace path crates `amber_transpile` and `amber_sandbox` are published for crates.io release order (`amber_transpile` → `amber_sandbox` → `amberjs`) but are **not** `use`d by the default `amber` binary today. Live TypeScript transpile and permission-broker sandbox live under `src/typescript/` and `src/sandbox/`. Do not claim these crates as wired runtime APIs.
-- GHCR: `ghcr.io/zh30/amberjs` is linux/amd64 only. Homebrew `Formula/amber.rb` hashes are filled by the Release job (macOS hashes not verified in CI while macOS CI is disabled (runner quota)). Winget manifest is in-repo only (not submitted to microsoft/winget-pkgs). V8 is the `v8` crate `152.2.0` (Cargo dependency alias `rusty_v8`); the 0.22 upgrade shipped in v1.10.0.
+- GHCR: `ghcr.io/zh30/amberjs` is linux/amd64 only. Homebrew, winget, and npm are **not install channels yet**: `Formula/amber.rb` still has placeholder SHA256 values and is not in `zh30/homebrew-tap` (the Release job computes Linux hashes, but its write-back to `main` has not landed; macOS hashes are not produced while macOS CI is disabled (runner quota)), the winget manifest is in-repo only with a placeholder hash (not submitted to microsoft/winget-pkgs), and `amberjs` / `@amberjs/types` are not published to npm. V8 is the `v8` crate `152.2.0` (Cargo dependency alias `rusty_v8`); the 0.22 upgrade shipped in v1.10.0.
 
 Experimental capabilities may be useful for contributors. They are not stable user promises.
 

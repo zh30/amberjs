@@ -69,11 +69,7 @@ Windows (PowerShell):
 irm https://get.amberjs.com/install.ps1 | iex
 ```
 
-Homebrew (formula in this repo; SHA256 is rewritten on each GitHub Release):
-
-```sh
-brew install zh30/tap/amber
-```
+Homebrew, winget, and npm packages are not available yet.
 
 crates.io (each GitHub `v*` tag publishes via Release Assets + `CARGO_REGISTRY_TOKEN`; install the `amber` binary):
 

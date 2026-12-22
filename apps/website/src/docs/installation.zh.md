@@ -53,7 +53,7 @@ cargo build --release
 
 ## 其他渠道
 
-仓库中还有 Homebrew formula、GHCR 容器镜像（`ghcr.io/zh30/amberjs`，仅 linux/amd64）和 winget 清单。它们属于 **Experimental** 分发渠道，本手册暂不推荐。
+目前还不能通过 Homebrew、winget 或 npm 安装。GHCR 容器镜像（`ghcr.io/zh30/amberjs`，仅 linux/amd64）已发布，属于 **Experimental** 分发渠道，本手册暂不推荐。
 
 ## 验证安装
 

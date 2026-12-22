@@ -1,6 +1,6 @@
 {
   "name": "@amberjs/types",
-  "version": "1.16.0",
+  "version": "1.17.0",
   "description": "TypeScript type declarations for Amber JavaScript/TypeScript runtime",
   "types": "./amberjs.d.ts",
   "files": [
