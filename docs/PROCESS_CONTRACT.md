@@ -37,6 +37,14 @@ These are Stable Limits of the shipped implementation — **not** Non-goals fict
 - On **macOS**, `rss` comes from `ru_maxrss` (high-water mark), not necessarily the instantaneous current RSS.
 - If the OS path fails, `rss` may be `0`.
 
+## Exit status (Preview)
+
+Not part of the Stable slice, but pinned by `tests/process_uncaught_exit_code_tests.rs` against Node 22:
+
+- An exception that escapes a timer, `setImmediate`, `process.nextTick`, `queueMicrotask`, or a callback the event loop delivers (including an `EventEmitter` `'error'` with no listener) stops the script. stderr gets the position, source line, and stack, and the exit code is `1`, whatever `process.exitCode` says. `globalThis.onerror` returning `true` still marks it handled ([`ERROR_EVENT_CONTRACT.md`](ERROR_EVENT_CONTRACT.md)).
+- `process.exitCode` starts as `undefined` and sets the exit code of `amber run`, `amber eval`, and `amber compile` binaries. `process.exit()` without an argument uses it. Invalid values throw `ERR_INVALID_ARG_TYPE` / `ERR_OUT_OF_RANGE`.
+- Known gaps: `process.on('uncaughtException' | 'unhandledRejection' | 'exit' | 'beforeExit')` listeners do not run, and an unhandled Promise rejection exits `0` unless that Promise is the script's completion value. An exception thrown by an HTTP server request handler is logged and the server keeps running.
+
 ## Non-goals / still Preview
 
 Do **not** treat these as Stable under this contract (even when a property exists):

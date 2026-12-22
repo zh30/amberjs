@@ -36,6 +36,7 @@ pub mod tcp_async; // v0.3.71: Async TCP connection module
 pub mod timers; // v0.3.244: Timer API (setTimeout, setInterval, setImmediate)
 pub mod tls;
 pub mod tty;
+pub mod uncaught;
 pub mod url;
 pub mod util; // v0.3.277: Readline API (createInterface, Interface.question, etc.)
 pub mod vm;

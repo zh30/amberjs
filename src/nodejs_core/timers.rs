@@ -1067,8 +1067,7 @@ pub fn execute_timer_callback(scope: &mut v8::PinScope, timer_id: u64) -> bool {
             .map(|arg| v8::Local::new(scope, arg))
             .collect();
 
-        let undefined = v8::undefined(scope);
-        let result = callback.call(scope, undefined.into(), &args);
+        let completed = super::uncaught::call(scope, callback, &args);
 
         // Remove from metadata (for non-interval timers)
         let metadata = TIMER_METADATA.lock().unwrap();
@@ -1079,7 +1078,7 @@ pub fn execute_timer_callback(scope: &mut v8::PinScope, timer_id: u64) -> bool {
             }
         }
 
-        result.is_some()
+        completed
     } else {
         false
     }
@@ -1167,8 +1166,7 @@ pub fn execute_immediate_callbacks(scope: &mut v8::PinScope) {
             .map(|arg| v8::Local::new(scope, arg))
             .collect();
 
-        let undefined = v8::undefined(scope);
-        let _ = callback.call(scope, undefined.into(), &args);
+        super::uncaught::call(scope, callback, &args);
 
         // Remove from metadata
         remove_timer_metadata(timer_id);

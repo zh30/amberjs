@@ -50,7 +50,7 @@ fn active_source_map_url<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Loc
     })
 }
 
-fn apply_active_source_map(stack: &str) -> String {
+pub(crate) fn apply_active_source_map(stack: &str) -> String {
     ACTIVE_SOURCE_MAP.with(|slot| match slot.borrow().as_deref() {
         Some(map) => remap_stack_with_source_map(stack, map),
         None => stack.to_string(),
@@ -179,6 +179,7 @@ use crate::nodejs_core::timers::{
     has_pending_immediates, mark_immediate_callbacks_deferred, setup_timers_api,
     unmark_immediate_callbacks_deferred,
 };
+use crate::nodejs_core::uncaught;
 // v0.3.261: Import process module for nextTick support
 use crate::nodejs_core::process::{execute_next_tick_callbacks, has_pending_next_ticks};
 // v0.3.275: Import performance API
@@ -1486,6 +1487,7 @@ fn value_to_string_after_microtasks<'s>(
         crate::nodejs_core::net::pump_pending_socket_events_in_scope(scope, &context);
         execute_next_tick_callbacks(scope);
         scope.perform_microtask_checkpoint();
+        uncaught::check(scope)?;
 
         match promise.state() {
             v8::PromiseState::Fulfilled => {
@@ -4675,6 +4677,7 @@ impl MinimalRuntime {
         isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
         isolate.set_host_import_module_dynamically_callback(Self::esm_dynamic_import_callback);
         isolate.set_promise_reject_callback(promise_reject_callback);
+        isolate.add_message_listener(uncaught::message_listener);
         // Mirror CreateParams: V8 Agent [[CanBlock]] / AgentCanSuspend for test262.
         isolate.set_allow_atomics_wait(test262_allow_atomics_wait());
     }
@@ -5492,6 +5495,9 @@ impl MinimalRuntime {
             // after this loop / in the main event loop).
             Self::flush_pending_dynamic_imports(scope);
             scope.perform_microtask_checkpoint();
+            if uncaught::is_pending() {
+                return Err("uncaught exception".to_string());
+            }
             match promise.state() {
                 v8::PromiseState::Fulfilled => return Ok(()),
                 v8::PromiseState::Rejected => {
@@ -9044,6 +9050,7 @@ impl MinimalRuntime {
 
         // Use TryCatch for proper error handling
         v8::tc_scope!(let scope, scope);
+        let _user_code = uncaught::UserCodeGuard::enter();
 
         // Compile and run the user's code exactly once. The returned value below
         // is the V8 completion value from this execution.
@@ -9058,6 +9065,7 @@ impl MinimalRuntime {
             ) {
                 Ok(result) => result,
                 Err(error_message) => {
+                    uncaught::check(scope)?;
                     if scope.has_caught() {
                         let exception = scope.exception().unwrap_or_else(|| {
                             v8::String::new(scope, "Unknown module error")
@@ -9246,6 +9254,10 @@ impl MinimalRuntime {
             // Evaluating / mid-TLA (script-mode hosts never hit execute_esm_module).
             Self::flush_pending_dynamic_imports(scope);
             scope.perform_microtask_checkpoint();
+            uncaught::check(scope)?;
+            // Anything caught from here on escaped a callback the pumps below
+            // delivered (net, child_process, stdin, ...).
+            scope.reset();
             crate::nodejs_core::http::pump_pending_http_requests_in_scope(scope, &context);
             crate::nodejs_core::net::pump_pending_net_connections_in_scope(scope, &context);
             crate::nodejs_core::net::pump_pending_socket_events_in_scope(scope, &context);
@@ -9267,6 +9279,9 @@ impl MinimalRuntime {
                 execute_next_tick_callbacks(scope);
                 scope.perform_microtask_checkpoint();
             }
+
+            uncaught::settle(scope);
+            uncaught::check(scope)?;
 
             let has_initial_pending_work = {
                 let timer_manager = crate::event_loop::get_async_timer_manager();
@@ -9391,6 +9406,9 @@ impl MinimalRuntime {
                 iterations_without_progress += 1;
             }
 
+            uncaught::settle(scope);
+            uncaught::check(scope)?;
+
             // v0.3.261: Only yield if no immediate work has arrived, avoiding unnecessary 5ms delay
             let has_immediate_work = {
                 crate::nodejs_core::timers::has_fired_timers_for_current_thread()
@@ -9410,6 +9428,8 @@ impl MinimalRuntime {
             scope.perform_microtask_checkpoint();
             Self::flush_pending_dynamic_imports(scope);
             scope.perform_microtask_checkpoint();
+            uncaught::check(scope)?;
+            scope.reset();
 
             // Deliver async child_process callbacks completed on host threads.
             if crate::nodejs_core::child_process::pump_pending_child_process_jobs(scope) > 0 {
@@ -9455,6 +9475,8 @@ impl MinimalRuntime {
             // the loop evaluates whether work remains.
             execute_next_tick_callbacks(scope);
             scope.perform_microtask_checkpoint();
+            uncaught::settle(scope);
+            uncaught::check(scope)?;
 
             // The check phase above runs setImmediate callbacks inside the loop,
             // so a pending immediate is never stuck behind a later timer.
@@ -9541,6 +9563,7 @@ impl MinimalRuntime {
                 break;
             }
         }
+        uncaught::check(scope)?;
 
         // CLI `amber run` keeps the process alive while HTTP servers listen.
         // Tests leave `http_server_keep_alive` false so listen() returns.
@@ -9593,6 +9616,8 @@ impl MinimalRuntime {
                     scope.perform_microtask_checkpoint();
                     (p + net_p + sock_p + fs_watch_p + stdin_p, websocket_events)
                 };
+                uncaught::settle(scope);
+                uncaught::check(scope)?;
 
                 let listening = crate::nodejs_core::http::has_listening_http_servers()
                     || crate::nodejs_core::net::has_listening_net_servers()

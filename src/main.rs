@@ -712,6 +712,25 @@ fn finalize_agent_os_sandbox(options: &PermissionCliOptions, file: &Path) -> Res
     finalize_os_sandbox(options, &refs)
 }
 
+/// Print a failed script run and exit 1. An uncaught exception already carries
+/// its complete report.
+fn script_cli_fail(err: &anyhow::Error) -> ! {
+    if err.is::<amberjs::nodejs_core::uncaught::UncaughtException>() {
+        eprintln!("{err}");
+    } else {
+        eprintln!("Error: {err}");
+    }
+    std::process::exit(1);
+}
+
+/// Exit with `process.exitCode` when the script set a non-zero one.
+fn exit_with_script_code() {
+    let code = amberjs::nodejs_core::process::get_exit_code();
+    if code != 0 {
+        std::process::exit(code);
+    }
+}
+
 fn export_tools_cli_fail(err: impl std::fmt::Display) -> ! {
     let msg = err.to_string();
     if msg.contains(amberjs::agent::EXPORT_TOOLS_ERROR_PREFIX) {
@@ -4808,9 +4827,13 @@ fn run_standalone_payload(standalone_script: &str) -> Result<()> {
     argv.extend(std::env::args().skip(1));
     runtime.set_process_argv(argv);
     if let Err(err) = runtime.execute_code(standalone_script) {
+        if err.is::<amberjs::nodejs_core::uncaught::UncaughtException>() {
+            script_cli_fail(&err);
+        }
         eprintln!("error: amber standalone: {err}");
         std::process::exit(1);
     }
+    exit_with_script_code();
     Ok(())
 }
 
@@ -5105,15 +5128,13 @@ fn main() -> Result<()> {
                                 println!("{trimmed}");
                             }
                         }
-                        Err(e) => {
-                            eprintln!("Error: {}", e);
-                            std::process::exit(1);
-                        }
+                        Err(e) => script_cli_fail(&e),
                     }
 
                     for handle in worker_handles {
                         let _ = handle.join();
                     }
+                    exit_with_script_code();
                     return Ok(());
                 }
 
@@ -5215,10 +5236,10 @@ fn main() -> Result<()> {
                                 std::process::exit(1);
                             }
                         }
-                        eprintln!("Error: {}", err_str);
-                        std::process::exit(1);
+                        script_cli_fail(&e);
                     }
                 }
+                exit_with_script_code();
             }
             return Ok(());
         }
@@ -5258,10 +5279,10 @@ fn main() -> Result<()> {
                 }
                 Err(e) => {
                     startup_mark(startup_t0, "script_executed");
-                    eprintln!("Error: {}", e);
-                    std::process::exit(1);
+                    script_cli_fail(&e);
                 }
             }
+            exit_with_script_code();
             return Ok(());
         }
         Some(Command::Version) => {
