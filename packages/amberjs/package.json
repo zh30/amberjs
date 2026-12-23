@@ -1,5 +1,5 @@
 {
-  "name": "amberjs",
+  "name": "@amber-runtime/cli",
   "version": "1.18.0",
   "files": [
     "index.js",

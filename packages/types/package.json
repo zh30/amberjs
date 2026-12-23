@@ -1,5 +1,5 @@
 {
-  "name": "@amberjs/types",
+  "name": "@amber-runtime/types",
   "version": "1.18.0",
   "description": "TypeScript type declarations for Amber JavaScript/TypeScript runtime",
   "types": "./amberjs.d.ts",
