@@ -11,6 +11,10 @@
     "type": "git",
     "url": "https://github.com/zh30/amberjs.git"
   },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "homepage": "https://amberjs.com",
   "keywords": [
     "amber",
