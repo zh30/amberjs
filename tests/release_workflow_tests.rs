@@ -586,6 +586,15 @@ fn windows_smoke_openssl_does_not_use_chocolatey() {
         smoke.contains("cargo build --release"),
         "Windows Smoke must still build the release binary"
     );
+    assert!(
+        smoke.contains("CARGO_PROFILE_RELEASE_LTO: thin")
+            && smoke.contains("CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 8"),
+        "Windows Smoke must override fat LTO for CI speed without changing Cargo.toml"
+    );
+    assert!(
+        smoke.contains("Swatinem/rust-cache@v2"),
+        "Windows Smoke must use rust-cache for registry/target restores"
+    );
 
     let script = fs::read_to_string(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/windows_openssl_env.ps1"),
@@ -612,13 +621,20 @@ fn windows_smoke_openssl_does_not_use_chocolatey() {
 
     let release = release_assets_yaml();
     assert!(
-        release.contains("vcpkg install openssl:x64-windows-static-md"),
-        "Release Assets must keep installing Windows OpenSSL with vcpkg"
+        release.contains("Cache vcpkg OpenSSL (Windows)"),
+        "Release Assets must cache vcpkg OpenSSL on Windows"
     );
     assert!(
-        release.contains("./scripts/windows_openssl_env.ps1")
-            && !release.contains("windows_openssl_env.ps1 -Mode install"),
-        "Release Assets must keep the default configure mode"
+        release.contains("./scripts/windows_openssl_env.ps1 -Mode install"),
+        "Release Assets must install Windows OpenSSL through the shared script (vcpkg fallback inside)"
+    );
+    assert!(
+        release.contains("Configure OpenSSL env (Windows)")
+            && release.lines().any(|line| {
+                line.contains("./scripts/windows_openssl_env.ps1")
+                    && !line.contains("-Mode install")
+            }),
+        "Release Assets must still run the default configure step after install"
     );
     assert!(
         release.contains("tags: [\"v*\"]") && release.contains("workflow_dispatch:"),
