@@ -12,14 +12,14 @@ fi
 user=$(npm whoami)
 echo "Logged in as: $user"
 
-echo "\n--- 1. Publishing @amberjs/types ---"
+echo "\n--- 1. Publishing @amber-runtime/types ---"
 cd packages/types
-npm publish --access public || echo "@amberjs/types publish failed or already published"
+npm publish --access public || echo "@amber-runtime/types publish failed or already published"
 cd ../..
 
-echo "\n--- 2. Publishing amberjs ---"
+echo "\n--- 2. Publishing @amber-runtime/cli ---"
 cd packages/amberjs
-npm publish --access public || echo "amberjs publish failed or already published"
+npm publish --access public || echo "@amber-runtime/cli publish failed or already published"
 cd ../..
 
 echo "\n✅ NPM publishing finished!"

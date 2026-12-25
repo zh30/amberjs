@@ -452,3 +452,68 @@ jobs:
           publish_one amber_transpile
           publish_one amber_sandbox
           publish_one amberjs
+
+      # npm Trusted Publishing (OIDC): configure each package on npmjs.com — no NPM_TOKEN.
+      - name: Sync npm package versions
+        run: |
+          set -euo pipefail
+          export NPM_VERSION="${RELEASE_TAG#v}"
+          node <<'NODE'
+          const fs = require("fs");
+          const version = process.env.NPM_VERSION;
+          for (const rel of ["packages/types/package.json", "packages/amberjs/package.json"]) {
+            const pkg = JSON.parse(fs.readFileSync(rel, "utf8"));
+            if (pkg.version !== version) {
+              pkg.version = version;
+              fs.writeFileSync(rel, JSON.stringify(pkg, null, 2) + "\n");
+              console.log(`sync ${rel} -> ${version}`);
+            }
+          }
+          const index = "packages/amberjs/index.js";
+          let body = fs.readFileSync(index, "utf8");
+          const next = body.replace(/version: '[^']+'/, `version: '${version}'`);
+          if (next !== body) {
+            fs.writeFileSync(index, next);
+            console.log(`sync ${index} -> ${version}`);
+          }
+          NODE
+
+      - name: Setup Node.js for npm
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: https://registry.npmjs.org
+
+      - name: Publish to npm
+        run: |
+          set -euo pipefail
+          publish_one() {
+            local dir="$1"
+            local attempt
+            for attempt in 1 2 3 4 5; do
+              local log
+              log="$(mktemp)"
+              set +e
+              (cd "$dir" && npm publish --access public --provenance) 2>&1 | tee "$log"
+              local status="${PIPESTATUS[0]}"
+              set -e
+              if [ "$status" -eq 0 ]; then
+                return 0
+              fi
+              if grep -qiE 'cannot publish over the previously published|you cannot publish over' "$log"; then
+                echo "skip $dir (already on npm)"
+                return 0
+              fi
+              if grep -qiE 'E429|E503|E502|timed out|timeout|try again' "$log"; then
+                echo "retry $dir (attempt ${attempt})"
+                sleep $((attempt * 15))
+                continue
+              fi
+              echo "::error::npm publish in $dir failed"
+              return 1
+            done
+            echo "::error::npm publish in $dir failed after retries"
+            return 1
+          }
+          publish_one packages/types
+          publish_one packages/amberjs
