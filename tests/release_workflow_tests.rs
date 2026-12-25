@@ -1220,12 +1220,14 @@ fn npm_trusted_publishing_uses_npm_11_and_oidc_not_npm_token() {
         npm.contains("(cd \"$dir\" && npm publish)"),
         "provenance comes from publishConfig; do not require redundant CLI flags"
     );
-    let types =
-        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("packages/types/package.json"))
-            .unwrap();
-    let cli =
-        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("packages/amberjs/package.json"))
-            .unwrap();
+    let types = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("packages/types/package.json"),
+    )
+    .unwrap();
+    let cli = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("packages/amberjs/package.json"),
+    )
+    .unwrap();
     for pkg in [&types, &cli] {
         assert!(
             pkg.contains("\"url\": \"https://github.com/zh30/amberjs.git\""),
