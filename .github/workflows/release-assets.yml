@@ -12,7 +12,7 @@ name: Release Assets
 # Homebrew write-back. It only changes *how* they are built:
 #   - thin LTO + 8 codegen-units (CI env only; Cargo.toml fat LTO is unchanged)
 #   - cache cargo registry/git, never `target/`
-#   - vcpkg OpenSSL on Windows instead of chocolatey
+#   - vcpkg OpenSSL on Windows instead of chocolatey (installed/ + binary cache)
 #   - lld on Linux
 #   - x86_64 macOS is cross-compiled on macos-latest (ARM), avoiding macos-15-intel
 #   - macOS installs openssl@3 via brew; the Intel target also builds a static
@@ -99,16 +99,25 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq lld
 
+      # vcpkg compile of openssl:x64-windows-static-md is ~4–6 min cold on
+      # windows-latest. Bump the key suffix when the triplet or port revision
+      # must be rebuilt from scratch.
+      - name: Cache vcpkg OpenSSL (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.VCPKG_INSTALLATION_ROOT }}\installed
+            ${{ env.VCPKG_INSTALLATION_ROOT }}\packages
+            ${{ github.workspace }}\.vcpkg-bincache
+          key: ${{ runner.os }}-vcpkg-openssl-static-md-v1
+
       - name: Install OpenSSL (Windows, vcpkg)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          if (-not $env:VCPKG_INSTALLATION_ROOT) {
-            throw "VCPKG_INSTALLATION_ROOT is not set on this runner"
-          }
-          vcpkg install openssl:x64-windows-static-md
-          echo "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" >> $env:GITHUB_ENV
+        env:
+          VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-bincache
+        run: ./scripts/windows_openssl_env.ps1 -Mode install
 
       - name: Configure OpenSSL env (Windows)
         if: runner.os == 'Windows'
