@@ -1181,6 +1181,77 @@ fn homebrew_updater_tolerates_missing_macos_archives_while_macos_ci_is_disabled(
 }
 
 #[test]
+fn npm_trusted_publishing_uses_npm_11_and_oidc_not_npm_token() {
+    let yaml = release_assets_yaml();
+    let npm = yaml
+        .split("Publish to npm")
+        .nth(1)
+        .expect("npm publish step")
+        .split("\n  republish-npm:")
+        .next()
+        .expect("publish-release npm block");
+    assert!(
+        yaml.contains("package-manager-cache: false"),
+        "setup-node must disable package-manager-cache per npm Trusted Publishing docs"
+    );
+    assert!(
+        yaml.contains("actions/setup-node@v7"),
+        "npm publish must use setup-node v7"
+    );
+    assert!(
+        yaml.contains("Upgrade npm for Trusted Publishing")
+            && yaml.contains("npm install -g npm@11.5.1")
+            && yaml.contains("npm --version"),
+        "release must upgrade npm and log npm --version before publish"
+    );
+    assert!(
+        yaml.contains("id-token: write"),
+        "workflow/job must grant id-token: write for OIDC"
+    );
+    assert!(
+        npm.contains("unset NODE_AUTH_TOKEN NPM_TOKEN"),
+        "publish must drop token env so OIDC is used, not a stale NPM_TOKEN secret"
+    );
+    assert!(
+        !yaml.contains("secrets.NPM_TOKEN"),
+        "release-assets must not reference secrets.NPM_TOKEN"
+    );
+    assert!(
+        npm.contains("(cd \"$dir\" && npm publish)"),
+        "provenance comes from publishConfig; do not require redundant CLI flags"
+    );
+    let types =
+        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("packages/types/package.json"))
+            .unwrap();
+    let cli =
+        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("packages/amberjs/package.json"))
+            .unwrap();
+    for pkg in [&types, &cli] {
+        assert!(
+            pkg.contains("\"url\": \"https://github.com/zh30/amberjs.git\""),
+            "npm repository.url must match the GitHub repo"
+        );
+        assert!(
+            pkg.contains("\"provenance\": true"),
+            "publishConfig.provenance must be set"
+        );
+    }
+}
+
+#[test]
+fn workflow_dispatch_can_republish_npm_only() {
+    let yaml = release_assets_yaml();
+    assert!(
+        yaml.contains("republish_npm_only:"),
+        "workflow_dispatch must expose npm-only republish"
+    );
+    assert!(
+        yaml.contains("name: Republish npm only"),
+        "dedicated job must run npm publish without full release"
+    );
+}
+
+#[test]
 fn winget_manifest_installer_url_uses_windows_zip() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("manifests/winget/zh30.amber.yaml");
     let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));

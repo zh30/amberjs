@@ -28,6 +28,11 @@ on:
         description: Git tag to build and attach
         required: true
         type: string
+      republish_npm_only:
+        description: Only sync versions and publish npm (skip binaries and GitHub Release)
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -49,7 +54,7 @@ env:
 jobs:
   build-assets:
     name: Build Asset (${{ matrix.target }})
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && !(github.event_name == 'workflow_dispatch' && inputs.republish_npm_only)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
@@ -258,10 +263,14 @@ jobs:
 
   publish-release:
     name: GitHub Release
-    if: ${{ always() && !cancelled() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
+    if: ${{ always() && !cancelled() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && !(github.event_name == 'workflow_dispatch' && inputs.republish_npm_only) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     needs: build-assets
+    permissions:
+      contents: write
+      id-token: write
+      packages: write
     env:
       CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
     steps:
@@ -463,6 +472,7 @@ jobs:
           publish_one amberjs
 
       # npm Trusted Publishing (OIDC): configure each package on npmjs.com — no NPM_TOKEN.
+      # Requires npm CLI 11.5.1+ (install below); Node 22 ships npm 10.x.
       - name: Sync npm package versions
         run: |
           set -euo pipefail
@@ -488,14 +498,27 @@ jobs:
           NODE
 
       - name: Setup Node.js for npm
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           registry-url: https://registry.npmjs.org
+          package-manager-cache: false
 
-      - name: Publish to npm
+      - name: Upgrade npm for Trusted Publishing
         run: |
           set -euo pipefail
+          npm install -g npm@11.5.1
+          node --version
+          npm --version
+
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ""
+          NPM_TOKEN: ""
+        run: |
+          set -euo pipefail
+          # OIDC only: a stale NPM_TOKEN / NODE_AUTH_TOKEN from setup-node or repo secrets breaks scoped publish.
+          unset NODE_AUTH_TOKEN NPM_TOKEN || true
           publish_one() {
             local dir="$1"
             local attempt
@@ -503,7 +526,97 @@ jobs:
               local log
               log="$(mktemp)"
               set +e
-              (cd "$dir" && npm publish --access public --provenance) 2>&1 | tee "$log"
+              (cd "$dir" && npm publish) 2>&1 | tee "$log"
+              local status="${PIPESTATUS[0]}"
+              set -e
+              if [ "$status" -eq 0 ]; then
+                return 0
+              fi
+              if grep -qiE 'cannot publish over the previously published|you cannot publish over' "$log"; then
+                echo "skip $dir (already on npm)"
+                return 0
+              fi
+              if grep -qiE 'E429|E503|E502|timed out|timeout|try again' "$log"; then
+                echo "retry $dir (attempt ${attempt})"
+                sleep $((attempt * 15))
+                continue
+              fi
+              echo "::error::npm publish in $dir failed"
+              return 1
+            done
+            echo "::error::npm publish in $dir failed after retries"
+            return 1
+          }
+          publish_one packages/types
+          publish_one packages/amberjs
+
+  republish-npm:
+    name: Republish npm only
+    if: github.event_name == 'workflow_dispatch' && inputs.republish_npm_only
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      - name: Sync npm package versions
+        run: |
+          set -euo pipefail
+          export NPM_VERSION="${RELEASE_TAG#v}"
+          node <<'NODE'
+          const fs = require("fs");
+          const version = process.env.NPM_VERSION;
+          for (const rel of ["packages/types/package.json", "packages/amberjs/package.json"]) {
+            const pkg = JSON.parse(fs.readFileSync(rel, "utf8"));
+            if (pkg.version !== version) {
+              pkg.version = version;
+              fs.writeFileSync(rel, JSON.stringify(pkg, null, 2) + "\n");
+              console.log(`sync ${rel} -> ${version}`);
+            }
+          }
+          const index = "packages/amberjs/index.js";
+          let body = fs.readFileSync(index, "utf8");
+          const next = body.replace(/version: '[^']+'/, `version: '${version}'`);
+          if (next !== body) {
+            fs.writeFileSync(index, next);
+            console.log(`sync ${index} -> ${version}`);
+          }
+          NODE
+
+      - name: Setup Node.js for npm
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Upgrade npm for Trusted Publishing
+        run: |
+          set -euo pipefail
+          npm install -g npm@11.5.1
+          node --version
+          npm --version
+
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ""
+          NPM_TOKEN: ""
+        run: |
+          set -euo pipefail
+          unset NODE_AUTH_TOKEN NPM_TOKEN || true
+          publish_one() {
+            local dir="$1"
+            local attempt
+            for attempt in 1 2 3 4 5; do
+              local log
+              log="$(mktemp)"
+              set +e
+              (cd "$dir" && npm publish) 2>&1 | tee "$log"
               local status="${PIPESTATUS[0]}"
               set -e
               if [ "$status" -eq 0 ]; then
