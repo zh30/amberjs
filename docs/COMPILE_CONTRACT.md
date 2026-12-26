@@ -159,4 +159,4 @@ Windows:
 ./scripts/sea_compile_smoke.ps1 -Amber .\target\release\amber.exe
 ```
 
-CI runs `compile_contract_tests` as an explicit step, and runs the smoke script on the Linux, macOS, and Windows release binaries. The macOS leg is not verified in CI while macOS CI is disabled (runner quota).
+CI runs `compile_contract_tests` as an explicit step, and runs the smoke script on the Linux, macOS, and Windows release binaries. The macOS leg runs on the self-hosted Apple Silicon runner (`amber-macos`), not on a GitHub-hosted macOS runner.

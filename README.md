@@ -53,7 +53,7 @@ The only user-facing capability map is [Current Scope](docs/CURRENT_SCOPE.md). H
 
 ## Install
 
-Prebuilt archives: macOS (arm64, x64), Linux gnu (x64, arm64), Windows (x64 zip). macOS archives are not currently built or verified in CI (macOS CI temporarily disabled: runner quota).
+Prebuilt archives: macOS (arm64, x64), Linux gnu (x64, arm64), Windows (x64 zip). macOS archives are built on a self-hosted Apple Silicon runner when a release tag is pushed and that machine is online.
 
 ```sh
 # macOS / Linux

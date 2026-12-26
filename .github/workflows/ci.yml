@@ -324,20 +324,35 @@ jobs:
         run: cargo package --locked --list
 
   release-build:
-    name: Release Build (${{ matrix.os }})
-    timeout-minutes: 60
-    runs-on: ${{ matrix.os }}
+    name: Release Build (${{ matrix.label }})
+    timeout-minutes: ${{ matrix.timeout }}
+    runs-on: ${{ fromJSON(matrix.os) }}
+    # Fork pull requests are skipped. A fork can still edit this file and ask
+    # for the runner; scripts/actions-runner/reject-untrusted-job.sh refuses
+    # that job on the machine before checkout. The macOS row is not a required
+    # check. An offline laptop must not block merges. Do not rename the
+    # ubuntu-latest label: the ruleset requires "Release Build (ubuntu-latest)".
+    if: matrix.label != 'macos-self-hosted' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     strategy:
       fail-fast: false
       matrix:
-        # macOS CI temporarily disabled: runner quota. Re-enable by restoring the
-        # macOS runner in this list. The main ruleset requires only
-        # "Format, Lint, Test, Package" and "Release Build (ubuntu-latest)", so add
-        # the macOS check there as well if it should block merges again.
-        os: [ubuntu-latest]  # was: [ubuntu-latest, macos-latest]
+        include:
+          - os: '"ubuntu-latest"'
+            label: ubuntu-latest
+            timeout: 60
+          - os: '["self-hosted", "macOS", "ARM64", "amber-macos"]'
+            label: macos-self-hosted
+            timeout: 360
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: macOS runner PATH
+        if: runner.os == 'macOS'
+        run: |
+          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+          echo "/opt/homebrew/sbin" >> "$GITHUB_PATH"
+          echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@1.97.1
@@ -354,6 +369,19 @@ jobs:
             ${{ runner.os }}-release-
             ${{ runner.os }}-cargo-
 
+      - name: Install OpenSSL (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          brew install openssl@3 pkg-config
+          prefix="$(brew --prefix openssl@3)"
+          {
+            echo "OPENSSL_DIR=${prefix}"
+            echo "OPENSSL_LIB_DIR=${prefix}/lib"
+            echo "OPENSSL_INCLUDE_DIR=${prefix}/include"
+            echo "PKG_CONFIG_PATH=${prefix}/lib/pkgconfig${PKG_CONFIG_PATH:+:${PKG_CONFIG_PATH}}"
+          } >> "$GITHUB_ENV"
+
       - name: Build release binary
         run: cargo build --release --verbose
 
@@ -365,7 +393,6 @@ jobs:
       - name: SEA compile smoke
         run: bash scripts/sea_compile_smoke.sh ./target/release/amber
 
-      # macOS CI temporarily disabled: runner quota; this step only runs when the macOS runner is back in the matrix.
       - name: Library tests on macOS
         if: runner.os == 'macOS'
         run: cargo test --lib --tests -- --test-threads=1

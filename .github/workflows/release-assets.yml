@@ -1,7 +1,12 @@
 name: Release Assets
 
-# macOS CI temporarily disabled: runner quota (the macOS matrix entries below are commented out; Linux
-# gnu x64/arm64 and Windows x64 archives are still built and required).
+# macOS archives are built on the self-hosted Apple Silicon runner registered by
+# scripts/actions-runner/install-macos-runner.sh. Labels, all required:
+# self-hosted, macOS, ARM64, amber-macos. GitHub-hosted macos-latest is not used.
+# The Mac must be awake and the launch agent running before a tag push. One
+# runner takes the arm64 job and the x86_64 job one after the other. Fork
+# pull requests do not trigger this workflow. The runner hook still refuses a
+# fork job before checkout, because a public fork can otherwise retarget runs-on.
 #
 # Speed notes (v1.16.0 wall clock was ~21 min when runners were free, ~40 min when
 # macos-latest queued). The long pole is `cargo build --release` with fat LTO +
@@ -14,7 +19,7 @@ name: Release Assets
 #   - cache cargo registry/git, never `target/`
 #   - vcpkg OpenSSL on Windows instead of chocolatey (installed/ + binary cache)
 #   - lld on Linux
-#   - x86_64 macOS is cross-compiled on macos-latest (ARM), avoiding macos-15-intel
+#   - x86_64 macOS is cross-compiled on the self-hosted ARM runner, avoiding macos-15-intel
 #   - macOS installs openssl@3 via brew; the Intel target also builds a static
 #     x86_64 OpenSSL (ARM Homebrew libs cannot be used while cross-compiling).
 #     Steps are inline so workflow_dispatch on an older tag still works.
@@ -55,38 +60,52 @@ jobs:
   build-assets:
     name: Build Asset (${{ matrix.target }})
     if: (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && !(github.event_name == 'workflow_dispatch' && inputs.republish_npm_only)
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    # os is a JSON string so fromJSON yields either a hosted label or a label array.
+    runs-on: ${{ fromJSON(matrix.os) }}
+    timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: '"ubuntu-latest"'
             target: x86_64-unknown-linux-gnu
             archive: tar.gz
             bin: amber
-          - os: ubuntu-24.04-arm
+            timeout: 40
+          - os: '"ubuntu-24.04-arm"'
             target: aarch64-unknown-linux-gnu
             archive: tar.gz
             bin: amber
-          # macOS CI temporarily disabled: runner quota. Uncomment to restore the macOS archives.
-          # - os: macos-latest
-          #   target: aarch64-apple-darwin
-          #   archive: tar.gz
-          #   bin: amber
-          # - os: macos-latest
-          #   target: x86_64-apple-darwin
-          #   archive: tar.gz
-          #   bin: amber
-          - os: windows-latest
+            timeout: 40
+          - os: '["self-hosted", "macOS", "ARM64", "amber-macos"]'
+            target: aarch64-apple-darwin
+            archive: tar.gz
+            bin: amber
+            timeout: 120
+          - os: '["self-hosted", "macOS", "ARM64", "amber-macos"]'
+            target: x86_64-apple-darwin
+            archive: tar.gz
+            bin: amber
+            timeout: 120
+          - os: '"windows-latest"'
             target: x86_64-pc-windows-msvc
             archive: zip
             bin: amber.exe
+            timeout: 40
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           ref: ${{ env.RELEASE_TAG }}
+
+      # launchd starts the runner with a minimal PATH. GITHUB_PATH covers brew
+      # and rustup when the runner .env was not refreshed.
+      - name: macOS runner PATH
+        if: runner.os == 'macOS'
+        run: |
+          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+          echo "/opt/homebrew/sbin" >> "$GITHUB_PATH"
+          echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@1.97.1
@@ -302,9 +321,8 @@ jobs:
           }
           require_one 'amber-*-x86_64-unknown-linux-gnu.tar.gz' linux_x64_archive
           require_one 'amber-*-aarch64-unknown-linux-gnu.tar.gz' linux_arm64_archive
-          # macOS CI temporarily disabled: runner quota: macOS archives are not built, so they are not required.
-          # require_one 'amber-*-aarch64-apple-darwin.tar.gz' macos_arm64_archive
-          # require_one 'amber-*-x86_64-apple-darwin.tar.gz' macos_x64_archive
+          require_one 'amber-*-aarch64-apple-darwin.tar.gz' macos_arm64_archive
+          require_one 'amber-*-x86_64-apple-darwin.tar.gz' macos_x64_archive
           require_one 'amber-*-x86_64-pc-windows-msvc.zip' windows_zip
           if ! find release -type f -name 'amber-*-x86_64-pc-windows-msvc.zip' -print0 | xargs -0 unzip -l | grep -q 'amber.exe'; then
             echo "::error::Windows zip does not contain amber.exe"
