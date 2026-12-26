@@ -548,8 +548,7 @@ fn windows_smoke_openssl_does_not_use_chocolatey() {
         "CI must use the self-hosted macOS job, not GitHub-hosted macos-latest"
     );
     assert!(
-        yaml.contains("release-build-macos:")
-            && yaml.contains("amber-macos"),
+        yaml.contains("release-build-macos:") && yaml.contains("amber-macos"),
         "CI must have exactly one macOS release job on the self-hosted runner"
     );
 
