@@ -417,6 +417,13 @@ jobs:
       - name: SEA compile smoke
         run: bash scripts/sea_compile_smoke.sh ./target/release/amber
 
+      # crypto_diffiehellman_tests and other integration tests expect `node` when
+      # GITHUB_ACTIONS is set. Self-hosted runners do not ship Node like ubuntu-latest.
+      - name: Install Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
       - name: Library tests on macOS
         run: cargo test --lib --tests -- --test-threads=1
 

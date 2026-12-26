@@ -484,7 +484,7 @@ fn dependabot_ignores_windows_sys_past_0_52() {
 }
 
 #[test]
-fn macos_x86_64_asset_job_uses_live_intel_runner() {
+fn macos_x86_64_asset_job_cross_compiles_on_self_hosted_arm() {
     let yaml = release_assets_yaml();
 
     assert!(
@@ -500,13 +500,14 @@ fn macos_x86_64_asset_job_uses_live_intel_runner() {
         .next()
         .expect("steps");
 
-    // x86_64 macOS is cross-compiled on macos-latest (ARM). macos-15-intel is
-    // not required and was dropped to avoid the retired / scarce Intel runner.
+    // x86_64 macOS is cross-compiled on the self-hosted Apple Silicon runner.
+    // macos-15-intel was dropped to avoid the retired / scarce Intel runner.
     assert!(
-        intel_block.contains("os: macos-latest")
+        intel_block.contains("amber-macos")
             && intel_block.contains("target: x86_64-apple-darwin")
+            && !intel_block.contains("os: macos-latest")
             && !intel_block.contains("macos-15-intel"),
-        "x86_64-apple-darwin must be listed on macos-latest (cross-compile), not macos-15-intel: {intel_block}"
+        "x86_64-apple-darwin must be built on the self-hosted ARM runner, not macos-15-intel: {intel_block}"
     );
 }
 
@@ -542,10 +543,13 @@ fn macos_release_jobs_install_and_export_openssl() {
 #[test]
 fn windows_smoke_openssl_does_not_use_chocolatey() {
     let yaml = ci_yaml();
-    assert_eq!(
-        yaml.matches("macos-latest").count(),
-        1,
-        "CI must not gain another macOS runner; release signing stays on workflow_dispatch and v* tags"
+    assert!(
+        !yaml.contains("macos-latest"),
+        "CI must use the self-hosted macOS job, not GitHub-hosted macos-latest"
+    );
+    assert!(
+        yaml.contains("release-build-macos:") && yaml.contains("amber-macos"),
+        "CI must have exactly one macOS release job on the self-hosted runner"
     );
 
     let smoke = yaml
@@ -697,9 +701,13 @@ fn contract_steps_run_in_the_required_checks_job() {
     let yaml = ci_yaml();
     assert!(
         yaml.contains("name: Format, Lint, Test, Package")
-            && yaml.contains("name: Release Build (${{ matrix.os }})")
-            && yaml.contains("os: [ubuntu-latest"),
+            && yaml.contains("name: Release Build (ubuntu-latest)"),
         "the main ruleset requires these exact check names"
+    );
+    assert!(
+        yaml.contains("name: Release Build (macos-self-hosted)")
+            && yaml.contains("release-build-macos:"),
+        "macOS release smoke is a separate self-hosted job (not a required matrix leg)"
     );
 
     let (checks, other_jobs) = yaml
