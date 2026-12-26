@@ -133,7 +133,7 @@ memmap2 = "0.9"
 tiny_http = "0.12"
 
 # Embedded SQLite for amber:db
-rusqlite = { version = "0.43", features = ["bundled", "hooks"] }
+rusqlite = { version = "0.44", features = ["bundled", "hooks"] }
 
 # System calls for zero-copy network I/O
 libc = "0.2"
