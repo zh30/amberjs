@@ -6,6 +6,19 @@ use std::fs;
 use std::process::{Command, Output};
 use tempfile::TempDir;
 
+/// macOS temp paths are often `/var/...` while the runtime reports `/private/var/...`.
+#[cfg(target_os = "macos")]
+fn normalize_paths_for_compare(output: &str) -> String {
+    output
+        .replace("/private/var/", "/var/")
+        .replace("/private/tmp/", "/tmp/")
+}
+
+#[cfg(not(target_os = "macos"))]
+fn normalize_paths_for_compare(output: &str) -> String {
+    output.to_owned()
+}
+
 fn run_file(name: &str, source: &str, args: &[&str]) -> (Output, String) {
     let dir = TempDir::new().expect("temp dir");
     let file = dir.path().join(name);
@@ -141,7 +154,10 @@ fn report_has_position_excerpt_and_caret() {
         "{path}:2\n\tthrow new TypeError('boom');\n\t^\n\nTypeError: boom\n    at fail ({path}:2:8)\n\nAmber v{}\n",
         env!("CARGO_PKG_VERSION")
     );
-    assert_eq!(stderr, expected);
+    assert_eq!(
+        normalize_paths_for_compare(&stderr),
+        normalize_paths_for_compare(&expected)
+    );
 }
 
 #[test]
