@@ -4,7 +4,7 @@
 class Amber < Formula
   desc "JavaScript/TypeScript runtime built with Rust and V8"
   homepage "https://amberjs.com"
-  version "1.18.0"
+  version "1.18.1"
   license "MIT"
 
   on_macos do
@@ -20,10 +20,10 @@ class Amber < Formula
   on_linux do
     if Hardware::CPU.arm?
       url "https://github.com/zh30/amberjs/releases/download/v#{version}/amber-v#{version}-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+      sha256 "766eba1f8e6bd79172b3816d0fab5a65dcf1c78ff344d787ad2a37a60434064f"
     else
       url "https://github.com/zh30/amberjs/releases/download/v#{version}/amber-v#{version}-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+      sha256 "1cca29d6a20d7b7dee2eb6aa266984d2782529d8b45f8fcf9c658ad8fc1ce369"
     end
   end
 
