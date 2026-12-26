@@ -112,7 +112,7 @@ amber_sandbox = { path = "crates/amber_sandbox", version = "1.18.0" }
 wasm-bindgen-futures = "0.4"
 
 # WebAssembly binary format
-wasm-encoder = "0.244"
+wasm-encoder = "0.263"
 wasmparser = "0.261"
 
 # Cryptography for module hashing
