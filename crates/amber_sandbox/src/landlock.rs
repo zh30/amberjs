@@ -7,7 +7,7 @@
 //! remain the caller's responsibility (Amber's permission broker today).
 //! Seatbelt and eBPF are out of scope here.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Access requested for a path hierarchy beneath `path`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
