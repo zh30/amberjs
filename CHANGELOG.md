@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - macOS release archives and the macOS release-build job run on a self-hosted Apple Silicon runner (`amber-macos`) instead of GitHub-hosted macOS runners. The machine must be online to publish Darwin archives. Fork pull requests do not execute on that runner.
 
+### Fixed
+
+- Node `net`: accepted server sockets emit `'data'` / `'end'`, so a TCP echo server can run. A refused `net.connect` emits `'error'` (`ECONNREFUSED`) and `'close'` instead of leaving `connecting === true` with no events.
+
 ## [1.18.0] - 2026-12-22
 
 ### Release notes

@@ -397,3 +397,51 @@ fn connect_permission_denied() {
         "denied connect must throw, got: {out}"
     );
 }
+
+#[test]
+#[serial]
+fn connect_refused_emits_error_and_close() {
+    setup_test_environment();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral");
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    let mut runtime = MinimalRuntime::new().expect("runtime");
+    let code = format!(
+        r#"
+        globalThis._err = '';
+        globalThis._closed = false;
+        globalThis._connected = false;
+        const sock = require('net').connect({port}, '127.0.0.1');
+        sock.on('connect', () => {{ globalThis._connected = true; }});
+        sock.on('error', (err) => {{
+            globalThis._err = String(err && err.code ? err.code : err);
+        }});
+        sock.on('close', () => {{ globalThis._closed = true; }});
+        'ready';
+        "#,
+        port = port
+    );
+    assert_eq!(runtime.execute_code(&code).expect("exec").trim(), "ready");
+
+    assert!(
+        pump_until(
+            &mut runtime,
+            |rt| {
+                rt.execute_code("String(globalThis._err) + '|' + String(globalThis._closed)")
+                    .map(|s| s.trim() == "ECONNREFUSED|true")
+                    .unwrap_or(false)
+            },
+            Duration::from_secs(5)
+        ),
+        "refused connect must emit error ECONNREFUSED and close, got {:?}",
+        runtime.execute_code(
+            "String(globalThis._err) + '|' + String(globalThis._closed) + '|' + String(globalThis._connected)"
+        )
+    );
+
+    let connected = runtime
+        .execute_code("String(globalThis._connected)")
+        .expect("connected flag");
+    assert_eq!(connected.trim(), "false");
+}

@@ -14,11 +14,27 @@ use std::time::Duration;
 
 use super::tcp_async::{get_net_tokio_runtime, sync_write, TCP_MANAGER};
 
-/// Pending client Socket events for the V8 pump (`'connect'` / `'data'`).
+/// Pending Socket events for the V8 pump (`'connect'` / `'data'` / `'end'` / `'error'` / `'close'`).
 #[derive(Debug, Clone)]
 enum PendingSocketEvent {
-    Connect { handle_id: u64 },
-    Data { handle_id: u64, bytes: Vec<u8> },
+    Connect {
+        handle_id: u64,
+    },
+    Data {
+        handle_id: u64,
+        bytes: Vec<u8>,
+    },
+    End {
+        handle_id: u64,
+    },
+    Error {
+        handle_id: u64,
+        code: String,
+        message: String,
+    },
+    Close {
+        handle_id: u64,
+    },
 }
 
 static GLOBAL_SOCKET_EVENT_SENDER: Lazy<
@@ -28,6 +44,8 @@ static GLOBAL_SOCKET_EVENT_RECEIVER: Lazy<
     RwLock<Option<crossbeam::channel::Receiver<PendingSocketEvent>>>,
 > = Lazy::new(|| RwLock::new(None));
 static ACTIVE_CLIENT_HANDLE_IDS: Lazy<Mutex<HashSet<u64>>> =
+    Lazy::new(|| Mutex::new(HashSet::new()));
+static ENDED_SOCKET_HANDLE_IDS: Lazy<Mutex<HashSet<u64>>> =
     Lazy::new(|| Mutex::new(HashSet::new()));
 
 fn ensure_socket_event_channel() {
@@ -68,6 +86,89 @@ fn unregister_active_client(handle_id: u64) {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .remove(&handle_id);
+    ENDED_SOCKET_HANDLE_IDS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(&handle_id);
+}
+
+fn connect_error_code(handle: &super::tcp_async::TcpConnectionHandle) -> String {
+    match handle.get_state() {
+        super::tcp_async::TcpConnectionState::Error(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            if lower.contains("refused") {
+                "ECONNREFUSED".to_string()
+            } else if lower.contains("timed out") || lower.contains("timeout") {
+                "ETIMEDOUT".to_string()
+            } else if lower.contains("unreachable") {
+                "EHOSTUNREACH".to_string()
+            } else {
+                "ECONNREFUSED".to_string()
+            }
+        }
+        _ => "ECONNREFUSED".to_string(),
+    }
+}
+
+fn make_socket_error<'a>(
+    scope: &mut v8::PinScope<'a, '_>,
+    code: &str,
+    message: &str,
+) -> v8::Local<'a, v8::Value> {
+    let msg = v8::String::new(scope, message).unwrap();
+    let err = v8::Exception::error(scope, msg);
+    if let Ok(obj) = v8::Local::<v8::Object>::try_from(err) {
+        let code_key = v8::String::new(scope, "code").unwrap();
+        let code_val = v8::String::new(scope, code).unwrap();
+        obj.set(scope, code_key.into(), code_val.into());
+        let errno_key = v8::String::new(scope, "errno").unwrap();
+        obj.set(scope, errno_key.into(), code_val.into());
+        let syscall_key = v8::String::new(scope, "syscall").unwrap();
+        let syscall_val = v8::String::new(scope, "connect").unwrap();
+        obj.set(scope, syscall_key.into(), syscall_val.into());
+        err
+    } else {
+        err
+    }
+}
+
+fn wrap_and_track_accepted_socket(
+    scope: &mut v8::PinScope,
+    context: &v8::Local<v8::Context>,
+    socket: v8::Local<v8::Object>,
+    handle_id: u64,
+) {
+    register_active_client(handle_id);
+    if let Some(handle) = TCP_MANAGER.get_connection(handle_id) {
+        handle.start_reading();
+    }
+    let registry_key = v8::String::new(scope, "_netClientSockets").unwrap();
+    let global = context.global(scope);
+    let registry = if let Some(existing) = global.get(scope, registry_key.into()) {
+        if existing.is_object() {
+            v8::Local::<v8::Object>::try_from(existing).unwrap_or_else(|_| v8::Object::new(scope))
+        } else {
+            v8::Object::new(scope)
+        }
+    } else {
+        v8::Object::new(scope)
+    };
+    let id_str = v8::String::new(scope, &handle_id.to_string()).unwrap();
+    registry.set(scope, id_str.into(), socket.into());
+    global.set(scope, registry_key.into(), registry.into());
+
+    let net_key = v8::String::new(scope, "net").unwrap();
+    if let Some(net_val) = global.get(scope, net_key.into()) {
+        if let Ok(net_obj) = v8::Local::<v8::Object>::try_from(net_val) {
+            let wrap_key = v8::String::new(scope, "__amberAttachAcceptedSocket").unwrap();
+            if let Some(wrap_val) = net_obj.get(scope, wrap_key.into()) {
+                if let Ok(wrap_fn) = v8::Local::<v8::Function>::try_from(wrap_val) {
+                    let recv = v8::undefined(scope);
+                    let _ = wrap_fn.call(scope, recv.into(), &[socket.into()]);
+                }
+            }
+        }
+    }
 }
 
 /// True when at least one client Socket from `net.connect` is still live.
@@ -184,6 +285,10 @@ pub fn reset_net_client_channel() {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .clear();
+    ENDED_SOCKET_HANDLE_IDS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clear();
     let (tx, rx) = crossbeam::channel::bounded(4096);
     if let Ok(mut guard) = GLOBAL_SOCKET_EVENT_SENDER.write() {
         *guard = Some(tx);
@@ -261,6 +366,7 @@ pub fn pump_pending_net_connections_in_scope(
         };
 
         let socket = build_accepted_socket_object(scope, &pending);
+        wrap_and_track_accepted_socket(scope, context, socket, pending.handle_id);
         let emit_key = v8::String::new(scope, "emit").unwrap();
         if let Some(emit_val) = server_obj.get(scope, emit_key.into()) {
             if let Ok(emit_func) = v8::Local::<v8::Function>::try_from(emit_val) {
@@ -306,8 +412,11 @@ pub fn pump_pending_socket_events_in_scope(
     let mut processed = 0usize;
     while let Ok(event) = rx.try_recv() {
         let handle_id = match &event {
-            PendingSocketEvent::Connect { handle_id } => *handle_id,
-            PendingSocketEvent::Data { handle_id, .. } => *handle_id,
+            PendingSocketEvent::Connect { handle_id }
+            | PendingSocketEvent::Data { handle_id, .. }
+            | PendingSocketEvent::End { handle_id }
+            | PendingSocketEvent::Error { handle_id, .. }
+            | PendingSocketEvent::Close { handle_id } => *handle_id,
         };
         let id_key = v8::String::new(scope, &handle_id.to_string()).unwrap();
         let Some(socket_val) = registry.get(scope, id_key.into()) else {
@@ -350,6 +459,25 @@ pub fn pump_pending_socket_events_in_scope(
                     &[event_name.into(), data_val.into()],
                 );
             }
+            PendingSocketEvent::End { .. } => {
+                let event_name = v8::String::new(scope, "end").unwrap();
+                let _ = emit_func.call(scope, socket_obj.into(), &[event_name.into()]);
+            }
+            PendingSocketEvent::Error { code, message, .. } => {
+                let connecting_key = v8::String::new(scope, "connecting").unwrap();
+                socket_obj.set(
+                    scope,
+                    connecting_key.into(),
+                    v8::Boolean::new(scope, false).into(),
+                );
+                let event_name = v8::String::new(scope, "error").unwrap();
+                let err = make_socket_error(scope, &code, &message);
+                let _ = emit_func.call(scope, socket_obj.into(), &[event_name.into(), err.into()]);
+            }
+            PendingSocketEvent::Close { .. } => {
+                let event_name = v8::String::new(scope, "close").unwrap();
+                let _ = emit_func.call(scope, socket_obj.into(), &[event_name.into()]);
+            }
         }
         processed += 1;
         if processed >= 256 {
@@ -382,12 +510,19 @@ fn harvest_client_socket_buffers() {
                 bytes: data,
             });
         }
-        // Drop keep-alive when read finished, buffers empty, and write ended or closed.
-        if !handle.reading.load(Ordering::SeqCst)
-            && !handle.has_buffered_data()
-            && (handle.write_ended.load(Ordering::SeqCst) || !handle.is_connected())
-        {
-            unregister_active_client(handle_id);
+        // Peer FIN / read stop: emit `'end'` once, then `'close'` when the write side is done.
+        if !handle.reading.load(Ordering::SeqCst) && !handle.has_buffered_data() {
+            let mut ended = ENDED_SOCKET_HANDLE_IDS
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if ended.insert(handle_id) {
+                enqueue_socket_event(PendingSocketEvent::End { handle_id });
+            }
+            drop(ended);
+            if handle.write_ended.load(Ordering::SeqCst) || !handle.is_connected() {
+                enqueue_socket_event(PendingSocketEvent::Close { handle_id });
+                unregister_active_client(handle_id);
+            }
         }
     }
 }
@@ -688,6 +823,18 @@ pub fn setup_net_api(
                     return socket;
                 };
             }
+            net.__amberAttachAcceptedSocket = function(socket) {
+                Object.setPrototypeOf(socket, Socket.prototype);
+                if (!socket._events) {
+                    socket._events = Object.create(null);
+                    socket._eventsCount = 0;
+                }
+                const id = socket._handleId;
+                if (id != null) {
+                    globalThis._netClientSockets[String(id)] = socket;
+                }
+                return socket;
+            };
             net.connect = wrapConnect(net.connect);
             net.createConnection = wrapConnect(net.createConnection);
 
@@ -1035,6 +1182,7 @@ fn run_net_server(server_state: Arc<NetServerState>) {
                                 TCP_MANAGER.remove_connection(handle_id);
                                 continue;
                             }
+                            handle.start_reading();
                             let info = handle.get_info();
                             enqueue_pending_connection(PendingNetConnection {
                                 server_id,
@@ -1282,6 +1430,25 @@ fn net_connect_callback(
         register_active_client(handle_id);
         tcp_handle.start_reading();
         enqueue_socket_event(PendingSocketEvent::Connect { handle_id });
+    } else {
+        let code = connect_error_code(&tcp_handle);
+        let message = format!(
+            "connect {} {}:{}",
+            code,
+            if host.is_empty() {
+                "localhost"
+            } else {
+                host.as_str()
+            },
+            port
+        );
+        enqueue_socket_event(PendingSocketEvent::Error {
+            handle_id,
+            code,
+            message,
+        });
+        enqueue_socket_event(PendingSocketEvent::Close { handle_id });
+        tcp_handle.close();
     }
 
     retval.set(socket_obj.into());

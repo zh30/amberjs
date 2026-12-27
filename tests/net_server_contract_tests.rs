@@ -1,11 +1,11 @@
 //! Pins docs/NET_SERVER_CONTRACT.md — narrow Node `net` server (G45).
 //! Wire-hitting: listen/bind, address(), 'connection', socket.write bytes,
-//! close, permission denial.
-//! Does **not** pin net.connect client rewrite, TLS, or full Socket 'data' parity.
+//! accepted-socket 'data' echo, close, permission denial.
+//! Does **not** pin net.connect client rewrite, TLS, or full Socket duplex parity.
 
 use amberjs::runtime_minimal::MinimalRuntime;
 use serial_test::serial;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::thread;
 use std::time::Duration;
@@ -422,4 +422,76 @@ fn listen_permission_denied() {
         !out.starts_with("no-throw"),
         "denied listen must throw, got: {out}"
     );
+}
+
+fn pump_until<F>(runtime: &mut MinimalRuntime, mut pred: F, timeout: Duration) -> bool
+where
+    F: FnMut(&mut MinimalRuntime) -> bool,
+{
+    let start = std::time::Instant::now();
+    while start.elapsed() < timeout {
+        let _ = runtime.pump_net_connections();
+        let _ = runtime.pump_net_socket_events();
+        if pred(runtime) {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let _ = runtime.pump_net_connections();
+    let _ = runtime.pump_net_socket_events();
+    pred(runtime)
+}
+
+#[test]
+#[serial]
+fn accepted_socket_echoes_peer_bytes() {
+    setup_test_environment();
+    let mut runtime = MinimalRuntime::new().expect("runtime");
+    let code = r#"
+        globalThis._echo = '';
+        globalThis._ended = false;
+        const server = require('net').createServer((socket) => {
+            socket.on('data', (chunk) => {
+                globalThis._echo += String(chunk);
+                socket.write(String(chunk));
+            });
+            socket.on('end', () => { globalThis._ended = true; });
+        });
+        globalThis._testNetServer = server;
+        server.listen(0, '127.0.0.1');
+        String(server.address().port);
+    "#;
+    let port: u16 = runtime
+        .execute_code(code)
+        .expect("listen")
+        .trim()
+        .parse()
+        .expect("port");
+
+    let peer = thread::spawn(move || {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect echo");
+        stream.write_all(b"ping-net-03").expect("write");
+        stream.flush().ok();
+        let mut buf = [0u8; 32];
+        stream.set_read_timeout(Some(Duration::from_secs(3))).ok();
+        let n = stream.read(&mut buf).unwrap_or(0);
+        String::from_utf8_lossy(&buf[..n]).to_string()
+    });
+
+    assert!(
+        pump_until(
+            &mut runtime,
+            |rt| {
+                rt.execute_code("globalThis._echo")
+                    .map(|s| s.trim() == "ping-net-03")
+                    .unwrap_or(false)
+            },
+            Duration::from_secs(5)
+        ),
+        "accepted socket must emit 'data' with peer bytes"
+    );
+
+    let echoed = peer.join().expect("peer");
+    assert_eq!(echoed, "ping-net-03", "echo write must reach the peer");
+    close_test_server(&mut runtime);
 }
