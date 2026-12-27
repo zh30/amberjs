@@ -1,0 +1,1 @@
+console.log(String(require('lodash').sum([1, 2, 3])));

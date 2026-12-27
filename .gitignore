@@ -4,6 +4,9 @@ target/
 
 # Node / local package-manager output
 node_modules/
+tests/npm_smoke/workspace/node_modules/
+tests/npm_smoke/workspace/package-lock.json
+tests/npm_smoke/workspace/_smoke/
 *.vsix
 tools/vscode-extension/out/
 tools/vscode-extension/tsconfig.tsbuildinfo
