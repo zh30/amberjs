@@ -295,6 +295,7 @@ const childProcess = require('child_process');
 probe('child_process.exec', 'process', () => callback((done) => childProcess.exec('true', done)));
 probe('child_process.execFile', 'process', () => callback((done) => childProcess.execFile('true', [], done)));
 probe('child_process.execSync', 'process', () => childProcess.execSync('true'));
+probe('child_process.execFileSync', 'process', () => childProcess.execFileSync('true'));
 probe('child_process.spawn', 'process', () => callback((done) => childProcess.spawn('true', [], done)));
 probe('child_process.spawnSync', 'process', () => {
   const result = childProcess.spawnSync('true');
