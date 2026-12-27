@@ -278,8 +278,8 @@ fn test_child_process_spawn_returns_pending_stub() {
     assert!(result.is_ok(), "child_process.spawn failed: {:?}", result);
     assert_eq!(
         result.unwrap().trim(),
-        "undefined|undefined|null",
-        "spawn should return a pending stub before exit (G60)"
+        "[object Object]|[object Object]|null",
+        "spawn should return piped stdout/stderr stubs before exit (cp-01)"
     );
     let after = runtime
         .execute_code("globalThis.__cpSpawnOut")
