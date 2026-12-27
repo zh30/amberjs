@@ -107,8 +107,8 @@ fn spawn_returns_pending_stub_before_exit() {
           child.killed,
           child.exitCode === null,
           child.signal === null,
-          child.stdout === undefined,
-          child.stderr === undefined
+          typeof child.stdout === 'object' && typeof child.stdout.on === 'function',
+          typeof child.stderr === 'object' && typeof child.stderr.on === 'function'
         ].join('|'));
         undefined;
         "#,
@@ -120,7 +120,7 @@ fn spawn_returns_pending_stub_before_exit() {
         "missing pending return shape: {combined}"
     );
     assert!(
-        lines.iter().any(|l| l.starts_with("cb|0|false|true|true")),
+        lines.iter().any(|l| l.starts_with("cb|0|false|false|true")),
         "missing callback drain: {combined}"
     );
 }

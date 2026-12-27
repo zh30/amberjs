@@ -5,14 +5,13 @@
 /// - G25 sync: `execSync` / `spawnSync` (see CHILD_PROCESS_CONTRACT.md)
 /// - G47 async: narrow `exec` / `execFile` with host-thread run + later-turn callback
 ///   (see CHILD_PROCESS_ASYNC_CONTRACT.md)
-/// - G60 async: narrow `spawn` with the same host-thread + later-turn callback model
-///   (see CHILD_PROCESS_SPAWN_ASYNC_CONTRACT.md). Pipes stay Non-goals.
+/// - G60 async: narrow `spawn` with host-thread run, stdio pipe stubs, and later-turn callback
+///   (see CHILD_PROCESS_SPAWN_ASYNC_CONTRACT.md).
 /// - G67 fork: real OS-process `fork` + TCP IPC (see CHILD_PROCESS_FORK_CONTRACT.md).
 use anyhow::Result;
 use once_cell::sync::Lazy;
 use rusty_v8 as v8;
 use std::collections::{HashMap, VecDeque};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::thread;
@@ -41,6 +40,9 @@ pub fn has_pending_child_process_work() -> bool {
     if crate::nodejs_core::child_process_fork::has_pending_fork_work() {
         return true;
     }
+    if crate::nodejs_core::child_process_pipes::has_pending_spawn_pipe_work() {
+        return true;
+    }
     ASYNC_COMPLETED
         .lock()
         .map(|q| !q.is_empty())
@@ -64,6 +66,7 @@ pub fn pump_pending_child_process_jobs(scope: &mut v8::PinScope) -> usize {
             call_child_process_callback(scope, callback_local.into(), &output);
         }
     }
+    n += crate::nodejs_core::child_process_pipes::pump_spawn_pipe_events(scope);
     n += crate::nodejs_core::child_process_fork::pump_pending_fork_jobs(scope);
     n
 }
@@ -81,12 +84,20 @@ fn enqueue_async_job(
     ASYNC_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
     thread::spawn(move || {
         let output = match work {
-            AsyncCpWork::Shell { command } => {
-                child_process_output_from_result(run_shell_command(&command))
-            }
-            AsyncCpWork::ExecFile { file, args } => {
-                child_process_output_from_result(Command::new(&file).args(args).output())
-            }
+            AsyncCpWork::Shell { command, options } => child_process_output_from_result(
+                crate::nodejs_core::child_process_options::run_shell_command_with_options(
+                    &command, &options,
+                ),
+            ),
+            AsyncCpWork::ExecFile {
+                file,
+                args,
+                options,
+            } => child_process_output_from_result(
+                crate::nodejs_core::child_process_options::run_exec_file_with_options(
+                    &file, &args, &options,
+                ),
+            ),
         };
         if let Ok(mut q) = ASYNC_COMPLETED.lock() {
             q.push_back((job_id, output));
@@ -96,8 +107,15 @@ fn enqueue_async_job(
 }
 
 enum AsyncCpWork {
-    Shell { command: String },
-    ExecFile { file: String, args: Vec<String> },
+    Shell {
+        command: String,
+        options: crate::nodejs_core::child_process_options::CpOptions,
+    },
+    ExecFile {
+        file: String,
+        args: Vec<String>,
+        options: crate::nodejs_core::child_process_options::CpOptions,
+    },
 }
 
 fn pending_child_process_object<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
@@ -152,7 +170,9 @@ fn async_noop_callback(
 ) {
 }
 
-fn make_async_noop_function<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Function> {
+pub(crate) fn make_async_noop_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> v8::Local<'s, v8::Function> {
     v8::Function::new(scope, async_noop_callback).unwrap()
 }
 
@@ -185,17 +205,13 @@ pub fn string_vec_from_v8_array_value(
 }
 
 pub fn run_shell_command(command: &str) -> std::io::Result<std::process::Output> {
-    #[cfg(windows)]
-    {
-        Command::new("cmd").args(["/C", command]).output()
-    }
-
-    #[cfg(not(windows))]
-    {
-        Command::new("sh").arg("-c").arg(command).output()
-    }
+    crate::nodejs_core::child_process_options::run_shell_command_with_options(
+        command,
+        &crate::nodejs_core::child_process_options::CpOptions::default(),
+    )
 }
 
+#[derive(Clone)]
 pub struct ChildProcessOutput {
     pub stdout: String,
     pub stderr: String,
@@ -386,14 +402,22 @@ pub fn cp_exec_callback(
         scope.throw_exception(error_obj.into());
         return;
     }
+    let mut options = crate::nodejs_core::child_process_options::CpOptions::default();
     let callback_val = if args.get(1).is_function() {
         args.get(1)
     } else {
+        if args.get(1).is_object() {
+            options = crate::nodejs_core::child_process_options::cp_options_from_v8_value(
+                scope,
+                args.get(1),
+                false,
+            );
+        }
         args.get(2)
     };
     let callback = v8::Local::<v8::Function>::try_from(callback_val)
         .unwrap_or_else(|_| make_async_noop_function(scope));
-    enqueue_async_job(scope, callback, AsyncCpWork::Shell { command });
+    enqueue_async_job(scope, callback, AsyncCpWork::Shell { command, options });
     retval.set(pending_child_process_object(scope).into());
 }
 
@@ -417,39 +441,24 @@ pub fn cp_spawn_callback(
         scope.throw_exception(error_obj.into());
         return;
     }
-    // Call shapes (G60): spawn(cmd[, args][, options], callback?) — options ignored.
-    // Same host-thread + later-turn callback model as G47 execFile (no live pipes).
-    let arg1 = args.get(1);
-    let arg2 = args.get(2);
-    let arg3 = args.get(3);
-    let (spawn_args, callback_val) = if arg1.is_function() {
-        (Vec::new(), arg1)
-    } else if arg1.is_array() {
-        let spawn_args = string_vec_from_v8_array_value(scope, arg1);
-        if arg2.is_function() {
-            (spawn_args, arg2)
-        } else if arg3.is_function() {
-            (spawn_args, arg3)
-        } else {
-            (spawn_args, v8::undefined(scope).into())
-        }
-    } else if arg2.is_function() {
-        // spawn(cmd, options, callback) — no args array
-        (Vec::new(), arg2)
-    } else {
-        (Vec::new(), v8::undefined(scope).into())
-    };
-    let callback = v8::Local::<v8::Function>::try_from(callback_val)
-        .unwrap_or_else(|_| make_async_noop_function(scope));
-    enqueue_async_job(
+    let (command, spawn_args, options) =
+        crate::nodejs_core::child_process_options::resolve_command_args_options(scope, &args, true);
+    if command.is_empty() {
+        retval.set(v8::undefined(scope).into());
+        return;
+    }
+    let callback_local =
+        crate::nodejs_core::child_process_options::trailing_callback_from_spawn_args(&args)
+            .unwrap_or_else(|| make_async_noop_function(scope));
+    let callback_global = v8::Global::new(scope, callback_local);
+    let child = crate::nodejs_core::child_process_pipes::spawn_with_pipes(
         scope,
-        callback,
-        AsyncCpWork::ExecFile {
-            file: command,
-            args: spawn_args,
-        },
+        command,
+        spawn_args,
+        options,
+        callback_global,
     );
-    retval.set(pending_child_process_object(scope).into());
+    retval.set(child.into());
 }
 
 pub fn cp_exec_file_callback(
@@ -472,27 +481,20 @@ pub fn cp_exec_file_callback(
         scope.throw_exception(error_obj.into());
         return;
     }
-    let args_or_callback = args.get(1);
-    let callback_val = if args_or_callback.is_function() {
-        args_or_callback
-    } else if args.get(2).is_function() {
-        args.get(2)
-    } else {
-        args.get(3)
-    };
-    let exec_args = if args_or_callback.is_array() {
-        string_vec_from_v8_array_value(scope, args_or_callback)
-    } else {
-        Vec::new()
-    };
-    let callback = v8::Local::<v8::Function>::try_from(callback_val)
-        .unwrap_or_else(|_| make_async_noop_function(scope));
+    let (_, exec_args, options) =
+        crate::nodejs_core::child_process_options::resolve_command_args_options(
+            scope, &args, false,
+        );
+    let callback =
+        crate::nodejs_core::child_process_options::trailing_callback_from_spawn_args(&args)
+            .unwrap_or_else(|| make_async_noop_function(scope));
     enqueue_async_job(
         scope,
         callback,
         AsyncCpWork::ExecFile {
             file,
             args: exec_args,
+            options,
         },
     );
     retval.set(pending_child_process_object(scope).into());
@@ -518,18 +520,18 @@ pub fn cp_exec_sync_callback(
         scope.throw_exception(error_obj.into());
         return;
     }
-    let mut encoding: Option<String> = None;
+    let mut options = crate::nodejs_core::child_process_options::CpOptions::default();
     if args.length() > 1 && args.get(1).is_object() {
-        if let Ok(opts_obj) = v8::Local::<v8::Object>::try_from(args.get(1)) {
-            let enc_key = v8::String::new(scope, "encoding").unwrap();
-            if let Some(enc_val) = opts_obj.get(scope, enc_key.into()) {
-                if let Some(s) = enc_val.to_string(scope) {
-                    encoding = Some(s.to_rust_string_lossy(scope));
-                }
-            }
-        }
+        options = crate::nodejs_core::child_process_options::cp_options_from_v8_value(
+            scope,
+            args.get(1),
+            false,
+        );
     }
-    match run_shell_command(&command) {
+    let encoding = options.encoding.clone();
+    match crate::nodejs_core::child_process_options::run_shell_command_with_options(
+        &command, &options,
+    ) {
         Ok(output) => {
             if !output.status.success() {
                 let exit_code = output.status.code().unwrap_or(1);
@@ -585,34 +587,15 @@ pub fn cp_spawn_sync_callback(
         scope.throw_exception(error_obj.into());
         return;
     }
-    let mut cmd_args: Vec<String> = Vec::new();
-    let mut encoding: Option<String> = None;
-    let arg1 = args.get(1);
-    let arg2 = args.get(2);
-    if arg1.is_array() {
-        cmd_args = string_vec_from_v8_array_value(scope, arg1);
-        if arg2.is_object() {
-            if let Ok(opts) = v8::Local::<v8::Object>::try_from(arg2) {
-                let enc_k = v8::String::new(scope, "encoding").unwrap();
-                if let Some(enc_v) = opts.get(scope, enc_k.into()) {
-                    if let Some(s) = enc_v.to_string(scope) {
-                        encoding = Some(s.to_rust_string_lossy(scope));
-                    }
-                }
-            }
-        }
-    } else if arg1.is_object() {
-        if let Ok(opts) = v8::Local::<v8::Object>::try_from(arg1) {
-            let enc_k = v8::String::new(scope, "encoding").unwrap();
-            if let Some(enc_v) = opts.get(scope, enc_k.into()) {
-                if let Some(s) = enc_v.to_string(scope) {
-                    encoding = Some(s.to_rust_string_lossy(scope));
-                }
-            }
-        }
-    }
+    let (command, cmd_args, options) =
+        crate::nodejs_core::child_process_options::resolve_command_args_options(
+            scope, &args, false,
+        );
+    let encoding = options.encoding.clone();
     let res_obj = v8::Object::new(scope);
-    match Command::new(&command).args(&cmd_args).output() {
+    match crate::nodejs_core::child_process_options::run_exec_file_with_options(
+        &command, &cmd_args, &options,
+    ) {
         Ok(output) => {
             let status_key = v8::String::new(scope, "status").unwrap();
             let status_val = v8::Integer::new(scope, output.status.code().unwrap_or(0));
@@ -715,6 +698,18 @@ pub fn setup_child_process_api(
     let spawn_sync_key = v8::String::new(scope, "spawnSync").unwrap();
     cp_obj.set(scope, spawn_sync_key.into(), spawn_sync_instance.into());
 
+    // execFileSync
+    let exec_file_sync_func = v8::FunctionTemplate::new(scope, cp_exec_file_sync_callback);
+    let exec_file_sync_instance = exec_file_sync_func.get_function(scope).unwrap();
+    let exec_file_key_sync = v8::String::new(scope, "execFileSync").unwrap();
+    cp_obj.set(
+        scope,
+        exec_file_key_sync.into(),
+        exec_file_sync_instance.into(),
+    );
+
+    install_exec_promisify_custom(scope, exec_instance);
+
     // fork (G67): real amber re-exec + TCP IPC
     let fork_func = v8::FunctionTemplate::new(
         scope,
@@ -733,4 +728,101 @@ pub fn setup_child_process_api(
     crate::nodejs_core::child_process_fork::install_fork_child_if_needed(scope, context)?;
 
     Ok(())
+}
+
+fn install_exec_promisify_custom(scope: &mut v8::PinScope, exec_fn: v8::Local<v8::Function>) {
+    let script_source = r#"
+(function(exec) {
+  const k = Symbol.for('nodejs.util.promisify.custom');
+  exec[k] = function promisifiedExec(command, options) {
+    return new Promise((resolve, reject) => {
+      exec(command, options, (err, stdout, stderr) => {
+        if (err) {
+          reject(err);
+          return;
+        }
+        resolve({ stdout, stderr });
+      });
+    });
+  };
+})
+"#;
+    let Some(code) = v8::String::new(scope, script_source) else {
+        return;
+    };
+    let Some(script) = v8::Script::compile(scope, code, None) else {
+        return;
+    };
+    let Some(factory) = script.run(scope) else {
+        return;
+    };
+    let Ok(factory_fn) = v8::Local::<v8::Function>::try_from(factory) else {
+        return;
+    };
+    let undefined = v8::undefined(scope);
+    let args = [exec_fn.into()];
+    let _ = factory_fn.call(scope, undefined.into(), &args);
+}
+
+pub fn cp_exec_file_sync_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut retval: v8::ReturnValue,
+) {
+    let file = args
+        .get(0)
+        .to_string(scope)
+        .map(|s| s.to_rust_string_lossy(scope))
+        .unwrap_or_default();
+    if let Err(error) = crate::permissions::check_global_permission(
+        crate::permissions::PermissionKind::Process,
+        crate::permissions::PermissionAction::Execute,
+        crate::permissions::ResourceId::Name(crate::permissions::process_command_name(&file)),
+    ) {
+        let error_message = v8::String::new(scope, &error.to_string()).unwrap();
+        let error_obj = v8::Exception::error(scope, error_message);
+        scope.throw_exception(error_obj.into());
+        return;
+    }
+    let (_, cmd_args, options) =
+        crate::nodejs_core::child_process_options::resolve_command_args_options(
+            scope, &args, false,
+        );
+    let encoding = options.encoding.clone();
+    match crate::nodejs_core::child_process_options::run_exec_file_with_options(
+        &file, &cmd_args, &options,
+    ) {
+        Ok(output) => {
+            if !output.status.success() {
+                let exit_code = output.status.code().unwrap_or(1);
+                let stderr_str = String::from_utf8_lossy(&output.stderr);
+                let msg = format!("Command failed: {}\n{}", file, stderr_str);
+                let msg_val = v8::String::new(scope, &msg).unwrap();
+                let err_val = v8::Exception::error(scope, msg_val);
+                if let Ok(err_obj) = v8::Local::<v8::Object>::try_from(err_val) {
+                    let status_key = v8::String::new(scope, "status").unwrap();
+                    let status_val = v8::Integer::new(scope, exit_code);
+                    err_obj.set(scope, status_key.into(), status_val.into());
+                    let stdout_key = v8::String::new(scope, "stdout").unwrap();
+                    let stdout_val =
+                        child_process_bytes_to_v8_value(scope, &output.stdout, encoding.as_deref());
+                    err_obj.set(scope, stdout_key.into(), stdout_val);
+                    let stderr_key = v8::String::new(scope, "stderr").unwrap();
+                    let stderr_val =
+                        child_process_bytes_to_v8_value(scope, &output.stderr, encoding.as_deref());
+                    err_obj.set(scope, stderr_key.into(), stderr_val);
+                }
+                scope.throw_exception(err_val);
+                return;
+            }
+            let val = child_process_bytes_to_v8_value(scope, &output.stdout, encoding.as_deref());
+            retval.set(val);
+        }
+        Err(e) => {
+            let msg = format!("Command failed: {}: {}", file, e);
+            let msg_val = v8::String::new(scope, &msg).unwrap();
+            let err_val = v8::Exception::error(scope, msg_val);
+            scope.throw_exception(err_val);
+        }
+    }
 }
