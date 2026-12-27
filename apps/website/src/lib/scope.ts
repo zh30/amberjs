@@ -900,8 +900,8 @@ export const EXPERIMENTAL: readonly ScopeItem[] = [
   {
     name: "Distribution channels",
     detail: {
-      en: "GHCR image is linux/amd64 only. Homebrew, winget, and npm packages are not available yet.",
-      zh: "GHCR 镜像仅 linux/amd64。目前还不能通过 Homebrew、winget 或 npm 安装。",
+      en: "Binary: curl install.sh / release archives (primary). npm: @amber-runtime/types + @amber-runtime/cli on each v* tag (@amber-runtime/cli does not ship the amber binary). Homebrew: Formula/amber.rb — Linux gnu SHA256 populated; macOS Darwin SHA256 after self-hosted release; no public tap yet. GHCR linux/amd64 only (Experimental). winget in-repo only.",
+      zh: "二进制：curl install.sh / 发布包（主推）。npm：每个 v* 标签发布 @amber-runtime/types 与 @amber-runtime/cli（cli 包不提供 amber 二进制）。Homebrew：Formula/amber.rb — Linux gnu 有 SHA256；macOS Darwin 在自建 runner 发布后回写；暂无公开 tap。GHCR 仅 linux/amd64（Experimental）。winget 仅在仓库内。",
     },
   },
 ];
