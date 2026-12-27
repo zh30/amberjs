@@ -12,7 +12,7 @@ This is not full Node `child_process`. Only the async `spawn` call listed below 
 
 | Call | Behavior |
 | :--- | :--- |
-| `spawn(command[, args][, options], callback?)` | Starts `command` with `args` (string array) via `std::process::Command` (no shell) on a **host worker thread**. Returns a pending child stub **before** the process exits (does not block the isolate on `.output()`). When the process exits, if a function `callback` was supplied (as the last argument after `command`, after `args`, or after an ignored `options` object), invokes `callback(error, stdout, stderr)` on a **later** event-loop turn. `stdout` / `stderr` are UTF-8 lossy strings captured after exit (not live pipes). On exit status 0, `error` is `null`; otherwise `error` is an `Error` whose message includes the exit code and whose `code` property is that exit code. `options` (when present between args and callback) is accepted for call-shape compatibility and is otherwise ignored. |
+| `spawn(command[, args][, options], callback?)` | Starts `command` with `args` (string array) via `std::process::Command` (no shell) on **host worker thread(s)** with piped stdio when `stdio` is `pipe` (default). Returns a child handle **before** the process exits. `child.stdout` / `child.stderr` expose chainable `on('data'|'end', …)` for chunked output while the process runs; the optional `callback(error, stdout, stderr)` still receives UTF-8 lossy aggregated strings on a **later** event-loop turn. Honored `options` keys include `cwd`, `env` (merged over the inherited environment), `input` (written to stdin before close), and `stdio` (`pipe` / `inherit` / `ignore` or a 3-slot array). On exit status 0, `error` is `null`; otherwise `error` is an `Error` with exit `code`. |
 
 ## Return value
 

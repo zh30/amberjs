@@ -5,6 +5,8 @@ pub mod buffer;
 mod child_pids;
 pub mod child_process;
 pub mod child_process_fork;
+mod child_process_options;
+mod child_process_pipes;
 pub mod commonjs_resolver;
 pub mod crypto;
 pub(crate) mod crypto_dh;

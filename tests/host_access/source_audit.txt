@@ -12,8 +12,9 @@ src/ffi/mod.rs: native
 src/kv/mod.rs: file
 src/napi/mod.rs: native # opens what `process.dlopen` allowed
 src/nodejs_core/child_pids.rs: process
-src/nodejs_core/child_process.rs: process
 src/nodejs_core/child_process_fork.rs: env net process # the IPC channel to a fork
+src/nodejs_core/child_process_options.rs: process
+src/nodejs_core/child_process_pipes.rs: process
 src/nodejs_core/commonjs_resolver.rs: file
 src/nodejs_core/dns.rs: file net
 src/nodejs_core/fast_path.rs: file
