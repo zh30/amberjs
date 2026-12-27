@@ -286,8 +286,8 @@ fn test_child_process_spawn_returns_pending_stub() {
         .expect("read spawn callback result");
     assert_eq!(
         after.trim(),
-        "true:amberjs-spawn\n::null",
-        "spawn callback should receive null error plus real stdout on a later turn"
+        "true:amberjs-spawn\n::0",
+        "spawn callback should receive null error plus real stdout on a later turn (exitCode set before callback)"
     );
 }
 
