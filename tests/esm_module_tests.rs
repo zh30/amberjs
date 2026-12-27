@@ -1785,7 +1785,9 @@ fn runtime_cjs_file_dynamic_import_relative_and_builtin() {
         module.exports = (async () => {
             const rel = await import('./rel.mjs');
             const path = await import('node:path');
-            return `${rel.v}:${path.join('a', 'b')}`;
+            const out = `${rel.v}:${path.join('a', 'b')}`;
+            console.log(out);
+            return out;
         })();
         "#,
     )
