@@ -1,6 +1,9 @@
-# Homebrew formula template for Amberjs. Not installable yet: the SHA256 values
-# below are placeholders and zh30/homebrew-tap does not carry this formula.
-# Do not document a `brew install` command until both are fixed.
+# Homebrew formula template for Amberjs. Darwin URLs match release-assets.yml
+# archives (`amber-v#{version}-*-apple-darwin.tar.gz`). macOS SHA256 lines stay
+# all-zero until a tag release builds both Darwin tarballs on the self-hosted
+# `amber-macos` runner and this file is rewritten by update_homebrew_formula.py.
+# Linux hashes track the last published release. zh30/homebrew-tap does not
+# carry this formula yet; do not document `brew install` until that tap exists.
 class Amber < Formula
   desc "JavaScript/TypeScript runtime built with Rust and V8"
   homepage "https://amberjs.com"
