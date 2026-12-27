@@ -663,7 +663,7 @@ test("four", () => { expect(4).toBe(4); });
                 "--parallel",
                 "--bail",
                 "--timeout",
-                "30",
+                "30000",
                 "bail.test.js",
             ],
             Some(workers),
