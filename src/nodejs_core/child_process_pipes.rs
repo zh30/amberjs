@@ -74,9 +74,7 @@ pub fn cp_pipe_stream_on_callback(
     mut retval: v8::ReturnValue,
 ) {
     let this = args.this();
-    let this_obj = if let Ok(obj) = v8::Local::<v8::Object>::try_from(this) {
-        obj
-    } else {
+    let Ok(this_obj) = v8::Local::<v8::Object>::try_from(this) else {
         retval.set(this.into());
         return;
     };
