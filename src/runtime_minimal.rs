@@ -229,6 +229,8 @@ struct EsmModuleLoadState {
     ///   settles — resolving `import()` on status alone exposes TDZ bindings
     ///   and swallows TLA rejections. Flush must follow the evaluation Promise.
     pending_dynamic_imports: Vec<PendingDynamicImport>,
+    /// Tracks `globalThis.__amberjsModuleCacheGeneration` when a path was linked.
+    modules_cache_generation_by_path: HashMap<PathBuf, u64>,
 }
 
 struct PendingDynamicImport {
@@ -5482,7 +5484,33 @@ impl MinimalRuntime {
             cjs_synthetic_default_by_identity: parent.cjs_synthetic_default_by_identity.clone(),
             pending_dynamic_imports: Vec::new(),
             pending_error: None,
+            modules_cache_generation_by_path: parent.modules_cache_generation_by_path.clone(),
         }
+    }
+
+    fn module_cache_generation(scope: &mut v8::PinScope) -> u64 {
+        let global = scope.get_current_context().global(scope);
+        let Some(key) = v8::String::new(scope, "__amberjsModuleCacheGeneration") else {
+            return 0;
+        };
+        global
+            .get(scope, key.into())
+            .and_then(|value| value.integer_value(scope))
+            .filter(|generation| *generation >= 0)
+            .map(|generation| generation as u64)
+            .unwrap_or(0)
+    }
+
+    fn esm_module_cache_is_current(scope: &mut v8::PinScope, path: &Path) -> bool {
+        let generation = Self::module_cache_generation(scope);
+        ESM_MODULE_LOAD_STATE.with(|state| {
+            state
+                .borrow()
+                .as_ref()
+                .and_then(|state| state.modules_cache_generation_by_path.get(path))
+                .map(|stored| *stored == generation)
+                .unwrap_or(false)
+        })
     }
 
     fn merge_esm_module_load_state(parent: &mut EsmModuleLoadState, child: EsmModuleLoadState) {
@@ -5513,6 +5541,9 @@ impl MinimalRuntime {
         parent
             .pending_dynamic_imports
             .extend(child.pending_dynamic_imports);
+        for (path, generation) in child.modules_cache_generation_by_path {
+            parent.modules_cache_generation_by_path.insert(path, generation);
+        }
     }
 
     fn esm_namespace_cache_objects<'scope>(
@@ -5697,6 +5728,7 @@ impl MinimalRuntime {
             esm_host::remember_module_path(scope, script_id, path);
         }
         let module_global = v8::Global::new(scope, module);
+        let cache_generation = Self::module_cache_generation(scope);
         ESM_MODULE_LOAD_STATE.with(|state| {
             if let Some(state) = state.borrow_mut().as_mut() {
                 state
@@ -5705,6 +5737,9 @@ impl MinimalRuntime {
                 state
                     .source_fingerprints_by_path
                     .insert(path.to_path_buf(), source_fingerprint);
+                state
+                    .modules_cache_generation_by_path
+                    .insert(path.to_path_buf(), cache_generation);
                 if let Some(script_id) = script_id {
                     state
                         .paths_by_script_id
@@ -5725,6 +5760,7 @@ impl MinimalRuntime {
                 return;
             };
 
+            let cache_generation = Self::module_cache_generation(scope);
             for (path, cached_module) in module_cache {
                 let Some(source_fingerprint) = module_cache_fingerprints.get(path) else {
                     continue;
@@ -5736,6 +5772,9 @@ impl MinimalRuntime {
                 state
                     .source_fingerprints_by_path
                     .insert(path.clone(), *source_fingerprint);
+                state
+                    .modules_cache_generation_by_path
+                    .insert(path.clone(), cache_generation);
                 if let Some(script_id) = module.script_id() {
                     state.paths_by_script_id.insert(script_id, path.clone());
                 }
@@ -6243,7 +6282,9 @@ impl MinimalRuntime {
                 .and_then(|state| state.modules_by_path.get(&module_path).cloned())
         });
         if let Some(cached_module) = cached_module {
-            return Ok((v8::Local::new(scope, cached_module), module_path));
+            if Self::esm_module_cache_is_current(scope, &module_path) {
+                return Ok((v8::Local::new(scope, cached_module), module_path));
+            }
         }
 
         if let Some(namespace) = Self::cached_esm_namespace_for_dynamic_import(scope, &module_path)?
@@ -6701,7 +6742,9 @@ impl MinimalRuntime {
                 .and_then(|state| state.modules_by_path.get(&module_path).cloned())
         });
         if let Some(cached_module) = cached_module {
-            return Some(v8::Local::new(scope, cached_module));
+            if Self::esm_module_cache_is_current(scope, &module_path) {
+                return Some(v8::Local::new(scope, cached_module));
+            }
         }
 
         let module_code =
@@ -17585,7 +17628,9 @@ impl MinimalRuntime {
                 });
                 if let Some(linked_module) = linked_module {
                     let module = v8::Local::new(scope, &linked_module);
-                    if module.get_status() == v8::ModuleStatus::Evaluated {
+                    if module.get_status() == v8::ModuleStatus::Evaluated
+                        && Self::esm_module_cache_is_current(scope, &module_path)
+                    {
                         let namespace = module.get_module_namespace();
                         let namespace = Self::require_esm_exports(scope, namespace);
                         cache_obj.set(scope, cache_key.into(), namespace);
