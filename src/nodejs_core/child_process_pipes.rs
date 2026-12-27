@@ -74,10 +74,8 @@ pub fn cp_pipe_stream_on_callback(
     mut retval: v8::ReturnValue,
 ) {
     let this = args.this();
-    let Ok(this_obj) = v8::Local::<v8::Object>::try_from(this) else {
-        retval.set(this.into());
-        return;
-    };
+    // Method `this` for our pipe streams is always an object (Clippy: irrefutable try_from).
+    let this_obj = v8::Local::<v8::Object>::try_from(this).unwrap();
     let Some(stream_id) = stream_id_from_object(scope, this_obj) else {
         retval.set(this.into());
         return;
