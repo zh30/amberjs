@@ -1612,6 +1612,9 @@ fn extract_string_option(
     if let Ok(obj) = v8::Local::<v8::Object>::try_from(*options) {
         let key_str = v8::String::new(scope, key).unwrap();
         if let Some(val) = obj.get(scope, key_str.into()) {
+            if val.is_undefined() || val.is_null() {
+                return default.to_string();
+            }
             if let Some(s) = val.to_string(scope) {
                 return s.to_rust_string_lossy(scope);
             }

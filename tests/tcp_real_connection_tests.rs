@@ -16,6 +16,7 @@ fn test_tcp_socket_creation() {
             port: 8080,
             host: 'localhost'
         });
+        socket.on('error', () => {});
         typeof socket === 'object' &&
         socket.remotePort === 8080 &&
         socket.remoteAddress === 'localhost';
@@ -40,6 +41,7 @@ fn test_socket_properties() {
             host: 'localhost',
             localPort: 12345
         });
+        socket.on('error', () => {});
         socket.remoteAddress !== undefined &&
         socket.remotePort === 8080 &&
         socket.localPort === 12345;
@@ -60,6 +62,7 @@ fn test_socket_methods() {
 
     let code = r#"
         const socket = net.connect({ port: 80 });
+        socket.on('error', () => {});
         typeof socket.write === 'function' &&
         typeof socket.end === 'function' &&
         typeof socket.destroy === 'function' &&
@@ -81,6 +84,7 @@ fn test_socket_event_methods() {
 
     let code = r#"
         const socket = net.connect({ port: 80 });
+        socket.on('error', () => {});
         typeof socket.on === 'function' &&
         typeof socket.once === 'function' &&
         typeof socket.emit === 'function';
@@ -140,6 +144,8 @@ fn test_create_connection_equals_connect() {
     let code = r#"
         const c1 = net.connect({ port: 80 });
         const c2 = net.createConnection({ port: 80 });
+        c1.on('error', () => {});
+        c2.on('error', () => {});
         typeof c1 === 'object' && typeof c2 === 'object';
     "#;
     let result = runtime.execute_code(code).expect("Execution failed");
@@ -154,6 +160,7 @@ fn test_socket_read_returns_null() {
 
     let code = r#"
         const socket = net.connect({ port: 80 });
+        socket.on('error', () => {});
         const data = socket.read();
         data === null;
     "#;
