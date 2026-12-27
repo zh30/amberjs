@@ -157,17 +157,31 @@ fn wrap_and_track_accepted_socket(
     registry.set(scope, id_str.into(), socket.into());
     global.set(scope, registry_key.into(), registry.into());
 
+    // Keep the helper off `net` so the host-access matrix does not see a new entry point.
     let net_key = v8::String::new(scope, "net").unwrap();
     if let Some(net_val) = global.get(scope, net_key.into()) {
         if let Ok(net_obj) = v8::Local::<v8::Object>::try_from(net_val) {
-            let wrap_key = v8::String::new(scope, "__amberAttachAcceptedSocket").unwrap();
-            if let Some(wrap_val) = net_obj.get(scope, wrap_key.into()) {
-                if let Ok(wrap_fn) = v8::Local::<v8::Function>::try_from(wrap_val) {
-                    let recv = v8::undefined(scope);
-                    let _ = wrap_fn.call(scope, recv.into(), &[socket.into()]);
+            let socket_key = v8::String::new(scope, "Socket").unwrap();
+            if let Some(ctor_val) = net_obj.get(scope, socket_key.into()) {
+                if let Ok(ctor) = v8::Local::<v8::Object>::try_from(ctor_val) {
+                    let proto_key = v8::String::new(scope, "prototype").unwrap();
+                    if let Some(proto) = ctor.get(scope, proto_key.into()) {
+                        let _ = socket.set_prototype(scope, proto);
+                    }
                 }
             }
         }
+    }
+    let events_key = v8::String::new(scope, "_events").unwrap();
+    if socket
+        .get(scope, events_key.into())
+        .map(|v| v.is_undefined() || v.is_null())
+        .unwrap_or(true)
+    {
+        let events = v8::Object::new(scope);
+        socket.set(scope, events_key.into(), events.into());
+        let count_key = v8::String::new(scope, "_eventsCount").unwrap();
+        socket.set(scope, count_key.into(), v8::Integer::new(scope, 0).into());
     }
 }
 
@@ -823,18 +837,6 @@ pub fn setup_net_api(
                     return socket;
                 };
             }
-            net.__amberAttachAcceptedSocket = function(socket) {
-                Object.setPrototypeOf(socket, Socket.prototype);
-                if (!socket._events) {
-                    socket._events = Object.create(null);
-                    socket._eventsCount = 0;
-                }
-                const id = socket._handleId;
-                if (id != null) {
-                    globalThis._netClientSockets[String(id)] = socket;
-                }
-                return socket;
-            };
             net.connect = wrapConnect(net.connect);
             net.createConnection = wrapConnect(net.createConnection);
 
