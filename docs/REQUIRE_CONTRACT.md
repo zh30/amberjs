@@ -104,7 +104,7 @@ Under `amber run --sandbox` (and any other permission-broker deny of filesystem 
 - `createRequire(…).resolve` and `createRequire(…).main`.
 - npm lifecycle, Yarn/pnpm resolution, or reading lockfiles during `require`.
 - Promoting builtin module method tables to Stable by naming them here.
-- Claiming webpack/Node ESM interop parity beyond “`require` of an ESM file returns that namespace object or its `"module.exports"` export”. `require` and `import` of the same ES module evaluate it separately.
+- Claiming webpack/Node ESM interop parity beyond “`require` of an ESM file returns that namespace object or its `"module.exports"` export”. Dynamic `import()` and `require` of the same absolute ES module path share one evaluation when both run in the same isolate turn (including CJS files with `import()`).
 
 ## Tests
 

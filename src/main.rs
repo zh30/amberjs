@@ -3610,6 +3610,7 @@ function __amberjsCaptureModuleCaches() {
     esmNamespaceCache: globalThis.__amberjsEsmNamespaceCache,
     hasEsmNamespaceFingerprintCache: Object.prototype.hasOwnProperty.call(globalThis, "__amberjsEsmNamespaceFingerprintCache"),
     esmNamespaceFingerprintCache: globalThis.__amberjsEsmNamespaceFingerprintCache,
+    moduleCacheGeneration: globalThis.__amberjsModuleCacheGeneration || 0,
     mockModuleExports: __amberjsMockModuleExports
   };
 }
@@ -3632,6 +3633,7 @@ function __amberjsRestoreModuleCaches(caches) {
   } else {
     delete globalThis.__amberjsEsmNamespaceFingerprintCache;
   }
+  globalThis.__amberjsModuleCacheGeneration = caches.moduleCacheGeneration;
   __amberjsMockModuleExports = caches.mockModuleExports;
 }
 
@@ -3639,6 +3641,8 @@ function __amberjsUseFreshModuleCaches() {
   globalThis.__amberjsModuleCache = Object.create(null);
   globalThis.__amberjsEsmNamespaceCache = Object.create(null);
   globalThis.__amberjsEsmNamespaceFingerprintCache = Object.create(null);
+  globalThis.__amberjsModuleCacheGeneration =
+    (globalThis.__amberjsModuleCacheGeneration || 0) + 1;
   __amberjsResetMockModuleInstances();
 }
 
