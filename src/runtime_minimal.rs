@@ -5470,6 +5470,112 @@ impl MinimalRuntime {
         *blake3::hash(source).as_bytes()
     }
 
+    fn seed_esm_child_load_state_from_parent(parent: &EsmModuleLoadState) -> EsmModuleLoadState {
+        EsmModuleLoadState {
+            modules_by_path: parent.modules_by_path.clone(),
+            source_fingerprints_by_path: parent.source_fingerprints_by_path.clone(),
+            paths_by_script_id: parent.paths_by_script_id.clone(),
+            cjs_synthetic_exports_by_identity: parent.cjs_synthetic_exports_by_identity.clone(),
+            cjs_synthetic_named_exports_by_identity: parent
+                .cjs_synthetic_named_exports_by_identity
+                .clone(),
+            cjs_synthetic_default_by_identity: parent.cjs_synthetic_default_by_identity.clone(),
+            pending_dynamic_imports: Vec::new(),
+            pending_error: None,
+        }
+    }
+
+    fn merge_esm_module_load_state(parent: &mut EsmModuleLoadState, child: EsmModuleLoadState) {
+        for (path, module) in child.modules_by_path {
+            parent.modules_by_path.insert(path, module);
+        }
+        for (path, fingerprint) in child.source_fingerprints_by_path {
+            parent.source_fingerprints_by_path.insert(path, fingerprint);
+        }
+        for (script_id, path) in child.paths_by_script_id {
+            parent.paths_by_script_id.insert(script_id, path);
+        }
+        for (identity, exports) in child.cjs_synthetic_exports_by_identity {
+            parent
+                .cjs_synthetic_exports_by_identity
+                .insert(identity, exports);
+        }
+        for (identity, names) in child.cjs_synthetic_named_exports_by_identity {
+            parent
+                .cjs_synthetic_named_exports_by_identity
+                .insert(identity, names);
+        }
+        for (identity, default_export) in child.cjs_synthetic_default_by_identity {
+            parent
+                .cjs_synthetic_default_by_identity
+                .insert(identity, default_export);
+        }
+        parent
+            .pending_dynamic_imports
+            .extend(child.pending_dynamic_imports);
+    }
+
+    fn esm_namespace_cache_objects<'scope>(
+        scope: &mut v8::PinScope<'scope, '_>,
+    ) -> Option<(v8::Local<'scope, v8::Object>, v8::Local<'scope, v8::Object>)> {
+        let global = scope.get_current_context().global(scope);
+        let cache_global_key = v8::String::new(scope, "__amberjsEsmNamespaceCache")?;
+        let fingerprint_cache_global_key =
+            v8::String::new(scope, "__amberjsEsmNamespaceFingerprintCache")?;
+        let cache_obj = global
+            .get(scope, cache_global_key.into())
+            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?;
+        let fingerprint_cache_obj = global
+            .get(scope, fingerprint_cache_global_key.into())
+            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?;
+        Some((cache_obj, fingerprint_cache_obj))
+    }
+
+    fn cached_esm_namespace_for_dynamic_import<'scope>(
+        scope: &mut v8::PinScope<'scope, '_>,
+        module_path: &Path,
+    ) -> Result<Option<v8::Local<'scope, v8::Value>>, String> {
+        let Some((cache_obj, fingerprint_cache_obj)) = Self::esm_namespace_cache_objects(scope)
+        else {
+            return Ok(None);
+        };
+        let cache_key_string = module_path.to_string_lossy().to_string();
+        let cache_key = v8::String::new(scope, &cache_key_string)
+            .ok_or_else(|| "Failed to create namespace cache key".to_string())?;
+        let Some(cached_namespace) = cache_obj.get(scope, cache_key.into()) else {
+            return Ok(None);
+        };
+        if cached_namespace.is_undefined() {
+            return Ok(None);
+        }
+        if let Some(graph_fingerprints) = fingerprint_cache_obj
+            .get(scope, cache_key.into())
+            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+        {
+            match Self::cached_esm_namespace_graph_is_fresh(scope, graph_fingerprints) {
+                Ok(true) => return Ok(Some(cached_namespace)),
+                Ok(false) => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(Some(cached_namespace))
+    }
+
+    fn create_namespace_bridge_synthetic_module<'scope>(
+        scope: &mut v8::PinScope<'scope, '_>,
+        module_path: &Path,
+        namespace: v8::Local<'scope, v8::Value>,
+    ) -> Result<v8::Local<'scope, v8::Module>, String> {
+        let default_key = v8::String::new(scope, "default").unwrap();
+        let default_export = v8::Local::<v8::Object>::try_from(namespace)
+            .ok()
+            .and_then(|namespace_object| namespace_object.get(scope, default_key.into()))
+            .filter(|value| !value.is_undefined())
+            .unwrap_or(namespace);
+        let label = format!("amberjs:namespace-bridge:{}", module_path.to_string_lossy());
+        Self::create_exports_synthetic_module(scope, &label, namespace, default_export)
+    }
+
     fn read_file_backed_esm_fingerprint(path: &Path) -> Result<[u8; 32], String> {
         crate::permissions::check_global_permission(
             crate::permissions::PermissionKind::FileSystem,
@@ -6140,6 +6246,15 @@ impl MinimalRuntime {
             return Ok((v8::Local::new(scope, cached_module), module_path));
         }
 
+        if let Some(namespace) = Self::cached_esm_namespace_for_dynamic_import(scope, &module_path)?
+        {
+            let module =
+                Self::create_namespace_bridge_synthetic_module(scope, &module_path, namespace)?;
+            let module_fingerprint = Self::read_file_backed_esm_fingerprint(&module_path)?;
+            Self::remember_esm_module(scope, &module_path, module, module_fingerprint);
+            return Ok((module, module_path));
+        }
+
         let module_format = crate::nodejs_core::commonjs_resolver::classify_commonjs_file(
             &module_path,
         )
@@ -6378,7 +6493,10 @@ impl MinimalRuntime {
     ) -> Result<v8::Local<'scope, v8::Module>, String> {
         let exports = Self::require_commonjs_for_esm(scope, module_path)?;
         let label = format!("amberjs:commonjs:{}", module_path.to_string_lossy());
-        Self::create_exports_synthetic_module(scope, &label, exports, exports)
+        let module = Self::create_exports_synthetic_module(scope, &label, exports, exports)?;
+        let module_fingerprint = Self::read_file_backed_esm_fingerprint(module_path)?;
+        Self::remember_esm_module(scope, module_path, module, module_fingerprint);
+        Ok(module)
     }
 
     /// Synthetic ES module over an already loaded exports value.
@@ -6687,8 +6805,13 @@ impl MinimalRuntime {
     > {
         let main_module_path = Self::normalized_module_path(Path::new(main_module_filename));
 
+        let parent_state = ESM_MODULE_LOAD_STATE.with(|state| state.borrow_mut().take());
+        let child_state = parent_state
+            .as_ref()
+            .map(Self::seed_esm_child_load_state_from_parent)
+            .unwrap_or_default();
         ESM_MODULE_LOAD_STATE.with(|state| {
-            *state.borrow_mut() = Some(EsmModuleLoadState::default());
+            *state.borrow_mut() = Some(child_state);
         });
 
         let main_fingerprint = Self::esm_source_fingerprint(code.as_bytes());
@@ -6758,8 +6881,21 @@ impl MinimalRuntime {
             Ok((v8::Local::new(scope, namespace_global), source_fingerprints))
         })();
 
-        ESM_MODULE_LOAD_STATE.with(|state| {
-            *state.borrow_mut() = None;
+        let child_state = ESM_MODULE_LOAD_STATE.with(|state| state.borrow_mut().take());
+        ESM_MODULE_LOAD_STATE.with(|state| match (parent_state, child_state) {
+            (Some(mut parent), Some(child)) => {
+                Self::merge_esm_module_load_state(&mut parent, child);
+                *state.borrow_mut() = Some(parent);
+            }
+            (Some(parent), None) => {
+                *state.borrow_mut() = Some(parent);
+            }
+            (None, Some(child)) => {
+                *state.borrow_mut() = Some(child);
+            }
+            (None, None) => {
+                *state.borrow_mut() = None;
+            }
         });
 
         result
@@ -17438,6 +17574,23 @@ impl MinimalRuntime {
                                 }
                             }
                         }
+                    }
+                }
+
+                let linked_module = ESM_MODULE_LOAD_STATE.with(|state| {
+                    state
+                        .borrow()
+                        .as_ref()
+                        .and_then(|state| state.modules_by_path.get(&module_path).cloned())
+                });
+                if let Some(linked_module) = linked_module {
+                    let module = v8::Local::new(scope, &linked_module);
+                    if module.get_status() == v8::ModuleStatus::Evaluated {
+                        let namespace = module.get_module_namespace();
+                        let namespace = Self::require_esm_exports(scope, namespace);
+                        cache_obj.set(scope, cache_key.into(), namespace);
+                        retval.set(namespace);
+                        return None;
                     }
                 }
 

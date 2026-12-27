@@ -1688,3 +1688,125 @@ fn test_circular_exports() {
     let result = runtime.execute_code(code).expect("Execution failed");
     assert_eq!(result.trim(), "2");
 }
+
+/// ESM static import of CommonJS that `require`s an ES module must not wipe loader state.
+#[test]
+#[serial]
+fn runtime_esm_import_commonjs_that_requires_esm_evaluates_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let app_dir = temp.path().join("app");
+    fs::create_dir_all(&app_dir).unwrap();
+    let main_path = app_dir.join("main.mjs");
+    fs::write(
+        app_dir.join("inner.mjs"),
+        r#"
+        globalThis.__esmCjsEsmLoads = (globalThis.__esmCjsEsmLoads || 0) + 1;
+        export const n = globalThis.__esmCjsEsmLoads;
+        "#,
+    )
+    .unwrap();
+    fs::write(
+        app_dir.join("helper.cjs"),
+        r#"
+        const inner = require('./inner.mjs');
+        module.exports = { inner: inner.n };
+        "#,
+    )
+    .unwrap();
+
+    let mut runtime = MinimalRuntime::new().expect("Failed to create runtime");
+    runtime.set_main_module_path(&main_path);
+    let code = r#"
+        const helper = (await import('./helper.cjs')).default;
+        globalThis.__esmCjsEsmResult = `${helper.inner}:${globalThis.__esmCjsEsmLoads}`;
+    "#;
+
+    runtime.execute_code(code).expect("Execution failed");
+    let result = runtime
+        .execute_code("globalThis.__esmCjsEsmResult")
+        .expect("result marker");
+    assert_eq!(result.trim(), "1:1");
+}
+
+/// `import()` and `require` of the same ES module share one evaluation (CJS host).
+#[test]
+#[serial]
+fn runtime_cjs_dynamic_import_and_require_share_esm_graph() {
+    let temp = tempfile::tempdir().unwrap();
+    let app_dir = temp.path().join("app");
+    fs::create_dir_all(&app_dir).unwrap();
+    let main_path = app_dir.join("main.js");
+    fs::write(
+        app_dir.join("dep.mjs"),
+        r#"
+        globalThis.__cjsImportRequireLoads =
+            (globalThis.__cjsImportRequireLoads || 0) + 1;
+        export const x = globalThis.__cjsImportRequireLoads;
+        "#,
+    )
+    .unwrap();
+
+    let mut runtime = MinimalRuntime::new().expect("Failed to create runtime");
+    runtime.set_main_module_path(&main_path);
+    let code = r#"
+        globalThis.__cjsImportRequireDone = false;
+        (async () => {
+            const imported = await import('./dep.mjs');
+            const required = require('./dep.mjs');
+            globalThis.__cjsImportRequireResult =
+                `${imported === required}:${globalThis.__cjsImportRequireLoads}:${imported.x}`;
+            globalThis.__cjsImportRequireDone = true;
+        })();
+    "#;
+
+    runtime.execute_code(code).expect("Execution failed");
+    let done = runtime
+        .execute_code("globalThis.__cjsImportRequireDone")
+        .expect("completion marker");
+    assert_eq!(done.trim(), "true");
+    let result = runtime
+        .execute_code("globalThis.__cjsImportRequireResult")
+        .expect("result");
+    assert_eq!(result.trim(), "true:1:1");
+}
+
+/// CJS file can dynamic-import builtins and relative ESM in one turn.
+#[test]
+#[serial]
+fn runtime_cjs_file_dynamic_import_relative_and_builtin() {
+    let temp = tempfile::tempdir().unwrap();
+    let app_dir = temp.path().join("app");
+    fs::create_dir_all(&app_dir).unwrap();
+    let main_path = app_dir.join("entry.cjs");
+    fs::write(app_dir.join("rel.mjs"), "export const v = 7;").unwrap();
+    fs::write(
+        &main_path,
+        r#"
+        module.exports = (async () => {
+            const rel = await import('./rel.mjs');
+            const path = await import('node:path');
+            return `${rel.v}:${path.join('a', 'b')}`;
+        })();
+        "#,
+    )
+    .unwrap();
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_amber"))
+        .arg("run")
+        .arg(&main_path)
+        .output()
+        .expect("amber run");
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.status.success(),
+        "amber run should succeed: {combined}"
+    );
+    assert!(
+        combined.contains("7:a/b"),
+        "expected dynamic import output, got: {combined}"
+    );
+}
