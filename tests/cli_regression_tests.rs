@@ -1960,7 +1960,7 @@ test("runs after done completed", () => {
     .expect("failed to write test file");
 
     let output = Command::new(amber_path())
-        .args(["test", "--timeout", "1"])
+        .args(["test", "--timeout", "1000"])
         .arg(&test_file)
         .output()
         .expect("failed to execute amber test");
@@ -1997,7 +1997,7 @@ test("fails through done callback", (done) => {
     .expect("failed to write test file");
 
     let output = Command::new(amber_path())
-        .args(["test", "--timeout", "1"])
+        .args(["test", "--timeout", "1000"])
         .arg(&test_file)
         .output()
         .expect("failed to execute amber test");
@@ -2036,7 +2036,7 @@ test("does not mix done and promise", (done) => {
     .expect("failed to write test file");
 
     let output = Command::new(amber_path())
-        .args(["test", "--timeout", "1"])
+        .args(["test", "--timeout", "1000"])
         .arg(&test_file)
         .output()
         .expect("failed to execute amber test");
@@ -5106,7 +5106,7 @@ test("waits for hook done callbacks", () => {
     .expect("failed to write test file");
 
     let output = Command::new(amber_path())
-        .args(["test", "--timeout", "1"])
+        .args(["test", "--timeout", "1000"])
         .arg(&test_file)
         .output()
         .expect("failed to execute amber test");
@@ -5145,7 +5145,7 @@ test("does not run after failing hook", () => {
     .expect("failed to write test file");
 
     let output = Command::new(amber_path())
-        .args(["test", "--timeout", "1"])
+        .args(["test", "--timeout", "1000"])
         .arg(&test_file)
         .output()
         .expect("failed to execute amber test");
@@ -5194,7 +5194,7 @@ test("does not mix hook done and promise", () => {
     .expect("failed to write test file");
 
     let output = Command::new(amber_path())
-        .args(["test", "--timeout", "1"])
+        .args(["test", "--timeout", "1000"])
         .arg(&test_file)
         .output()
         .expect("failed to execute amber test");
@@ -6254,7 +6254,7 @@ test("slow promise", () => new Promise((resolve) => {
         "--timeout should fail a slow promise. output: {combined}"
     );
     assert!(
-        combined.contains("timed out after 0s"),
+        combined.contains("timed out after 0ms"),
         "timeout failure should mention the configured timeout. output: {combined}"
     );
 }
@@ -6295,9 +6295,9 @@ test("pending promise must not be treated as passed", () => new Promise((resolve
 }
 
 #[test]
-fn test_command_timeout_seconds_are_not_capped_to_75ms() {
+fn test_command_timeout_milliseconds_are_not_capped_to_75ms() {
     let dir = tempdir().expect("failed to create tempdir");
-    let test_file = dir.path().join("timeout_seconds.test.js");
+    let test_file = dir.path().join("timeout_ms.test.js");
     std::fs::write(
         &test_file,
         r#"
@@ -6309,7 +6309,7 @@ test("settles before one second", () => new Promise((resolve) => {
     .expect("failed to write test file");
 
     let output = Command::new(amber_path())
-        .args(["test", "--timeout", "1"])
+        .args(["test", "--timeout", "1000"])
         .arg(&test_file)
         .output()
         .expect("failed to execute amber test");
@@ -6321,11 +6321,11 @@ test("settles before one second", () => new Promise((resolve) => {
     );
     assert!(
         output.status.success(),
-        "--timeout 1 should not be capped to 75ms. output: {combined}"
+        "--timeout 1000 should not be capped to 75ms. output: {combined}"
     );
     assert!(
         combined.contains("1 passed, 0 failed"),
-        "the 120ms test should complete within the configured second. output: {combined}"
+        "the 120ms test should complete within the configured millisecond budget. output: {combined}"
     );
 }
 
