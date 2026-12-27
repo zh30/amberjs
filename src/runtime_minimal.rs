@@ -5542,7 +5542,9 @@ impl MinimalRuntime {
             .pending_dynamic_imports
             .extend(child.pending_dynamic_imports);
         for (path, generation) in child.modules_cache_generation_by_path {
-            parent.modules_cache_generation_by_path.insert(path, generation);
+            parent
+                .modules_cache_generation_by_path
+                .insert(path, generation);
         }
     }
 
