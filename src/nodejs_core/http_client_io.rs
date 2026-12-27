@@ -20,6 +20,12 @@ pub fn attach_http_client_body_id(scope: &mut v8::PinScope, req: v8::Local<v8::O
     let key = v8::String::new(scope, HTTP_BODY_ID_KEY).unwrap();
     let id_val = v8::Number::new(scope, id as f64);
     req.set(scope, key.into(), id_val.into());
+    let body_key = v8::String::new(scope, "_body").unwrap();
+    req.set(
+        scope,
+        body_key.into(),
+        v8::String::new(scope, "").unwrap().into(),
+    );
     if let Ok(mut map) = HTTP_REQ_BODIES.lock() {
         map.insert(id, Vec::new());
     }
@@ -81,6 +87,22 @@ pub fn append_http_client_body(
         if let Some(vec) = map.get_mut(&id) {
             vec.extend_from_slice(&bytes);
         }
+    }
+    // String chunks still mirror onto `_body` for legacy introspection/tests.
+    if chunk.is_string() {
+        let body_key = v8::String::new(scope, "_body").unwrap();
+        let existing = req
+            .get(scope, body_key.into())
+            .map(|v| string_from_v8_value(scope, v))
+            .unwrap_or_default();
+        let chunk_s = string_from_v8_value(scope, chunk);
+        req.set(
+            scope,
+            body_key.into(),
+            v8::String::new(scope, &format!("{existing}{chunk_s}"))
+                .unwrap()
+                .into(),
+        );
     }
 }
 
