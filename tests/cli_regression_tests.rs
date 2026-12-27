@@ -1762,11 +1762,8 @@ fn run_file_resolves_commonjs_relative_to_script_directory() {
     std::fs::write(lib_dir.join("index.js"), "exports.value = 314;")
         .expect("failed to write lib module");
     let main_file = app_dir.join("main.js");
-    std::fs::write(
-        &main_file,
-        "console.log(require('./lib').value);",
-    )
-    .expect("failed to write main file");
+    std::fs::write(&main_file, "console.log(require('./lib').value);")
+        .expect("failed to write main file");
 
     let output = Command::new(amber_path())
         .arg("run")
