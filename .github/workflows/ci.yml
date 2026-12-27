@@ -213,6 +213,8 @@ jobs:
         run: cargo test --test http_server_contract_tests -- --test-threads=1
       - name: node http client Stable contract
         run: cargo test --test http_client_contract_tests -- --test-threads=1
+      - name: node http client net-02 contract
+        run: cargo test --test http_client_net02_contract_tests -- --test-threads=1
 
       - name: node https client Stable contract
         run: cargo test --test https_client_contract_tests -- --test-threads=1

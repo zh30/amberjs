@@ -22,6 +22,7 @@ pub mod fs;
 pub mod fs_watch; // G64: fs.watch / watchFile (notify + poll)
 pub mod http;
 pub mod http2;
+mod http_client_io;
 pub mod https;
 pub mod inspect;
 pub mod net;

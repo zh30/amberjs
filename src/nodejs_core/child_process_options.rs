@@ -138,7 +138,10 @@ fn parse_stdio_config(scope: &mut v8::PinScope, opts: v8::Local<v8::Object>) -> 
     CpStdioConfig::spawn_defaults()
 }
 
-fn v8_value_to_bytes(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> Option<Vec<u8>> {
+pub(crate) fn v8_value_to_bytes(
+    scope: &mut v8::PinScope,
+    value: v8::Local<v8::Value>,
+) -> Option<Vec<u8>> {
     if value.is_string() {
         return Some(string_from_v8_value(scope, value).into_bytes());
     }
