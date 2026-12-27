@@ -155,6 +155,31 @@ fn tag_v_star_publishes_non_draft_release_with_five_amber_archives() {
         yaml.contains("CARGO_REGISTRY_TOKEN is not set") || yaml.contains("skipping crates.io"),
         "missing crates.io token must be annotated, not silent success"
     );
+    let matrix = yaml
+        .split("matrix:")
+        .nth(1)
+        .expect("build matrix")
+        .split("\n    steps:")
+        .next()
+        .expect("matrix block");
+    assert!(
+        !matrix.contains("macos-latest"),
+        "Release Assets matrix must not schedule GitHub-hosted macos-latest: {matrix}"
+    );
+    for label in ["self-hosted", "macOS", "ARM64", "amber-macos"] {
+        assert!(
+            matrix.contains(label),
+            "Darwin build matrix must reference runner label {label:?}: {matrix}"
+        );
+    }
+    assert!(
+        yaml.contains("runs-on: ${{ fromJSON(matrix.os) }}"),
+        "matrix.os must use fromJSON for hosted vs self-hosted runner labels"
+    );
+    assert!(
+        yaml.contains("name: macOS runner PATH"),
+        "self-hosted macOS jobs must extend PATH for brew and rustup"
+    );
 }
 
 #[test]
@@ -803,6 +828,10 @@ fn homebrew_formula_points_at_github_release_assets() {
         );
     }
     assert!(formula.contains("https://github.com/zh30/amberjs/releases/download/"));
+    assert!(
+        formula.contains("on_macos do"),
+        "formula must keep separate Darwin URLs for arm64 vs Intel Homebrew"
+    );
 }
 
 #[test]
@@ -1140,7 +1169,7 @@ fn homebrew_updater_writes_nonzero_sha256_and_refuses_zeros() {
 }
 
 #[test]
-fn homebrew_updater_tolerates_missing_macos_archives_while_macos_ci_is_disabled() {
+fn homebrew_updater_requires_darwin_archives_with_macos_release_ci_enabled() {
     let script =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/update_homebrew_formula.py");
     let formula_src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Formula/amber.rb");
@@ -1151,7 +1180,12 @@ fn homebrew_updater_tolerates_missing_macos_archives_while_macos_ci_is_disabled(
     fs::copy(&formula_src, &formula).unwrap();
 
     let version = "1.11.0";
-    for target in ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"] {
+    for target in [
+        "aarch64-unknown-linux-gnu",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+    ] {
         fs::write(
             release.join(format!("amber-v{version}-{target}.tar.gz")),
             format!("dummy-{target}-payload"),
@@ -1176,8 +1210,22 @@ fn homebrew_updater_tolerates_missing_macos_archives_while_macos_ci_is_disabled(
     let output = run(&release);
     assert!(
         output.status.success(),
-        "Linux-only release must still update the formula: {}",
+        "five-archive release must update every formula platform: {}",
         String::from_utf8_lossy(&output.stderr)
+    );
+
+    let linux_only = dir.path().join("linux-only");
+    fs::create_dir_all(&linux_only).unwrap();
+    for target in ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"] {
+        fs::write(
+            linux_only.join(format!("amber-v{version}-{target}.tar.gz")),
+            format!("dummy-{target}-payload"),
+        )
+        .unwrap();
+    }
+    assert!(
+        !run(&linux_only).status.success(),
+        "missing Darwin archives must fail closed now that release-assets builds them"
     );
 
     let missing_linux = dir.path().join("empty");
