@@ -19,10 +19,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use super::http_client_io::{
+    append_http_client_body, attach_http_client_body_id, body_chunk_v8_value, take_http_client_body,
+};
 use super::tcp_async::{
     sync_http_request, sync_https_request, HttpRequestOptions, HttpsTlsOptions,
 };
 use crate::permissions::{check_global_permission, PermissionAction, PermissionKind, ResourceId};
+use std::sync::mpsc;
 
 use std::sync::atomic::AtomicU64;
 
@@ -2278,19 +2282,23 @@ fn install_http_res_pipe(scope: &mut v8::PinScope, obj: &v8::Local<v8::Object>) 
                             if let Some(w) = dest_obj.get(scope, wk.into()) {
                                 if w.is_function() {
                                     if let Ok(f) = v8::Local::<v8::Function>::try_from(w) {
-                                        let enc = v8::String::new(scope, "utf8").unwrap();
-                                        let noop = v8::Function::new(
-                                            scope,
-                                            |_s: &mut v8::PinScope,
-                                             _a: v8::FunctionCallbackArguments,
-                                             _r: v8::ReturnValue| {},
-                                        )
-                                        .unwrap();
-                                        f.call(
-                                            scope,
-                                            dest_obj.into(),
-                                            &[chunk, enc.into(), noop.into()],
-                                        );
+                                        if chunk.is_string() {
+                                            let enc = v8::String::new(scope, "utf8").unwrap();
+                                            let noop = v8::Function::new(
+                                                scope,
+                                                |_s: &mut v8::PinScope,
+                                                 _a: v8::FunctionCallbackArguments,
+                                                 _r: v8::ReturnValue| {},
+                                            )
+                                            .unwrap();
+                                            f.call(
+                                                scope,
+                                                dest_obj.into(),
+                                                &[chunk, enc.into(), noop.into()],
+                                            );
+                                        } else {
+                                            f.call(scope, dest_obj.into(), &[chunk]);
+                                        }
                                     }
                                 }
                             }
@@ -2493,7 +2501,39 @@ pub(crate) fn populate_client_request_object(
         req_obj.set(scope, response_callback_key.into(), callback);
     }
 
+    attach_http_client_body_id(scope, req_obj);
     install_http_event_methods(scope, &req_obj);
+}
+
+fn sync_http_request_with_host_pump(
+    scope: &mut v8::PinScope,
+    context: &v8::Local<v8::Context>,
+    options: HttpRequestOptions,
+    timeout_secs: u64,
+) -> Result<super::tcp_async::HttpResponse> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let result = sync_http_request(options, timeout_secs);
+        let _ = tx.send(result);
+    });
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1) + 2);
+    loop {
+        if let Ok(result) = rx.try_recv() {
+            return result;
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        pump_pending_http_requests_in_scope(scope, context);
+        let _ = super::net::pump_pending_net_connections_in_scope(scope, context);
+        let _ = super::net::pump_pending_socket_events_in_scope(scope, context);
+        let _ = super::child_process::pump_pending_child_process_jobs(scope);
+        crate::host_io::pump(scope);
+        thread::sleep(Duration::from_millis(2));
+    }
+    Err(anyhow::anyhow!(
+        "HTTP request timed out waiting for response"
+    ))
 }
 
 /// 把 req._headers 对象摊开为 (name, value) 列表发给对端（G72：此前被丢弃）。
@@ -2545,32 +2585,7 @@ fn http_req_end_callback(
         v8::undefined(scope).into()
     };
     if !a0.is_undefined() && !a0.is_function() {
-        // 与 write() 相同的 _body 字符串拼接
-        let body_key = v8::String::new(scope, "_body").unwrap();
-        let existing = this
-            .get(scope, body_key.into())
-            .unwrap_or(v8::undefined(scope).into());
-        let chunk_str = a0
-            .to_string(scope)
-            .map(|s| s.to_rust_string_lossy(scope))
-            .unwrap_or_default();
-        let combined = if existing.is_string() {
-            format!(
-                "{}{}",
-                existing
-                    .to_string(scope)
-                    .map(|s| s.to_rust_string_lossy(scope))
-                    .unwrap_or_default(),
-                chunk_str
-            )
-        } else {
-            chunk_str
-        };
-        this.set(
-            scope,
-            body_key.into(),
-            v8::String::new(scope, &combined).unwrap().into(),
-        );
+        append_http_client_body(scope, this, a0);
     }
 
     // Preview HTTPS: `_urlScheme === "https"` (from `https.request` / `https.get`,
@@ -2592,7 +2607,7 @@ fn http_req_end_callback(
     let default_port = if use_tls { 443 } else { 80 };
     let port = extract_integer_property(scope, &this, "port").unwrap_or(default_port);
     let path = extract_string_property(scope, &this, "path").unwrap_or_else(|| "/".to_string());
-    let body = extract_string_property(scope, &this, "_body").unwrap_or_default();
+    let body = take_http_client_body(scope, this);
     let reject_unauthorized = {
         let key = v8::String::new(scope, "_rejectUnauthorized").unwrap();
         this.get(scope, key.into())
@@ -2633,8 +2648,9 @@ fn http_req_end_callback(
         port: port as u16,
         path: path.clone(),
         headers: request_headers,
-        body: body.into_bytes(),
+        body,
     };
+    let context = scope.get_current_context();
     let http_response = if use_tls {
         sync_https_request(
             request_opts,
@@ -2646,7 +2662,7 @@ fn http_req_end_callback(
             10,
         )
     } else {
-        sync_http_request(request_opts, 10)
+        sync_http_request_with_host_pump(scope, &context, request_opts, 10)
     };
 
     // v0.3.84: 释放连接回连接池
@@ -2718,11 +2734,8 @@ fn http_req_end_callback(
 
     // IncomingMessage 缓冲投递：'data'(body) → 'end'（单块模型，见契约 Limits）
     if !resp.body.is_empty() {
-        let body_str = match std::str::from_utf8(&resp.body) {
-            Ok(s) => v8::String::new(scope, s).unwrap(),
-            Err(_) => v8::String::new(scope, "[binary data]").unwrap(),
-        };
-        http_emit_event(scope, &res_obj, "data", &[body_str.into()]);
+        let body_val = body_chunk_v8_value(scope, &resp.body);
+        http_emit_event(scope, &res_obj, "data", &[body_val]);
     }
     http_emit_event(scope, &res_obj, "end", &[]);
 
@@ -2825,13 +2838,9 @@ fn create_response_object_with_data<'a>(
     }
     res_obj.set(scope, headers_key.into(), headers_obj.into());
 
-    // body - 存储为字符串
     let body_key: _ = v8::String::new(scope, "body").unwrap();
-    let body_str = match std::str::from_utf8(body) {
-        Ok(s) => v8::String::new(scope, s).unwrap(),
-        Err(_) => v8::String::new(scope, "[binary data]").unwrap(),
-    };
-    res_obj.set(scope, body_key.into(), body_str.into());
+    let body_val = body_chunk_v8_value(scope, body);
+    res_obj.set(scope, body_key.into(), body_val);
 
     // bodyLength
     let body_length_key: _ = v8::String::new(scope, "bodyLength").unwrap();
@@ -2913,34 +2922,8 @@ fn http_req_write_callback(
     let this: _ = args.this();
     let chunk: _ = args.get(0);
 
-    // 存储写入的数据
     if !chunk.is_undefined() {
-        let body_key: _ = v8::String::new(scope, "_body").unwrap();
-        // 获取现有 body
-        let existing_body = this
-            .get(scope, body_key.into())
-            .unwrap_or(v8::undefined(scope).into());
-
-        // 追加新数据
-        if existing_body.is_string() {
-            // 字符串拼接 - 预先构建 Rust 字符串避免双重借用
-            let existing_str = existing_body.to_string(scope).unwrap();
-            let existing_rust = existing_str.to_rust_string_lossy(scope);
-
-            let chunk_rust = if chunk.is_string() {
-                let chunk_str = chunk.to_string(scope).unwrap();
-                chunk_str.to_rust_string_lossy(scope)
-            } else {
-                "[chunk]".to_string()
-            };
-
-            let combined_rust = format!("{}{}", existing_rust, chunk_rust);
-            let combined = v8::String::new(scope, &combined_rust).unwrap();
-            this.set(scope, body_key.into(), combined.into());
-        } else {
-            // 存储新数据
-            this.set(scope, body_key.into(), chunk);
-        }
+        append_http_client_body(scope, this, chunk);
     }
 
     retval.set(this.into());
@@ -4728,10 +4711,9 @@ pub fn process_http_request_in_v8_inner<'a>(
     }
 
     let body_val = if request.body.is_empty() {
-        atoms.empty_str
+        atoms.empty_str.into()
     } else {
-        let body_text = String::from_utf8_lossy(&request.body);
-        v8::String::new(scope, &body_text).unwrap()
+        body_chunk_v8_value(scope, &request.body)
     };
 
     let conn_val = v8::Number::new(scope, request.connection_id as f64);
