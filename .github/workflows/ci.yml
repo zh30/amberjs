@@ -481,6 +481,39 @@ jobs:
         shell: pwsh
         run: ./scripts/sea_compile_smoke.ps1 -Amber .\target\release\amber.exe
 
+  npm-smoke:
+    name: npm ecosystem smoke (39 packages)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@1.97.1
+
+      - name: Install Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Cache Rust dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}-npm-smoke
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Build amber
+        run: cargo build -q
+
+      - name: npm smoke failure table (--check)
+        run: ./tests/npm_smoke/run_npm_smoke.sh --check
+
   audit:
     name: cargo-audit
     runs-on: ubuntu-latest
