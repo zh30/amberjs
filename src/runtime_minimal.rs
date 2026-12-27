@@ -5513,6 +5513,30 @@ impl MinimalRuntime {
         })
     }
 
+    fn esm_module_source_is_unchanged(path: &Path) -> Result<bool, String> {
+        let stored_fingerprint = ESM_MODULE_LOAD_STATE.with(|state| {
+            state
+                .borrow()
+                .as_ref()
+                .and_then(|state| state.source_fingerprints_by_path.get(path).copied())
+        });
+        let Some(stored_fingerprint) = stored_fingerprint else {
+            return Ok(false);
+        };
+        let actual_fingerprint = Self::read_file_backed_esm_fingerprint(path)?;
+        Ok(actual_fingerprint == stored_fingerprint)
+    }
+
+    fn esm_module_graph_hit_is_valid(
+        scope: &mut v8::PinScope,
+        path: &Path,
+    ) -> Result<bool, String> {
+        if !Self::esm_module_cache_is_current(scope, path) {
+            return Ok(false);
+        }
+        Self::esm_module_source_is_unchanged(path)
+    }
+
     fn merge_esm_module_load_state(parent: &mut EsmModuleLoadState, child: EsmModuleLoadState) {
         for (path, module) in child.modules_by_path {
             parent.modules_by_path.insert(path, module);
@@ -6284,7 +6308,7 @@ impl MinimalRuntime {
                 .and_then(|state| state.modules_by_path.get(&module_path).cloned())
         });
         if let Some(cached_module) = cached_module {
-            if Self::esm_module_cache_is_current(scope, &module_path) {
+            if Self::esm_module_graph_hit_is_valid(scope, &module_path)? {
                 return Ok((v8::Local::new(scope, cached_module), module_path));
             }
         }
@@ -6744,8 +6768,13 @@ impl MinimalRuntime {
                 .and_then(|state| state.modules_by_path.get(&module_path).cloned())
         });
         if let Some(cached_module) = cached_module {
-            if Self::esm_module_cache_is_current(scope, &module_path) {
-                return Some(v8::Local::new(scope, cached_module));
+            match Self::esm_module_graph_hit_is_valid(scope, &module_path) {
+                Ok(true) => return Some(v8::Local::new(scope, cached_module)),
+                Ok(false) => {}
+                Err(error) => {
+                    Self::throw_esm_loader_error(scope, error);
+                    return None;
+                }
             }
         }
 
@@ -17622,6 +17651,10 @@ impl MinimalRuntime {
                     }
                 }
 
+                let has_namespace_cache_entry = cache_obj
+                    .get(scope, cache_key.into())
+                    .map(|value| !value.is_undefined())
+                    .unwrap_or(false);
                 let linked_module = ESM_MODULE_LOAD_STATE.with(|state| {
                     state
                         .borrow()
@@ -17630,7 +17663,11 @@ impl MinimalRuntime {
                 });
                 if let Some(linked_module) = linked_module {
                     let module = v8::Local::new(scope, &linked_module);
-                    if module.get_status() == v8::ModuleStatus::Evaluated
+                    // import() then require() in the same cache generation: no namespace
+                    // bridge entry yet. After require() populated the cache, invalidation
+                    // must follow graph fingerprints above — not this path.
+                    if !has_namespace_cache_entry
+                        && module.get_status() == v8::ModuleStatus::Evaluated
                         && Self::esm_module_cache_is_current(scope, &module_path)
                     {
                         let namespace = module.get_module_namespace();
