@@ -1132,10 +1132,7 @@ fn run_watched_entry(file: &Path, preloads: &[String], args: &[String]) -> Resul
     }
 
     match runtime.execute_code(&code) {
-        Ok(result) => {
-            if !result.trim().is_empty() {
-                println!("\n📊 Result: {result}");
-            }
+        Ok(_result) => {
             println!("✅ Executed successfully");
             Ok(true)
         }
@@ -1730,7 +1727,7 @@ fn run_prepared_test_file(
     runtime.set_process_argv(build_process_argv(test_file, &[]));
     let runtime_test_path = test_file.with_extension("amber-test.cjs");
     runtime.set_main_module_path(&runtime_test_path);
-    runtime.set_timer_drain_limit_ms(options.timeout_seconds.unwrap_or(30).saturating_mul(1000));
+    runtime.set_timer_drain_limit_ms(options.timeout_ms.unwrap_or(30_000));
     if coverage.is_some() {
         runtime.execute_code(amberjs::tooling::coverage::COVERAGE_RUNTIME_PRELUDE)?;
     }
@@ -2234,7 +2231,7 @@ struct TestFileOptions {
     include_pattern: Option<String>,
     skip_pattern: Option<String>,
     bail: bool,
-    timeout_seconds: Option<u64>,
+    timeout_ms: Option<u64>,
     update_snapshots: bool,
 }
 
@@ -2257,7 +2254,7 @@ fn wrap_test_source(
         "includePattern": options.include_pattern.as_deref().unwrap_or(""),
         "skipPattern": options.skip_pattern.as_deref().unwrap_or(""),
         "bail": options.bail,
-        "timeoutSeconds": options.timeout_seconds.unwrap_or(0),
+        "timeoutMs": options.timeout_ms.unwrap_or(0),
         "updateSnapshots": options.update_snapshots,
         "snapshotPath": snapshot_path.to_string_lossy().to_string(),
         "snapshotContent": snapshot_content,
@@ -3741,7 +3738,7 @@ jest.setTimeout = function (timeoutMs) {
   if (!Number.isFinite(milliseconds) || milliseconds < 0) {
     throw new Error(`jest.setTimeout() expects a non-negative timeout in milliseconds, got ${__amberjsFormatValue(timeoutMs)}`);
   }
-  __amberjsTestConfig.timeoutSeconds = milliseconds / 1000;
+  __amberjsTestConfig.timeoutMs = milliseconds;
 };
 __amberjsInstallMockAwareRequire();
 globalThis.jest = jest;
@@ -4478,7 +4475,7 @@ function __amberjsShouldSkip(testCase, hasOnlyTests) {
 }
 
 function __amberjsTimeoutError() {
-  return new Error(`timed out after ${__amberjsTestConfig.timeoutSeconds}s`);
+  return new Error(`timed out after ${__amberjsTestConfig.timeoutMs}ms`);
 }
 
 function __amberjsAwaitTestResult(result) {
@@ -4486,9 +4483,9 @@ function __amberjsAwaitTestResult(result) {
     return Promise.resolve();
   }
 
-  const timeoutMs = Number(__amberjsTestConfig.timeoutSeconds) <= 0
+  const timeoutMs = Number(__amberjsTestConfig.timeoutMs) <= 0
     ? 0
-    : Number(__amberjsTestConfig.timeoutSeconds) * 1000;
+    : Number(__amberjsTestConfig.timeoutMs);
 
   return new Promise((resolve, reject) => {
     let timeoutId = setTimeout(() => {
@@ -4519,9 +4516,9 @@ function __amberjsNormalizeDoneError(error) {
 }
 
 function __amberjsAwaitDoneCallback(callback, callbackKind) {
-  const timeoutMs = Number(__amberjsTestConfig.timeoutSeconds) <= 0
+  const timeoutMs = Number(__amberjsTestConfig.timeoutMs) <= 0
     ? 0
-    : Number(__amberjsTestConfig.timeoutSeconds) * 1000;
+    : Number(__amberjsTestConfig.timeoutMs);
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -5164,14 +5161,8 @@ fn main() -> Result<()> {
                         }
                     }
 
-                    match runtime.execute_code(&code) {
-                        Ok(result) => {
-                            let trimmed = result.trim();
-                            if !trimmed.is_empty() && trimmed != "undefined" {
-                                println!("{trimmed}");
-                            }
-                        }
-                        Err(e) => script_cli_fail(&e),
+                    if let Err(e) = runtime.execute_code(&code) {
+                        script_cli_fail(&e);
                     }
 
                     for handle in worker_handles {
@@ -5265,12 +5256,7 @@ fn main() -> Result<()> {
                 }
 
                 match exec_result {
-                    Ok(result) => {
-                        let trimmed = result.trim();
-                        if !trimmed.is_empty() && trimmed != "undefined" {
-                            println!("{trimmed}");
-                        }
-                    }
+                    Ok(_result) => {}
                     Err(e) => {
                         let err_str = e.to_string();
                         if let Some(ms) = timeout_ms {
@@ -5430,7 +5416,7 @@ fn main() -> Result<()> {
                 include_pattern: test_only.or(test_name_pattern),
                 skip_pattern: test_skip,
                 bail,
-                timeout_seconds: timeout,
+                timeout_ms: timeout,
                 update_snapshots,
             };
 

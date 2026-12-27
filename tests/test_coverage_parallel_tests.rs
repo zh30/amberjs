@@ -548,7 +548,7 @@ fn parallel_report_is_deterministic_across_worker_counts() {
         for _attempt in 0..2 {
             let output = run_amber(
                 dir.path(),
-                &["test", "--parallel", "--timeout", "30", "."],
+                &["test", "--parallel", "--timeout", "30000", "."],
                 Some(workers),
             );
             assert_eq!(
@@ -622,7 +622,13 @@ fn parallel_executes_test_cases_of_one_file_concurrently() {
     let started = Instant::now();
     let output = run_amber(
         dir.path(),
-        &["test", "--parallel", "--timeout", "30", "sleepers.test.js"],
+        &[
+            "test",
+            "--parallel",
+            "--timeout",
+            "30000",
+            "sleepers.test.js",
+        ],
         Some(6),
     );
     let elapsed = started.elapsed();
@@ -657,7 +663,7 @@ test("four", () => { expect(4).toBe(4); });
                 "--parallel",
                 "--bail",
                 "--timeout",
-                "30",
+                "30000",
                 "bail.test.js",
             ],
             Some(workers),

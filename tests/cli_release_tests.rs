@@ -49,6 +49,26 @@ fn eval_does_not_print_trailing_undefined_for_console_output() {
 }
 
 #[test]
+fn run_does_not_print_trailing_expression_value() {
+    let dir = tempdir().expect("failed to create tempdir");
+    let script = dir.path().join("expr.js");
+    std::fs::write(&script, "console.log('side');\n21 + 21").expect("failed to write script");
+
+    let output = Command::new(amber_path())
+        .arg("run")
+        .arg(&script)
+        .output()
+        .expect("failed to execute amber run");
+
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "side",
+        "run must not echo the script's final expression value"
+    );
+}
+
+#[test]
 fn run_prints_user_output_without_trailing_undefined() {
     let dir = tempdir().expect("failed to create tempdir");
     let script = dir.path().join("hello.js");
