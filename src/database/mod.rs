@@ -207,6 +207,81 @@ pub fn setup_db_api(
         // ==========================================
         // 1. Database: Embedded SQLite Class
         // ==========================================
+        function isBinaryParam(value) {
+            if (value == null || typeof value !== 'object') return false;
+            if (typeof ArrayBuffer !== 'undefined' && value instanceof ArrayBuffer) return true;
+            if (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView(value)) return true;
+            if (typeof Buffer !== 'undefined' && typeof Buffer.isBuffer === 'function' && Buffer.isBuffer(value)) {
+                return true;
+            }
+            return false;
+        }
+
+        function copyBinaryBytes(value) {
+            if (typeof ArrayBuffer !== 'undefined' && value instanceof ArrayBuffer) {
+                return new Uint8Array(value);
+            }
+            if (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView(value)) {
+                // Copy the view window. Buffer.from(ArrayBuffer, offset, length)
+                // ignores length on this runtime, so do not encode through that path.
+                const src = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+                const copy = new Uint8Array(src.length);
+                copy.set(src);
+                return copy;
+            }
+            const copy = new Uint8Array(value.length || 0);
+            for (let i = 0; i < copy.length; i++) copy[i] = value[i] & 0xff;
+            return copy;
+        }
+
+        function binaryToBase64(value) {
+            const bytes = copyBinaryBytes(value);
+            let latin1 = '';
+            for (let i = 0; i < bytes.length; i++) latin1 += String.fromCharCode(bytes[i]);
+            return btoa(latin1);
+        }
+
+        function base64ToBinary(encoded) {
+            const latin1 = atob(encoded);
+            const bytes = new Uint8Array(latin1.length);
+            for (let i = 0; i < latin1.length; i++) bytes[i] = latin1.charCodeAt(i);
+            if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
+                return Buffer.from(bytes);
+            }
+            return bytes;
+        }
+
+        function encodeSqlParams(params) {
+            const encoded = [];
+            for (let i = 0; i < params.length; i++) {
+                const value = params[i];
+                encoded.push(isBinaryParam(value) ? { $amberBlob: binaryToBase64(value) } : value);
+            }
+            return JSON.stringify(encoded);
+        }
+
+        function reviveSqlValue(value) {
+            if (value && typeof value === 'object' && !Array.isArray(value) && typeof value.$amberBlob === 'string') {
+                const keys = Object.keys(value);
+                if (keys.length === 1) return base64ToBinary(value.$amberBlob);
+            }
+            return value;
+        }
+
+        function reviveSqlRows(rows) {
+            if (!Array.isArray(rows)) return rows;
+            for (let r = 0; r < rows.length; r++) {
+                const row = rows[r];
+                if (!row || typeof row !== 'object') continue;
+                const keys = Object.keys(row);
+                for (let k = 0; k < keys.length; k++) {
+                    const key = keys[k];
+                    row[key] = reviveSqlValue(row[key]);
+                }
+            }
+            return rows;
+        }
+
         class Database {
             constructor(filename = ':memory:', options = {}) {
                 this.filename = filename;
@@ -235,18 +310,18 @@ pub fn setup_db_api(
                 return {
                     all(...params) {
                         db._checkOpen();
-                        const raw = native.query(db._handle, sqlStr, JSON.stringify(params));
-                        return JSON.parse(raw);
+                        const raw = native.query(db._handle, sqlStr, encodeSqlParams(params));
+                        return reviveSqlRows(JSON.parse(raw));
                     },
                     get(...params) {
                         db._checkOpen();
-                        const raw = native.query(db._handle, sqlStr, JSON.stringify(params));
-                        const rows = JSON.parse(raw);
+                        const raw = native.query(db._handle, sqlStr, encodeSqlParams(params));
+                        const rows = reviveSqlRows(JSON.parse(raw));
                         return rows.length > 0 ? rows[0] : null;
                     },
                     run(...params) {
                         db._checkOpen();
-                        return native.run(db._handle, sqlStr, JSON.stringify(params));
+                        return native.run(db._handle, sqlStr, encodeSqlParams(params));
                     }
                 };
             }
