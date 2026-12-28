@@ -258,7 +258,8 @@ mod tests {
         with_scope(|scope| {
             let seen = Rc::new(RefCell::new(Vec::new()));
             let started = Instant::now();
-            for (name, delay) in [("slow", 120), ("fast", 5)] {
+            // Slow delay must stay well above the spawn-return budget so a blocking spawner fails.
+            for (name, delay) in [("slow", 2_000), ("fast", 5)] {
                 let seen = Rc::clone(&seen);
                 spawn(
                     scope,
@@ -269,7 +270,11 @@ mod tests {
                     move |_, result| seen.borrow_mut().push(result.unwrap()),
                 );
             }
-            assert!(started.elapsed() < Duration::from_millis(100));
+            assert!(
+                started.elapsed() < Duration::from_millis(500),
+                "spawn blocked the isolate for {:?}",
+                started.elapsed()
+            );
             assert!(has_pending(scope));
             pump_until_idle(scope);
             assert_eq!(*seen.borrow(), ["fast", "slow"]);
