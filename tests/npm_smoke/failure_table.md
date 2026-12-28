@@ -7,7 +7,7 @@ Node 22 reference output. This table is **not** the Node conformance scorecard g
 
 Generated: 2026-12-27T13:36:23Z (UTC) · git `e2b689a8348f` · runner `tests/npm_smoke/run_npm_smoke.sh`
 
-Summary: **24 PASS**, **15 FAIL**, **0 EXEMPT**, **0 ERROR** (total 39).
+Summary: **25 PASS**, **14 FAIL**, **0 EXEMPT**, **0 ERROR** (total 39).
 
 | Package | Version | Status | Notes |
 | --- | --- | --- | --- |
@@ -22,7 +22,7 @@ Summary: **24 PASS**, **15 FAIL**, **0 EXEMPT**, **0 ERROR** (total 39).
 | inquirer | 16.0.3 | FAIL | exit node=0 amber=1 |
 | js-yaml | 5.6.1 | PASS |  |
 | marked | 18.4.4 | PASS |  |
-| mongodb | 8.0.0 | FAIL | exit node=0 amber=1 |
+| mongodb | 8.0.0 | PASS |  |
 | mysql2 | 3.27.0 | PASS |  |
 | nanoid | 6.0.2 | PASS |  |
 | pg | 8.23.1 | FAIL | exit node=0 amber=1 |
