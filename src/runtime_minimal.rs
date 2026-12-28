@@ -17921,18 +17921,44 @@ impl MinimalRuntime {
                 if module_id_str == "timers/promises" {
                     let js = r#"
             (function() {
+                function abortReason(signal) {
+                    return (signal && signal.reason) || new Error('The operation was aborted');
+                }
                 function setTimeout(delay = 0, value, options) {
                     return new Promise((resolve, reject) => {
-                        if (options && options.signal && options.signal.aborted) {
-                            return reject(options.signal.reason || new Error('The operation was aborted'));
+                        const signal = options && options.signal;
+                        if (signal && signal.aborted) {
+                            reject(abortReason(signal));
+                            return;
                         }
-                        const timer = globalThis.setTimeout(() => resolve(value), delay);
-                        if (options && options.signal) {
-                            options.signal.addEventListener('abort', () => {
-                                globalThis.clearTimeout(timer);
-                                reject(options.signal.reason || new Error('The operation was aborted'));
-                            });
+                        let settled = false;
+                        let timer = null;
+                        const finish = (fn, arg) => {
+                            if (settled) return;
+                            settled = true;
+                            if (signal && typeof signal.removeEventListener === 'function') {
+                                signal.removeEventListener('abort', onAbort);
+                            }
+                            fn(arg);
+                        };
+                        const onAbort = () => {
+                            if (timer != null) globalThis.clearTimeout(timer);
+                            finish(reject, abortReason(signal));
+                        };
+                        // Listen before scheduling so a same-turn abort cannot
+                        // land between timer start and listener registration.
+                        if (signal && typeof signal.addEventListener === 'function') {
+                            signal.addEventListener('abort', onAbort);
                         }
+                        timer = globalThis.setTimeout(() => {
+                            // If abort flipped the signal but the listener did
+                            // not run, still reject instead of resolving late.
+                            if (signal && signal.aborted) {
+                                finish(reject, abortReason(signal));
+                                return;
+                            }
+                            finish(resolve, value);
+                        }, delay);
                     });
                 }
                 function setImmediate(value, options) {

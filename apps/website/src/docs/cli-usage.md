@@ -64,7 +64,7 @@ These commands exist, but they are outside the Stable scope. Expect rough edges.
 | :--- | :--- |
 | `amber debug <file>` | Older debug entry point. Use `amber run --inspect` instead. |
 | `amber init`, `amber create` | Project scaffolding |
-| `amber add`, `amber remove`, `amber prune`, `amber upgrade` | Package edits outside the `amber install` contract |
+| `amber add`, `amber remove`, `amber prune`, `amber upgrade` | Package edits outside the `amber install` contract. `amber upgrade` honors declared ranges unless `--latest` is set |
 | `amber x <pkg>` (aliases `dlx`, `bunx`) | Run a package binary without installing |
 | `amber test --parallel` | File-level parallel workers (one V8 isolate per thread). |
 | `amber test --coverage` | Execution coverage via oxc instrumentation; writes `coverage/lcov.info`. |

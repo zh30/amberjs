@@ -16,7 +16,7 @@ These are listed as Experimental in `CURRENT_SCOPE.md`:
 | :--- | :--- |
 | `amber debug` | Older debug entry. Prefer `amber run --inspect`. |
 | `amber init`, `amber create` | Project scaffolding |
-| `amber add`, `amber remove`, `amber prune`, `amber upgrade` | Package edits outside the `amber install` contract |
+| `amber add`, `amber remove`, `amber prune`, `amber upgrade` | Package edits outside the `amber install` contract. `amber upgrade` honors declared ranges unless `--latest` is set |
 | `amber x` (`dlx`, `bunx`) | Run a package binary without installing |
 | `amber test --parallel` | Preview: file-level parallel workers (one isolate per thread) |
 | `amber test --coverage` | Preview: oxc-instrumented execution coverage (not static hit=1) |
