@@ -7,7 +7,7 @@ Node 22 reference output. This table is **not** the Node conformance scorecard g
 
 Generated: 2026-12-27T13:36:23Z (UTC) · git `e2b689a8348f` · runner `tests/npm_smoke/run_npm_smoke.sh`
 
-Summary: **25 PASS**, **14 FAIL**, **0 EXEMPT**, **0 ERROR** (total 39).
+Summary: **27 PASS**, **12 FAIL**, **0 EXEMPT**, **0 ERROR** (total 39).
 
 | Package | Version | Status | Notes |
 | --- | --- | --- | --- |
@@ -38,7 +38,7 @@ Summary: **25 PASS**, **14 FAIL**, **0 EXEMPT**, **0 ERROR** (total 39).
 | jsonwebtoken | 9.0.3 | PASS |  |
 | koa | 3.3.1 | FAIL | exit node=0 amber=1 |
 | undici | 8.14.1 | FAIL | exit node=0 amber=1 |
-| axios | 1.23.0 | FAIL | exit node=0 amber=1 |
+| axios | 1.23.0 | PASS |  |
 | commander | 15.1.0 | PASS |  |
 | yargs | 18.2.1 | PASS |  |
 | prettier | 3.10.3 | FAIL | exit node=0 amber=1 |

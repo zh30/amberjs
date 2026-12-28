@@ -22,11 +22,11 @@ fn require_zlib_and_node_zlib_expose_sync_methods() {
         const b = require('node:zlib');
         const names = ['gzipSync','gunzipSync','deflateSync','inflateSync','deflateRawSync','inflateRawSync'];
         const same = a === b || (a && b && names.every((n) => a[n] === b[n]));
-        names.map((n) => typeof a[n]).concat([same, typeof a.createGzip, typeof a.constants]).join('|');
+        names.map((n) => typeof a[n]).concat([same]).join('|');
         "#);
     assert_eq!(
         output,
-        "function|function|function|function|function|function|true|undefined|undefined"
+        "function|function|function|function|function|function|true"
     );
 }
 

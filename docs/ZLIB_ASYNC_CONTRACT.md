@@ -42,9 +42,9 @@ These are outside Stable. Do **not** document them as Stable Limits fiction for 
 
 - Promise-returning `zlib.promises` / util.promisify special-casing beyond ordinary callback shape
 - Options bags (`level`, `windowBits`, `dictionary`, flush controls)
-- `createGzip`, `createGunzip`, `createDeflate`, `createInflate`, `createDeflateRaw`, `createInflateRaw`, and the rest of the streaming `create*` family
-- `brotliCompress` / `brotliDecompress` / sync brotli, and any brotli surface
-- `zlib.constants`, `Z_*` export constants, and `zlib.codes`
+- `createGzip`, `createGunzip`, `createDeflate`, `createInflate`, `createDeflateRaw`, `createInflateRaw`, `createUnzip`, and the rest of the streaming `create*` family (Preview)
+- `brotliCompress` / `brotliDecompress` / sync brotli, and any brotli surface (Preview)
+- `zlib.constants`, `Z_*` export constants, and `zlib.codes` (constants / `Z_*` are Preview)
 - Binding Node `stream` / `pipeline` to zlib codecs
 - Web `CompressionStream` / `DecompressionStream` (G13)
 

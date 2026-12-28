@@ -79,7 +79,7 @@ KDF, sign and verify, key pairs, `KeyObject`, brotli, and streaming `createGzip`
 These fail or reject instead of pretending to work:
 
 - `http.Agent` pooling.
-- Streaming `zlib.createGzip` family, brotli, and `zlib.constants`.
+- Streaming `zlib.createGzip` family, brotli, and `zlib.constants` are Preview, not Stable.
 - Node native addons beyond the Experimental N-API hello loader.
 
 ## Conformance

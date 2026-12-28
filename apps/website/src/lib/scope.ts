@@ -358,8 +358,8 @@ export const STABLE: readonly StableItem[] = [
     api: "gzipSync · deflateSync · inflateRawSync …",
     doc: "ZLIB_CONTRACT",
     limits: {
-      en: "Six sync codecs; no brotli, no zlib.constants.",
-      zh: "六个同步编解码函数；无 brotli 与 zlib.constants。",
+      en: "Six sync codecs. brotli and zlib.constants are Preview, not this Stable contract.",
+      zh: "六个同步编解码函数。brotli 与 zlib.constants 为 Preview，不在此 Stable 契约内。",
     },
   },
   {
@@ -999,8 +999,8 @@ export const NON_GOALS: readonly ScopeItem[] = [
   {
     name: "Streaming zlib · brotli",
     detail: {
-      en: "createGzip / createDeflate families, brotli and zlib.constants are not implemented.",
-      zh: "未实现 createGzip / createDeflate 系列、brotli 与 zlib.constants。",
+      en: "createGzip / createDeflate families, brotli and zlib.constants are Preview, not Stable.",
+      zh: "createGzip / createDeflate 系列、brotli 与 zlib.constants 为 Preview，不是 Stable。",
     },
   },
   {
