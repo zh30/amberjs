@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Node Preview `crypto`: `pbkdf2Sync`, `scryptSync`, `hkdfSync`, `createECDH` (`getPublicKey`, `getPrivateKey`, `computeSecret`), AES-GCM `getAuthTag`, `createSign().sign()`, and `generateKeyPairSync` without encoding options now return Node `Buffer` or `KeyObject` values when callers omit an output encoding, matching Node defaults. KDF, sign/keypair, and ECDH stay Preview.
 - `amber:db` / `amber:sqlite`: `Buffer`, `Uint8Array`, and other binary bind parameters round-trip as bytes instead of the JSON object string `'{"0":1,"1":2,"2":3}'`.
 - Node `timers/promises`: aborting an `AbortSignal` during `setTimeout` / `setImmediate` wait rejects the Promise even if the timer callback later runs. The wait no longer resolves to `value` after abort.
 - `amber upgrade` installs the highest version that satisfies each `package.json` range and keeps that range. Exact pins such as `4.1.2` stay on that version. `--latest` is required to ignore the declared range and move to the registry `latest` tag.

@@ -543,6 +543,82 @@ fn create_buffer_wrapper<'s>(
     v8::Local::<v8::Object>::try_from(val).unwrap()
 }
 
+fn get_global_crypto_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let global = scope.get_current_context().global(scope);
+    let crypto_key = v8::String::new(scope, "crypto").unwrap().into();
+    global
+        .get(scope, crypto_key)
+        .and_then(|value| value.to_object(scope))
+}
+
+fn crypto_factory_key_from_pem<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    method: &str,
+    pem: &str,
+) -> Result<v8::Local<'s, v8::Value>, String> {
+    let crypto = get_global_crypto_object(scope)
+        .ok_or_else(|| format!("crypto.{method}: global crypto is unavailable"))?;
+    let method_key = v8::String::new(scope, method)
+        .ok_or_else(|| "failed to allocate method name".to_string())?
+        .into();
+    let method_value = crypto
+        .get(scope, method_key)
+        .ok_or_else(|| format!("crypto.{method} is not available"))?;
+    let method_fn = v8::Local::<v8::Function>::try_from(method_value)
+        .map_err(|_| format!("crypto.{method} is not a function"))?;
+    let pem_arg = v8::String::new(scope, pem)
+        .ok_or_else(|| "failed to allocate PEM".to_string())?
+        .into();
+    method_fn
+        .call(scope, crypto.into(), &[pem_arg])
+        .ok_or_else(|| format!("crypto.{method} call failed"))
+}
+
+fn optional_string_encoding_arg(
+    scope: &mut v8::PinScope<'_, '_>,
+    value: v8::Local<v8::Value>,
+) -> Option<String> {
+    if value.is_undefined() || value.is_null() {
+        return None;
+    }
+    if !value.boolean_value(scope) {
+        return None;
+    }
+    let encoding = value.to_rust_string_lossy(scope);
+    if encoding.eq_ignore_ascii_case("buffer") {
+        return None;
+    }
+    Some(encoding)
+}
+
+fn encode_crypto_bytes_output<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    bytes: &[u8],
+    encoding: Option<&str>,
+) -> v8::Local<'s, v8::Value> {
+    let Some(encoding) = encoding else {
+        return create_buffer_wrapper(scope, bytes).into();
+    };
+    match encoding.to_ascii_lowercase().as_str() {
+        "hex" => v8::String::new(scope, &hex::encode(bytes)).unwrap().into(),
+        "base64" => {
+            let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+            v8::String::new(scope, &encoded).unwrap().into()
+        }
+        "base64url" => {
+            let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+            v8::String::new(scope, &encoded).unwrap().into()
+        }
+        "latin1" | "binary" => {
+            let text = bytes.iter().map(|byte| *byte as char).collect::<String>();
+            v8::String::new(scope, &text).unwrap().into()
+        }
+        _ => create_buffer_wrapper(scope, bytes).into(),
+    }
+}
+
 fn get_string_property(
     scope: &mut v8::PinScope,
     obj: v8::Local<v8::Object>,
@@ -3707,6 +3783,30 @@ fn get_key_pem(scope: &mut v8::PinScope, key_obj: v8::Local<v8::Object>) -> Stri
     get_string_property(scope, key_obj, "key")
         .or_else(|| get_string_property(scope, key_obj, "pem"))
         .unwrap_or_default()
+}
+
+fn signature_bytes_from_verify_args(
+    scope: &mut v8::PinScope,
+    signature_value: v8::Local<v8::Value>,
+    encoding_value: v8::Local<v8::Value>,
+) -> Result<Vec<u8>, String> {
+    if !signature_value.is_string() {
+        return get_bytes_from_value(scope, signature_value, None)
+            .map_err(|error| format!("verify: invalid signature: {}", error));
+    }
+    let signature = signature_value
+        .to_string(scope)
+        .map(|value| value.to_rust_string_lossy(scope))
+        .unwrap_or_default();
+    let encoding =
+        optional_string_encoding_arg(scope, encoding_value).unwrap_or_else(|| "hex".to_string());
+    match encoding.as_str() {
+        "hex" => hex::decode(&signature)
+            .map_err(|error| format!("verify: invalid hex signature: {}", error)),
+        "base64" => base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &signature)
+            .map_err(|error| format!("verify: invalid base64 signature: {}", error)),
+        _ => Ok(signature.into_bytes()),
+    }
 }
 
 fn get_signature_key_options(
@@ -12811,14 +12911,7 @@ impl MinimalRuntime {
                                     return;
                                 }
                             };
-                        let encoding = if args.length() >= 2 {
-                            args.get(1)
-                                .to_string(scope)
-                                .map(|s| s.to_rust_string_lossy(scope))
-                                .unwrap_or_else(|| "hex".to_string())
-                        } else {
-                            "hex".to_string()
-                        };
+                        let encoding = optional_string_encoding_arg(scope, args.get(1));
 
                         // Get algorithm
                         let algo_key = v8::String::new(scope, "_algorithm").unwrap();
@@ -12859,38 +12952,11 @@ impl MinimalRuntime {
                             }
                         };
 
-                        match encoding.as_str() {
-                            "hex" => {
-                                let sig =
-                                    v8::String::new(scope, &hex::encode(&signature_data)).unwrap();
-                                retval.set(sig.into());
-                            }
-                            "base64" => {
-                                let sig = base64::Engine::encode(
-                                    &base64::engine::general_purpose::STANDARD,
-                                    &signature_data,
-                                );
-                                let sig_str = v8::String::new(scope, &sig).unwrap();
-                                retval.set(sig_str.into());
-                            }
-                            "buffer" => {
-                                let ab = v8::ArrayBuffer::new(scope, signature_data.len());
-                                let backing_store = ab.get_backing_store();
-                                for (i, byte) in signature_data.iter().enumerate() {
-                                    backing_store[i].set(*byte);
-                                }
-                                if let Some(uint8_array) =
-                                    v8::Uint8Array::new(scope, ab, 0, signature_data.len())
-                                {
-                                    retval.set(uint8_array.into());
-                                }
-                            }
-                            _ => {
-                                let sig =
-                                    v8::String::new(scope, &hex::encode(&signature_data)).unwrap();
-                                retval.set(sig.into());
-                            }
-                        }
+                        retval.set(encode_crypto_bytes_output(
+                            scope,
+                            &signature_data,
+                            encoding.as_deref(),
+                        ));
                     },
                 );
                 let sign_fn = match sign_fn_opt {
@@ -13023,19 +13089,22 @@ impl MinimalRuntime {
                                     return;
                                 }
                             };
-                        let signature = args
-                            .get(1)
-                            .to_string(scope)
-                            .map(|s| s.to_rust_string_lossy(scope))
-                            .unwrap_or_default();
-
-                        let encoding = if args.length() >= 3 {
-                            args.get(2)
-                                .to_string(scope)
-                                .map(|s| s.to_rust_string_lossy(scope))
-                                .unwrap_or_else(|| "hex".to_string())
-                        } else {
-                            "hex".to_string()
+                        let signature_data = match signature_bytes_from_verify_args(
+                            scope,
+                            args.get(1),
+                            if args.length() >= 3 {
+                                args.get(2)
+                            } else {
+                                v8::undefined(scope).into()
+                            },
+                        ) {
+                            Ok(bytes) => bytes,
+                            Err(error_message) => {
+                                let error = v8::String::new(scope, &error_message).unwrap();
+                                let error_obj = v8::Exception::type_error(scope, error);
+                                scope.throw_exception(error_obj.into());
+                                return;
+                            }
                         };
 
                         let algo_key = v8::String::new(scope, "_algorithm").unwrap();
@@ -13060,36 +13129,6 @@ impl MinimalRuntime {
                                 }
                             }
                         }
-
-                        // Decode signature based on encoding
-                        let signature_data = match encoding.as_str() {
-                            "hex" => match hex::decode(&signature) {
-                                Ok(bytes) => bytes,
-                                Err(error) => {
-                                    let error_message =
-                                        format!("verify: invalid hex signature: {}", error);
-                                    let error = v8::String::new(scope, &error_message).unwrap();
-                                    let error_obj = v8::Exception::type_error(scope, error);
-                                    scope.throw_exception(error_obj.into());
-                                    return;
-                                }
-                            },
-                            "base64" => match base64::Engine::decode(
-                                &base64::engine::general_purpose::STANDARD,
-                                &signature,
-                            ) {
-                                Ok(bytes) => bytes,
-                                Err(error) => {
-                                    let error_message =
-                                        format!("verify: invalid base64 signature: {}", error);
-                                    let error = v8::String::new(scope, &error_message).unwrap();
-                                    let error_obj = v8::Exception::type_error(scope, error);
-                                    scope.throw_exception(error_obj.into());
-                                    return;
-                                }
-                            },
-                            _ => signature.as_bytes().to_vec(),
-                        };
 
                         let is_valid = match verify_pem_public_key(
                             &algorithm,
@@ -15391,12 +15430,44 @@ impl MinimalRuntime {
 
                 // Set public key using the requested publicKeyEncoding format.
                 let public_key_key = v8::String::new(scope, "publicKey").unwrap().into();
-                let public_key_val = generated_public_key_to_v8(scope, public_key);
+                let public_key_val = if public_key_encoding.is_none() {
+                    match crypto_factory_key_from_pem(scope, "createPublicKey", &public_key_pem) {
+                        Ok(value) => value,
+                        Err(error_message) => {
+                            let error = v8::String::new(
+                                scope,
+                                &format!("generateKeyPairSync: {}", error_message),
+                            )
+                            .unwrap();
+                            let error_obj = v8::Exception::type_error(scope, error);
+                            scope.throw_exception(error_obj);
+                            return;
+                        }
+                    }
+                } else {
+                    generated_public_key_to_v8(scope, public_key)
+                };
                 result_obj.set(scope, public_key_key, public_key_val);
 
                 // Set private key using the requested privateKeyEncoding format.
                 let private_key_key = v8::String::new(scope, "privateKey").unwrap().into();
-                let private_key_val = generated_private_key_to_v8(scope, private_key);
+                let private_key_val = if private_key_encoding.is_none() {
+                    match crypto_factory_key_from_pem(scope, "createPrivateKey", &private_key_pem) {
+                        Ok(value) => value,
+                        Err(error_message) => {
+                            let error = v8::String::new(
+                                scope,
+                                &format!("generateKeyPairSync: {}", error_message),
+                            )
+                            .unwrap();
+                            let error_obj = v8::Exception::type_error(scope, error);
+                            scope.throw_exception(error_obj);
+                            return;
+                        }
+                    }
+                } else {
+                    generated_private_key_to_v8(scope, private_key)
+                };
                 result_obj.set(scope, private_key_key, private_key_val);
 
                 retval.set(result_obj.into());
@@ -15716,9 +15787,47 @@ impl MinimalRuntime {
                 let null_val = v8::null(scope).into();
 
                 // Create publicKey using the requested publicKeyEncoding format.
-                let public_key_val = generated_public_key_to_v8(scope, public_key);
+                let public_key_val = if public_key_encoding.is_none() {
+                    match crypto_factory_key_from_pem(scope, "createPublicKey", &public_key_pem) {
+                        Ok(value) => value,
+                        Err(error_message) => {
+                            let error_msg = v8::String::new(scope, &error_message).unwrap();
+                            let error_obj = v8::Exception::type_error(scope, error_msg);
+                            let callback_func =
+                                v8::Local::<v8::Function>::try_from(callback).unwrap();
+                            let null_val = v8::null(scope).into();
+                            let _ = callback_func.call(
+                                scope,
+                                global.into(),
+                                &[error_obj, null_val, null_val],
+                            );
+                            return;
+                        }
+                    }
+                } else {
+                    generated_public_key_to_v8(scope, public_key)
+                };
                 // Create privateKey using the requested privateKeyEncoding format.
-                let private_key_val = generated_private_key_to_v8(scope, private_key);
+                let private_key_val = if private_key_encoding.is_none() {
+                    match crypto_factory_key_from_pem(scope, "createPrivateKey", &private_key_pem) {
+                        Ok(value) => value,
+                        Err(error_message) => {
+                            let error_msg = v8::String::new(scope, &error_message).unwrap();
+                            let error_obj = v8::Exception::type_error(scope, error_msg);
+                            let callback_func =
+                                v8::Local::<v8::Function>::try_from(callback).unwrap();
+                            let null_val = v8::null(scope).into();
+                            let _ = callback_func.call(
+                                scope,
+                                global.into(),
+                                &[error_obj, null_val, null_val],
+                            );
+                            return;
+                        }
+                    }
+                } else {
+                    generated_private_key_to_v8(scope, private_key)
+                };
 
                 // Call callback with (null, publicKey, privateKey)
                 let _ = callback_func.call(
@@ -15874,38 +15983,12 @@ impl MinimalRuntime {
                             }
                         };
 
-                        let output_encoding = if args.length() >= 2 {
-                            args.get(1)
-                                .to_string(scope)
-                                .map(|s| s.to_rust_string_lossy(scope))
-                                .unwrap_or_default()
-                        } else {
-                            String::new()
-                        };
-
-                        match output_encoding.as_str() {
-                            "hex" => {
-                                let shared_hex = hex::encode(&shared_secret);
-                                retval.set(v8::String::new(scope, &shared_hex).unwrap().into());
-                            }
-                            "base64" => {
-                                let shared_b64 = base64::engine::general_purpose::STANDARD
-                                    .encode(&shared_secret);
-                                retval.set(v8::String::new(scope, &shared_b64).unwrap().into());
-                            }
-                            _ => {
-                                let ab = v8::ArrayBuffer::new(scope, shared_secret.len());
-                                let backing_store = ab.get_backing_store();
-                                for (i, byte) in shared_secret.iter().enumerate() {
-                                    backing_store[i].set(*byte);
-                                }
-                                if let Some(uint8_array) =
-                                    v8::Uint8Array::new(scope, ab, 0, shared_secret.len())
-                                {
-                                    retval.set(uint8_array.into());
-                                }
-                            }
-                        }
+                        let output_encoding = optional_string_encoding_arg(scope, args.get(1));
+                        retval.set(encode_crypto_bytes_output(
+                            scope,
+                            &shared_secret,
+                            output_encoding.as_deref(),
+                        ));
                     },
                 );
                 let compute_secret_fn = match compute_secret_fn {
@@ -15973,14 +16056,27 @@ impl MinimalRuntime {
                 let get_public_key_fn = v8::Function::new(
                     scope,
                     |scope: &mut v8::PinScope,
-                     _args: v8::FunctionCallbackArguments,
+                     args: v8::FunctionCallbackArguments,
                      mut retval: v8::ReturnValue| {
-                        let this = _args.this();
+                        let this = args.this();
                         let public_key_key = v8::String::new(scope, "publicKey").unwrap();
-                        let public_key_val = this
+                        let Some(public_key_hex) = this
                             .get(scope, public_key_key.into())
-                            .unwrap_or(v8::Object::new(scope).into());
-                        retval.set(public_key_val);
+                            .and_then(|value| value.to_string(scope))
+                            .map(|value| value.to_rust_string_lossy(scope))
+                        else {
+                            return;
+                        };
+                        let encoding = optional_string_encoding_arg(scope, args.get(0));
+                        let bytes = match hex::decode(public_key_hex) {
+                            Ok(bytes) => bytes,
+                            Err(_) => return,
+                        };
+                        retval.set(encode_crypto_bytes_output(
+                            scope,
+                            &bytes,
+                            encoding.as_deref(),
+                        ));
                     },
                 );
                 let get_public_key_fn = match get_public_key_fn {
@@ -15994,14 +16090,27 @@ impl MinimalRuntime {
                 let get_private_key_fn = v8::Function::new(
                     scope,
                     |scope: &mut v8::PinScope,
-                     _args: v8::FunctionCallbackArguments,
+                     args: v8::FunctionCallbackArguments,
                      mut retval: v8::ReturnValue| {
-                        let this = _args.this();
+                        let this = args.this();
                         let private_key_key = v8::String::new(scope, "privateKey").unwrap();
-                        let private_key_val = this
+                        let Some(private_key_hex) = this
                             .get(scope, private_key_key.into())
-                            .unwrap_or(v8::Object::new(scope).into());
-                        retval.set(private_key_val);
+                            .and_then(|value| value.to_string(scope))
+                            .map(|value| value.to_rust_string_lossy(scope))
+                        else {
+                            return;
+                        };
+                        let encoding = optional_string_encoding_arg(scope, args.get(0));
+                        let bytes = match hex::decode(private_key_hex) {
+                            Ok(bytes) => bytes,
+                            Err(_) => return,
+                        };
+                        retval.set(encode_crypto_bytes_output(
+                            scope,
+                            &bytes,
+                            encoding.as_deref(),
+                        ));
                     },
                 );
                 let get_private_key_fn = match get_private_key_fn {
@@ -16144,6 +16253,20 @@ impl MinimalRuntime {
                 let key_input = v8::Local::new(scope, args.get(0));
                 let key_input = pem_text_from_bytes(scope, key_input);
 
+                if let Ok(obj) = v8::Local::<v8::Object>::try_from(key_input) {
+                    if get_string_property(scope, obj, "type").as_deref() == Some("private") {
+                        let export_key = v8::String::new(scope, "export").unwrap().into();
+                        if obj
+                            .get(scope, export_key)
+                            .map(|value| value.is_function())
+                            .unwrap_or(false)
+                        {
+                            retval.set(key_input);
+                            return;
+                        }
+                    }
+                }
+
                 // Parse input - can be string (PEM), buffer, or object with key property
                 let mut pem_key: Option<String> = None;
 
@@ -16216,6 +16339,11 @@ impl MinimalRuntime {
                                         scope.throw_exception(error);
                                         return;
                                     }
+                                }
+                            } else if let Ok(key_obj) = v8::Local::<v8::Object>::try_from(key_value)
+                            {
+                                if let Some(key_pem) = get_string_property(scope, key_obj, "pem") {
+                                    pem_key = Some(key_pem);
                                 }
                             } else if let Some(k) = key_value.to_string(scope) {
                                 let key_pem = k.to_rust_string_lossy(scope);
@@ -16402,6 +16530,20 @@ impl MinimalRuntime {
                 let key_input = v8::Local::new(scope, args.get(0));
                 let key_input = pem_text_from_bytes(scope, key_input);
 
+                if let Ok(obj) = v8::Local::<v8::Object>::try_from(key_input) {
+                    if get_string_property(scope, obj, "type").as_deref() == Some("public") {
+                        let export_key = v8::String::new(scope, "export").unwrap().into();
+                        if obj
+                            .get(scope, export_key)
+                            .map(|value| value.is_function())
+                            .unwrap_or(false)
+                        {
+                            retval.set(key_input);
+                            return;
+                        }
+                    }
+                }
+
                 // Can be string (PEM), buffer, or KeyObject
                 let mut pem_key: Option<String> = None;
 
@@ -16466,6 +16608,23 @@ impl MinimalRuntime {
                                         let error = v8::Exception::type_error(scope, error_msg);
                                         scope.throw_exception(error);
                                         return;
+                                    }
+                                }
+                            } else if let Ok(key_obj) = v8::Local::<v8::Object>::try_from(key_value)
+                            {
+                                if let Some(key_pem) = get_string_property(scope, key_obj, "pem") {
+                                    match public_key_spki_pem_from_any_pem(&key_pem, &key_type) {
+                                        Ok(pem) => pem_key = Some(pem),
+                                        Err(error_message) => {
+                                            let error_msg = v8::String::new(
+                                                scope,
+                                                &format!("createPublicKey: {}", error_message),
+                                            )
+                                            .unwrap();
+                                            let error = v8::Exception::type_error(scope, error_msg);
+                                            scope.throw_exception(error);
+                                            return;
+                                        }
                                     }
                                 }
                             } else if let Some(k) = key_value.to_string(scope) {

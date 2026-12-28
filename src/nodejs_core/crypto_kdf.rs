@@ -1,7 +1,8 @@
 //! Node `crypto` key derivation: `pbkdf2`, `scrypt`, `hkdf` and their `Sync` forms.
 //!
 //! All derivation is done by OpenSSL. This module only converts arguments and
-//! reports errors. Results are still `Uint8Array`, as before.
+//! reports errors. Sync and callback results use Node `Buffer` when no encoding is given.
+use super::child_process::child_process_bytes_to_v8_value;
 use base64::{
     alphabet,
     engine::{general_purpose::GeneralPurpose, DecodePaddingMode, GeneralPurposeConfig},
@@ -415,16 +416,8 @@ fn scrypt_from_args(
     Ok(key)
 }
 
-fn to_uint8_array<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    bytes: Vec<u8>,
-) -> v8::Local<'s, v8::Value> {
-    let length = bytes.len();
-    let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
-    let buffer = v8::ArrayBuffer::with_backing_store(scope, &store);
-    v8::Uint8Array::new(scope, buffer, 0, length)
-        .unwrap()
-        .into()
+fn to_buffer_value<'s>(scope: &mut v8::PinScope<'s, '_>, bytes: &[u8]) -> v8::Local<'s, v8::Value> {
+    child_process_bytes_to_v8_value(scope, bytes, None)
 }
 
 fn return_or_throw(
@@ -433,7 +426,7 @@ fn return_or_throw(
     mut retval: v8::ReturnValue,
 ) {
     match result {
-        Ok(key) => retval.set(to_uint8_array(scope, key)),
+        Ok(key) => retval.set(to_buffer_value(scope, &key)),
         Err(error) => error.throw(scope),
     }
 }
@@ -450,7 +443,7 @@ fn return_promise(
     };
     match result {
         Ok(key) => {
-            let key = to_uint8_array(scope, key);
+            let key = to_buffer_value(scope, &key);
             resolver.resolve(scope, key);
         }
         Err(error) => {
@@ -527,7 +520,7 @@ fn scrypt_callback(
 
     let null = v8::null(scope).into();
     let callback_args = match scrypt_from_args(scope, &args) {
-        Ok(key) => [null, to_uint8_array(scope, key)],
+        Ok(key) => [null, to_buffer_value(scope, &key)],
         Err(error) => [error.to_exception(scope), null],
     };
     let receiver = v8::undefined(scope).into();

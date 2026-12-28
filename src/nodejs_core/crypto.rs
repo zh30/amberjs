@@ -1,6 +1,7 @@
 #![allow(clippy::all)]
 // Node.js Crypto模块实现
 /// 支持哈希、HMAC、加密、解密等常用功能
+use crate::nodejs_core::child_process::child_process_bytes_to_v8_value;
 use anyhow::Result;
 use base64::{
     engine::general_purpose::{
@@ -40,21 +41,7 @@ fn return_output(
         let result_v8_str: _ = v8::String::new(scope, &result_str).unwrap();
         retval.set(result_v8_str.into());
     } else {
-        let buffer_obj: _ = v8::ArrayBuffer::new(scope, output.len());
-        if output.len() > 0 {
-            let store = buffer_obj.get_backing_store();
-            let ptr = store
-                .data()
-                .map(|p| p.as_ptr() as *mut u8)
-                .unwrap_or(std::ptr::null_mut());
-            if !ptr.is_null() {
-                let slice = unsafe { std::slice::from_raw_parts_mut(ptr, output.len()) };
-                slice.copy_from_slice(output);
-            }
-        }
-        if let Some(uint8_array) = v8::Uint8Array::new(scope, buffer_obj, 0, output.len()) {
-            retval.set(uint8_array.into());
-        }
+        retval.set(child_process_bytes_to_v8_value(scope, output, None));
     }
 }
 
