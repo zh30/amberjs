@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Node `timers/promises`: aborting an `AbortSignal` during `setTimeout` / `setImmediate` wait rejects the Promise even if the timer callback later runs. The wait no longer resolves to `value` after abort.
 - `amber:sqlite` and `amber:std/*` now resolve to the installed `__amber_db` and `__amber_std_*` exports. `amber:test` is a loadable module (`describe` / `it` / `expect`).
 - Node `process`: `'beforeExit'` fires when the event loop is empty and can schedule more work; `'exit'` fires on natural shutdown and on `process.exit()`. Fatal uncaught errors emit `'exit'` without `'beforeExit'`. Still Preview.
 - Node `net`: accepted server sockets emit `'data'` / `'end'`, so a TCP echo server can run. A refused `net.connect` emits `'error'` (`ECONNREFUSED`) and `'close'` instead of leaving `connecting === true` with no events.
