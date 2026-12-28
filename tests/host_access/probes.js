@@ -302,6 +302,18 @@ for (const [name, target] of Object.entries({
     return result;
   });
 }
+const dnsPromises = dns.promises || require('dns/promises');
+probe('dns.promises.lookup', 'net', () => dnsPromises.lookup('localhost'));
+// Local names so an allow path does not wait on the network. Denial is a
+// permission error from the same broker check as the callback dns APIs.
+for (const [name, target] of Object.entries({
+  resolve: 'localhost',
+  resolve4: 'localhost',
+  resolve6: 'localhost',
+  reverse: '127.0.0.1',
+})) {
+  probe(`dns.promises.${name}`, 'net', () => dnsPromises[name](target));
+}
 probe('globalThis.fetch', 'net', () => fetch(url));
 probe('globalThis.WebSocket', 'net', () =>
   new Promise((resolve, reject) => {

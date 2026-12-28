@@ -14,6 +14,8 @@ string_decoder.*
 events.*
 stream.*
 stream/promises.*
+stream/web.*
+stream/consumers.*
 async_hooks.*
 diagnostics_channel.*
 buffer.*
@@ -23,6 +25,12 @@ timers.*
 timers/promises.*
 perf_hooks.*
 vm.*
+console.*
+punycode.*
+v8.*
+readline/promises.*
+dns.promises.Resolver
+dns.promises.getServers
 
 # ECMAScript globals.
 globalThis.Temporal.*
@@ -53,7 +61,8 @@ globalThis.WeakRef.*
 globalThis.Boolean.*
 globalThis.FinalizationRegistry.*
 globalThis.Proxy.*
-globalThis.console.*
+# require('console') is the same object as globalThis.console, so the inventory
+# reports console.* rather than globalThis.console.*.
 globalThis.Error.*
 globalThis.AggregateError.*
 globalThis.EvalError.*

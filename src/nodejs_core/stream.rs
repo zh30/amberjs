@@ -2877,10 +2877,15 @@ pub fn setup_stream_api(
                             return;
                         }
                         try {
-                            const res = await iter.next();
-                            if (res.done) {
-                                this.push(null);
-                            } else {
+                            // Drain until EOF so flowing consumers and
+                            // stream/promises.pipeline see every chunk.
+                            while (iter) {
+                                const res = await iter.next();
+                                if (res.done) {
+                                    this.push(null);
+                                    iter = null;
+                                    return;
+                                }
                                 this.push(res.value);
                             }
                         } catch (err) {

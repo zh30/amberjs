@@ -5,15 +5,15 @@ V1 wave 3 sample (**npm-01** / decision D4): pinned third-party packages install
 Node 22 reference output. This table is **not** the Node conformance scorecard gate
 (`tests/conformance/` remains PASS ≥ 55, 0 FAIL, 0 SKIP).
 
-Generated: 2026-12-27T13:36:23Z (UTC) · git `e2b689a8348f` · runner `tests/npm_smoke/run_npm_smoke.sh`
+Generated: 2026-12-28T03:42:09Z (UTC) · git `719f9e4d9a25` · runner `tests/npm_smoke/run_npm_smoke.sh`
 
-Summary: **27 PASS**, **12 FAIL**, **0 EXEMPT**, **0 ERROR** (total 39).
+Summary: **30 PASS**, **9 FAIL**, **0 EXEMPT**, **0 ERROR** (total 39).
 
 | Package | Version | Status | Notes |
 | --- | --- | --- | --- |
 | lodash | 4.18.1 | PASS |  |
 | chalk | 6.0.1 | PASS |  |
-| cheerio | 1.2.0 | FAIL | exit node=0 amber=1 |
+| cheerio | 1.2.0 | PASS |  |
 | dayjs | 1.11.23 | PASS |  |
 | debug | 4.4.3 | PASS |  |
 | dotenv | 18.0.10 | PASS |  |
@@ -25,7 +25,7 @@ Summary: **27 PASS**, **12 FAIL**, **0 EXEMPT**, **0 ERROR** (total 39).
 | mongodb | 8.0.0 | PASS |  |
 | mysql2 | 3.27.0 | PASS |  |
 | nanoid | 6.0.2 | PASS |  |
-| pg | 8.23.1 | FAIL | exit node=0 amber=1 |
+| pg | 8.23.1 | PASS |  |
 | redis | 6.4.0 | FAIL | exit node=0 amber=1 |
 | socket.io | 4.8.4 | PASS |  |
 | uuid | 14.0.3 | PASS |  |
@@ -36,7 +36,7 @@ Summary: **27 PASS**, **12 FAIL**, **0 EXEMPT**, **0 ERROR** (total 39).
 | bcryptjs | 3.0.3 | PASS |  |
 | semver | 7.8.6 | PASS |  |
 | jsonwebtoken | 9.0.3 | PASS |  |
-| koa | 3.3.1 | FAIL | exit node=0 amber=1 |
+| koa | 3.3.1 | PASS |  |
 | undici | 8.14.1 | FAIL | exit node=0 amber=1 |
 | axios | 1.23.0 | PASS |  |
 | commander | 15.1.0 | PASS |  |
