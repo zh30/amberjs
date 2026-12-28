@@ -4509,6 +4509,7 @@ enum ProductSurface {
     Bus = 12,
     Grammar = 13,
     Checkpoint = 14,
+    Test = 15,
 }
 
 /// Per-context record of which product surfaces have been installed.
@@ -4537,7 +4538,37 @@ fn product_surface(module_id: &str) -> Option<ProductSurface> {
         "bus" => Some(ProductSurface::Bus),
         "grammar" => Some(ProductSurface::Grammar),
         "checkpoint" => Some(ProductSurface::Checkpoint),
+        "test" => Some(ProductSurface::Test),
         _ => None,
+    }
+}
+
+/// Setup globals whose names do not match `__amber_{require_id}`.
+/// `amber:sqlite` is the db module; `amber:std/dotenv` is stored with underscores.
+fn amber_alias_global_export_key(module_id: &str) -> Option<&'static str> {
+    match module_id.strip_prefix("amber:").unwrap_or(module_id) {
+        "sqlite" => Some("__amber_db"),
+        "std/dotenv" => Some("__amber_std_dotenv"),
+        "std/cli" | "std:cli" => Some("__amber_std_cli"),
+        "std/fs" => Some("__amber_std_fs"),
+        "std/crypto" => Some("__amber_std_crypto"),
+        "std/assert" => Some("__amber_std_assert"),
+        "test" => Some("__amber_test"),
+        _ => None,
+    }
+}
+
+fn lookup_global_export<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    global: v8::Local<v8::Object>,
+    key: &str,
+) -> Option<v8::Local<'s, v8::Value>> {
+    let lookup_key = v8::String::new(scope, key)?;
+    let value = global.get(scope, lookup_key.into())?;
+    if value.is_undefined() || value.is_null() {
+        None
+    } else {
+        Some(value)
     }
 }
 
@@ -4574,6 +4605,7 @@ fn install_product_surface(
         ProductSurface::Bus => crate::bus::setup_bus_api(scope, context),
         ProductSurface::Grammar => crate::grammar::setup_grammar_api(scope, context),
         ProductSurface::Checkpoint => crate::checkpoint::setup_checkpoint_api(scope, context),
+        ProductSurface::Test => crate::testing::setup_amber_test_api(scope, context),
     }
 }
 
@@ -17565,6 +17597,15 @@ impl MinimalRuntime {
                     }
                 }
 
+                if let Some(alias_key) = amber_alias_global_export_key(clean_id)
+                    .or_else(|| amber_alias_global_export_key(module_id_str))
+                {
+                    if let Some(mod_val) = lookup_global_export(scope, global_obj, alias_key) {
+                        retval.set(mod_val);
+                        return;
+                    }
+                }
+
                 let amber_mod_key =
                     v8::String::new(scope, &format!("__amber_{}", clean_id)).unwrap();
                 if let Some(mod_val) = global_obj.get(scope, amber_mod_key.into()) {
@@ -17626,6 +17667,14 @@ impl MinimalRuntime {
                     return None;
                 }
                 let clean = name.strip_prefix("amber:").unwrap_or(&name);
+                if let Some(alias_key) = amber_alias_global_export_key(clean)
+                    .or_else(|| amber_alias_global_export_key(&name))
+                {
+                    if let Some(val) = lookup_global_export(scope, global, alias_key) {
+                        retval.set(val);
+                        return None;
+                    }
+                }
                 for candidate in &[name.as_str(), clean] {
                     let lookup_key = v8::String::new(scope, candidate).unwrap();
                     if let Some(val) = global.get(scope, lookup_key.into()) {

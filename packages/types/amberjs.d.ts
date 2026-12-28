@@ -415,6 +415,26 @@ declare module "amber:std" {
   export { assert, assertEquals, assertNotEquals, assertThrows } from "amber:std/assert";
 }
 
+declare module "amber:test" {
+  export function describe(name: string, callback: () => void): void;
+  export function it(name: string, callback: () => void): void;
+  export function test(name: string, callback: () => void): void;
+  export function expect(actual: unknown): {
+    toBe(expected: unknown): void;
+    toEqual(expected: unknown): void;
+    toContain(expected: unknown): void;
+    toHaveLength(expected: number): void;
+    toThrow(expected?: string | RegExp): void;
+    toBeTruthy(): void;
+    toBeFalsy(): void;
+    not: unknown;
+  };
+  export function beforeEach(callback: () => void): void;
+  export function afterEach(callback: () => void): void;
+  export function beforeAll(callback: () => void): void;
+  export function afterAll(callback: () => void): void;
+}
+
 declare module "amber:mcp" {
   export interface ToolDefinition {
     name: string;
@@ -1421,6 +1441,9 @@ declare module "amber:std/dotenv" {
 }
 declare module "amber:std/fs" {
   export * from "amber:std/fs";
+}
+declare module "amber:test" {
+  export * from "amber:test";
 }
 declare module "amber:tools" {
   export * from "amber:tools";
