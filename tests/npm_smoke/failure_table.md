@@ -22,7 +22,7 @@ Summary: **25 PASS**, **14 FAIL**, **0 EXEMPT**, **0 ERROR** (total 39).
 | inquirer | 16.0.3 | FAIL | exit node=0 amber=1 |
 | js-yaml | 5.6.1 | PASS |  |
 | marked | 18.4.4 | PASS |  |
-| mongodb | 8.0.0 | FAIL | exit node=0 amber=1 |
+| mongodb | 8.0.0 | PASS |  |
 | mysql2 | 3.27.0 | PASS |  |
 | nanoid | 6.0.2 | PASS |  |
 | pg | 8.23.1 | FAIL | exit node=0 amber=1 |

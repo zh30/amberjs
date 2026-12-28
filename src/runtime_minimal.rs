@@ -502,6 +502,13 @@ fn encode_string_to_bytes(s: &str, encoding: &str) -> Vec<u8> {
         "hex" => hex::decode(s).unwrap_or_else(|_| s.as_bytes().to_vec()),
         "base64" | "base64url" => decode_base64_like_node(s),
         "latin1" | "ascii" | "binary" => s.encode_utf16().map(|unit| unit as u8).collect(),
+        "utf16le" | "utf-16le" | "ucs2" | "ucs-2" => {
+            let mut bytes = Vec::with_capacity(s.len().saturating_mul(2));
+            for unit in s.encode_utf16() {
+                bytes.extend_from_slice(&unit.to_le_bytes());
+            }
+            bytes
+        }
         _ => s.as_bytes().to_vec(), // Default to UTF-8
     }
 }
@@ -2947,6 +2954,454 @@ fn setup_buffer_module(scope: &mut v8::PinScope) {
         return _origFill.call(this, val, start, end, enc);
     };
 
+    // Fixed-width integer / float / BigInt accessors. Preview; G19 Stable pin
+    // stays the BUFFER_CONTRACT surface. Semantics follow Node 22.
+    (function installBufferNumericAccessors() {
+        function received(value) {
+            if (value === null) return 'null';
+            if (value === undefined) return 'undefined';
+            const t = typeof value;
+            if (t === 'bigint' || t === 'number' || t === 'boolean' || t === 'symbol') {
+                return 'type ' + t + ' (' + String(value) + ')';
+            }
+            if (t === 'string') return "type string ('" + value + "')";
+            return 'type ' + t;
+        }
+        function invalidArgType(name, expected, value) {
+            const err = new TypeError(
+                'The "' + name + '" argument must be of type ' + expected + '. Received ' + received(value)
+            );
+            err.code = 'ERR_INVALID_ARG_TYPE';
+            throw err;
+        }
+        function outOfRange(name, range, value) {
+            const err = new RangeError(
+                'The value of "' + name + '" is out of range. It must be ' + range + '. Received ' + value
+            );
+            err.code = 'ERR_OUT_OF_RANGE';
+            throw err;
+        }
+        function boundsError() {
+            const err = new RangeError('Attempt to access memory outside buffer bounds');
+            err.code = 'ERR_BUFFER_OUT_OF_BOUNDS';
+            throw err;
+        }
+        function validateNumber(value, name) {
+            if (typeof value !== 'number') invalidArgType(name, 'number', value);
+        }
+        function checkOffset(buf, offset, nbytes) {
+            validateNumber(offset, 'offset');
+            if (Math.floor(offset) !== offset) outOfRange('offset', 'an integer', offset);
+            const max = buf.length - nbytes;
+            if (max < 0) boundsError();
+            if (offset < 0 || offset > max) {
+                outOfRange('offset', '>= 0 and <= ' + max, offset);
+            }
+        }
+        function checkInt(value, min, max, buf, offset, nbytes) {
+            if (value > max || value < min) {
+                const n = typeof min === 'bigint' ? 'n' : '';
+                let range;
+                if (nbytes >= 4) {
+                    const bits = nbytes * 8;
+                    if (min === 0 || min === 0n) {
+                        range = '>= 0' + n + ' and < 2' + n + ' ** ' + bits + n;
+                    } else {
+                        range = '>= -(2' + n + ' ** ' + (bits - 1) + n + ') and < 2' + n +
+                            ' ** ' + (bits - 1) + n;
+                    }
+                } else {
+                    range = '>= ' + min + n + ' and <= ' + max + n;
+                }
+                outOfRange('value', range, value);
+            }
+            checkOffset(buf, offset, nbytes);
+        }
+        function viewOf(buf) {
+            return new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+        }
+        function checkByteLength(byteLength) {
+            if (byteLength === undefined) invalidArgType('byteLength', 'number', byteLength);
+            validateNumber(byteLength, 'byteLength');
+            if (Math.floor(byteLength) !== byteLength) outOfRange('byteLength', 'an integer', byteLength);
+            if (byteLength < 1 || byteLength > 6) outOfRange('byteLength', '>= 1 and <= 6', byteLength);
+        }
+
+        function readUInt8(offset) {
+            if (offset === undefined) offset = 0;
+            checkOffset(this, offset, 1);
+            return this[offset];
+        }
+        function readUInt16LE(offset) {
+            if (offset === undefined) offset = 0;
+            checkOffset(this, offset, 2);
+            return viewOf(this).getUint16(offset, true);
+        }
+        function readUInt16BE(offset) {
+            if (offset === undefined) offset = 0;
+            checkOffset(this, offset, 2);
+            return viewOf(this).getUint16(offset, false);
+        }
+        function readUInt32LE(offset) {
+            if (offset === undefined) offset = 0;
+            checkOffset(this, offset, 4);
+            return viewOf(this).getUint32(offset, true);
+        }
+        function readUInt32BE(offset) {
+            if (offset === undefined) offset = 0;
+            checkOffset(this, offset, 4);
+            return viewOf(this).getUint32(offset, false);
+        }
+        function readInt8(offset) {
+            if (offset === undefined) offset = 0;
+            checkOffset(this, offset, 1);
+            return viewOf(this).getInt8(offset);
+        }
+        function readInt16LE(offset) {
+            if (offset === undefined) offset = 0;
+            checkOffset(this, offset, 2);
+            return viewOf(this).getInt16(offset, true);
+        }
+        function readInt16BE(offset) {
+            if (offset === undefined) offset = 0;
+            checkOffset(this, offset, 2);
+            return viewOf(this).getInt16(offset, false);
+        }
+        function readInt32LE(offset) {
+            if (offset === undefined) offset = 0;
+            checkOffset(this, offset, 4);
+            return viewOf(this).getInt32(offset, true);
+        }
+        function readInt32BE(offset) {
+            if (offset === undefined) offset = 0;
+            checkOffset(this, offset, 4);
+            return viewOf(this).getInt32(offset, false);
+        }
+        function readUIntLE(offset, byteLength) {
+            if (offset === undefined) invalidArgType('offset', 'number', offset);
+            checkByteLength(byteLength);
+            if (byteLength === 1) return readUInt8.call(this, offset);
+            if (byteLength === 2) return readUInt16LE.call(this, offset);
+            if (byteLength === 4) return readUInt32LE.call(this, offset);
+            checkOffset(this, offset, byteLength);
+            let val = 0;
+            let mul = 1;
+            for (let i = 0; i < byteLength; i++) {
+                val += this[offset + i] * mul;
+                mul *= 256;
+            }
+            return val;
+        }
+        function readUIntBE(offset, byteLength) {
+            if (offset === undefined) invalidArgType('offset', 'number', offset);
+            checkByteLength(byteLength);
+            if (byteLength === 1) return readUInt8.call(this, offset);
+            if (byteLength === 2) return readUInt16BE.call(this, offset);
+            if (byteLength === 4) return readUInt32BE.call(this, offset);
+            checkOffset(this, offset, byteLength);
+            let val = 0;
+            for (let i = 0; i < byteLength; i++) {
+                val = val * 256 + this[offset + i];
+            }
+            return val;
+        }
+        function readIntLE(offset, byteLength) {
+            const val = readUIntLE.call(this, offset, byteLength);
+            const bits = byteLength * 8;
+            const sign = Math.pow(2, bits - 1);
+            return val >= sign ? val - Math.pow(2, bits) : val;
+        }
+        function readIntBE(offset, byteLength) {
+            const val = readUIntBE.call(this, offset, byteLength);
+            const bits = byteLength * 8;
+            const sign = Math.pow(2, bits - 1);
+            return val >= sign ? val - Math.pow(2, bits) : val;
+        }
+        function readBigUInt64LE(offset) {
+            if (offset === undefined) offset = 0;
+            checkOffset(this, offset, 8);
+            return viewOf(this).getBigUint64(offset, true);
+        }
+        function readBigUInt64BE(offset) {
+            if (offset === undefined) offset = 0;
+            checkOffset(this, offset, 8);
+            return viewOf(this).getBigUint64(offset, false);
+        }
+        function readBigInt64LE(offset) {
+            if (offset === undefined) offset = 0;
+            checkOffset(this, offset, 8);
+            return viewOf(this).getBigInt64(offset, true);
+        }
+        function readBigInt64BE(offset) {
+            if (offset === undefined) offset = 0;
+            checkOffset(this, offset, 8);
+            return viewOf(this).getBigInt64(offset, false);
+        }
+        function readFloatLE(offset) {
+            if (offset === undefined) offset = 0;
+            checkOffset(this, offset, 4);
+            return viewOf(this).getFloat32(offset, true);
+        }
+        function readFloatBE(offset) {
+            if (offset === undefined) offset = 0;
+            checkOffset(this, offset, 4);
+            return viewOf(this).getFloat32(offset, false);
+        }
+        function readDoubleLE(offset) {
+            if (offset === undefined) offset = 0;
+            checkOffset(this, offset, 8);
+            return viewOf(this).getFloat64(offset, true);
+        }
+        function readDoubleBE(offset) {
+            if (offset === undefined) offset = 0;
+            checkOffset(this, offset, 8);
+            return viewOf(this).getFloat64(offset, false);
+        }
+
+        function writeUInt8(value, offset) {
+            if (offset === undefined) offset = 0;
+            value = +value;
+            validateNumber(offset, 'offset');
+            if (value > 255 || value < 0) outOfRange('value', '>= 0 and <= 255', value);
+            checkOffset(this, offset, 1);
+            this[offset] = value;
+            return offset + 1;
+        }
+        function writeInt8(value, offset) {
+            if (offset === undefined) offset = 0;
+            value = +value;
+            validateNumber(offset, 'offset');
+            if (value > 127 || value < -128) outOfRange('value', '>= -128 and <= 127', value);
+            checkOffset(this, offset, 1);
+            this[offset] = value;
+            return offset + 1;
+        }
+        function writeUInt16LE(value, offset) {
+            if (offset === undefined) offset = 0;
+            value = +value;
+            checkInt(value, 0, 0xffff, this, offset, 2);
+            viewOf(this).setUint16(offset, value, true);
+            return offset + 2;
+        }
+        function writeUInt16BE(value, offset) {
+            if (offset === undefined) offset = 0;
+            value = +value;
+            checkInt(value, 0, 0xffff, this, offset, 2);
+            viewOf(this).setUint16(offset, value, false);
+            return offset + 2;
+        }
+        function writeInt16LE(value, offset) {
+            if (offset === undefined) offset = 0;
+            value = +value;
+            checkInt(value, -0x8000, 0x7fff, this, offset, 2);
+            viewOf(this).setInt16(offset, value, true);
+            return offset + 2;
+        }
+        function writeInt16BE(value, offset) {
+            if (offset === undefined) offset = 0;
+            value = +value;
+            checkInt(value, -0x8000, 0x7fff, this, offset, 2);
+            viewOf(this).setInt16(offset, value, false);
+            return offset + 2;
+        }
+        function writeUInt32LE(value, offset) {
+            if (offset === undefined) offset = 0;
+            value = +value;
+            checkInt(value, 0, 0xffffffff, this, offset, 4);
+            viewOf(this).setUint32(offset, value, true);
+            return offset + 4;
+        }
+        function writeUInt32BE(value, offset) {
+            if (offset === undefined) offset = 0;
+            value = +value;
+            checkInt(value, 0, 0xffffffff, this, offset, 4);
+            viewOf(this).setUint32(offset, value, false);
+            return offset + 4;
+        }
+        function writeInt32LE(value, offset) {
+            if (offset === undefined) offset = 0;
+            value = +value;
+            checkInt(value, -0x80000000, 0x7fffffff, this, offset, 4);
+            viewOf(this).setInt32(offset, value, true);
+            return offset + 4;
+        }
+        function writeInt32BE(value, offset) {
+            if (offset === undefined) offset = 0;
+            value = +value;
+            checkInt(value, -0x80000000, 0x7fffffff, this, offset, 4);
+            viewOf(this).setInt32(offset, value, false);
+            return offset + 4;
+        }
+        function writeUIntLE(value, offset, byteLength) {
+            checkByteLength(byteLength);
+            if (byteLength === 1) return writeUInt8.call(this, value, offset);
+            if (byteLength === 2) return writeUInt16LE.call(this, value, offset);
+            if (byteLength === 4) return writeUInt32LE.call(this, value, offset);
+            if (offset === undefined) offset = 0;
+            value = +value;
+            const max = Math.pow(2, 8 * byteLength) - 1;
+            checkInt(value, 0, max, this, offset, byteLength);
+            let remaining = Math.floor(value);
+            for (let i = 0; i < byteLength; i++) {
+                this[offset + i] = remaining & 0xff;
+                remaining = Math.floor(remaining / 256);
+            }
+            return offset + byteLength;
+        }
+        function writeUIntBE(value, offset, byteLength) {
+            checkByteLength(byteLength);
+            if (byteLength === 1) return writeUInt8.call(this, value, offset);
+            if (byteLength === 2) return writeUInt16BE.call(this, value, offset);
+            if (byteLength === 4) return writeUInt32BE.call(this, value, offset);
+            if (offset === undefined) offset = 0;
+            value = +value;
+            const max = Math.pow(2, 8 * byteLength) - 1;
+            checkInt(value, 0, max, this, offset, byteLength);
+            let remaining = Math.floor(value);
+            for (let i = byteLength - 1; i >= 0; i--) {
+                this[offset + i] = remaining & 0xff;
+                remaining = Math.floor(remaining / 256);
+            }
+            return offset + byteLength;
+        }
+        function writeIntLE(value, offset, byteLength) {
+            checkByteLength(byteLength);
+            if (byteLength === 1) return writeInt8.call(this, value, offset);
+            if (byteLength === 2) return writeInt16LE.call(this, value, offset);
+            if (byteLength === 4) return writeInt32LE.call(this, value, offset);
+            if (offset === undefined) offset = 0;
+            value = +value;
+            const limit = Math.pow(2, 8 * byteLength - 1);
+            checkInt(value, -limit, limit - 1, this, offset, byteLength);
+            let remaining = value < 0 ? value + Math.pow(2, 8 * byteLength) : value;
+            remaining = Math.floor(remaining);
+            for (let i = 0; i < byteLength; i++) {
+                this[offset + i] = remaining & 0xff;
+                remaining = Math.floor(remaining / 256);
+            }
+            return offset + byteLength;
+        }
+        function writeIntBE(value, offset, byteLength) {
+            checkByteLength(byteLength);
+            if (byteLength === 1) return writeInt8.call(this, value, offset);
+            if (byteLength === 2) return writeInt16BE.call(this, value, offset);
+            if (byteLength === 4) return writeInt32BE.call(this, value, offset);
+            if (offset === undefined) offset = 0;
+            value = +value;
+            const limit = Math.pow(2, 8 * byteLength - 1);
+            checkInt(value, -limit, limit - 1, this, offset, byteLength);
+            let remaining = value < 0 ? value + Math.pow(2, 8 * byteLength) : value;
+            remaining = Math.floor(remaining);
+            for (let i = byteLength - 1; i >= 0; i--) {
+                this[offset + i] = remaining & 0xff;
+                remaining = Math.floor(remaining / 256);
+            }
+            return offset + byteLength;
+        }
+        function writeBigUInt64LE(value, offset) {
+            if (offset === undefined) offset = 0;
+            if (typeof value !== 'bigint') invalidArgType('value', 'bigint', value);
+            checkInt(value, 0n, 0xffffffffffffffffn, this, offset, 8);
+            viewOf(this).setBigUint64(offset, value, true);
+            return offset + 8;
+        }
+        function writeBigUInt64BE(value, offset) {
+            if (offset === undefined) offset = 0;
+            if (typeof value !== 'bigint') invalidArgType('value', 'bigint', value);
+            checkInt(value, 0n, 0xffffffffffffffffn, this, offset, 8);
+            viewOf(this).setBigUint64(offset, value, false);
+            return offset + 8;
+        }
+        function writeBigInt64LE(value, offset) {
+            if (offset === undefined) offset = 0;
+            if (typeof value !== 'bigint') invalidArgType('value', 'bigint', value);
+            checkInt(value, -0x8000000000000000n, 0x7fffffffffffffffn, this, offset, 8);
+            viewOf(this).setBigInt64(offset, value, true);
+            return offset + 8;
+        }
+        function writeBigInt64BE(value, offset) {
+            if (offset === undefined) offset = 0;
+            if (typeof value !== 'bigint') invalidArgType('value', 'bigint', value);
+            checkInt(value, -0x8000000000000000n, 0x7fffffffffffffffn, this, offset, 8);
+            viewOf(this).setBigInt64(offset, value, false);
+            return offset + 8;
+        }
+        function writeFloatLE(value, offset) {
+            if (offset === undefined) offset = 0;
+            value = +value;
+            checkOffset(this, offset, 4);
+            viewOf(this).setFloat32(offset, value, true);
+            return offset + 4;
+        }
+        function writeFloatBE(value, offset) {
+            if (offset === undefined) offset = 0;
+            value = +value;
+            checkOffset(this, offset, 4);
+            viewOf(this).setFloat32(offset, value, false);
+            return offset + 4;
+        }
+        function writeDoubleLE(value, offset) {
+            if (offset === undefined) offset = 0;
+            value = +value;
+            checkOffset(this, offset, 8);
+            viewOf(this).setFloat64(offset, value, true);
+            return offset + 8;
+        }
+        function writeDoubleBE(value, offset) {
+            if (offset === undefined) offset = 0;
+            value = +value;
+            checkOffset(this, offset, 8);
+            viewOf(this).setFloat64(offset, value, false);
+            return offset + 8;
+        }
+
+        const proto = Buffer.prototype;
+        proto.readUInt8 = proto.readUint8 = readUInt8;
+        proto.readUInt16LE = proto.readUint16LE = readUInt16LE;
+        proto.readUInt16BE = proto.readUint16BE = readUInt16BE;
+        proto.readUInt32LE = proto.readUint32LE = readUInt32LE;
+        proto.readUInt32BE = proto.readUint32BE = readUInt32BE;
+        proto.readUIntLE = proto.readUintLE = readUIntLE;
+        proto.readUIntBE = proto.readUintBE = readUIntBE;
+        proto.readInt8 = readInt8;
+        proto.readInt16LE = readInt16LE;
+        proto.readInt16BE = readInt16BE;
+        proto.readInt32LE = readInt32LE;
+        proto.readInt32BE = readInt32BE;
+        proto.readIntLE = readIntLE;
+        proto.readIntBE = readIntBE;
+        proto.readBigUInt64LE = proto.readBigUint64LE = readBigUInt64LE;
+        proto.readBigUInt64BE = proto.readBigUint64BE = readBigUInt64BE;
+        proto.readBigInt64LE = readBigInt64LE;
+        proto.readBigInt64BE = readBigInt64BE;
+        proto.readFloatLE = readFloatLE;
+        proto.readFloatBE = readFloatBE;
+        proto.readDoubleLE = readDoubleLE;
+        proto.readDoubleBE = readDoubleBE;
+        proto.writeUInt8 = proto.writeUint8 = writeUInt8;
+        proto.writeUInt16LE = proto.writeUint16LE = writeUInt16LE;
+        proto.writeUInt16BE = proto.writeUint16BE = writeUInt16BE;
+        proto.writeUInt32LE = proto.writeUint32LE = writeUInt32LE;
+        proto.writeUInt32BE = proto.writeUint32BE = writeUInt32BE;
+        proto.writeUIntLE = proto.writeUintLE = writeUIntLE;
+        proto.writeUIntBE = proto.writeUintBE = writeUIntBE;
+        proto.writeInt8 = writeInt8;
+        proto.writeInt16LE = writeInt16LE;
+        proto.writeInt16BE = writeInt16BE;
+        proto.writeInt32LE = writeInt32LE;
+        proto.writeInt32BE = writeInt32BE;
+        proto.writeIntLE = writeIntLE;
+        proto.writeIntBE = writeIntBE;
+        proto.writeBigUInt64LE = proto.writeBigUint64LE = writeBigUInt64LE;
+        proto.writeBigUInt64BE = proto.writeBigUint64BE = writeBigUInt64BE;
+        proto.writeBigInt64LE = writeBigInt64LE;
+        proto.writeBigInt64BE = writeBigInt64BE;
+        proto.writeFloatLE = writeFloatLE;
+        proto.writeFloatBE = writeFloatBE;
+        proto.writeDoubleLE = writeDoubleLE;
+        proto.writeDoubleBE = writeDoubleBE;
+    })();
+
     // FastBuffer avoids Object.setPrototypeOf on every allocation and slice
     class FastBuffer extends Uint8Array {}
     Object.setPrototypeOf(FastBuffer.prototype, Buffer.prototype);
@@ -3066,6 +3521,15 @@ fn decode_bytes_to_string(bytes: &[u8], encoding: &str) -> String {
             } else {
                 bytes.iter().map(|&b| b as char).collect()
             }
+        }
+        "utf16le" | "utf-16le" | "ucs2" | "ucs-2" => {
+            // Node drops a trailing odd byte.
+            let even_len = bytes.len() & !1;
+            let units: Vec<u16> = bytes[..even_len]
+                .chunks_exact(2)
+                .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+                .collect();
+            String::from_utf16_lossy(&units)
         }
         _ => String::from_utf8_lossy(bytes).to_string(),
     }
