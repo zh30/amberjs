@@ -3785,6 +3785,30 @@ fn get_key_pem(scope: &mut v8::PinScope, key_obj: v8::Local<v8::Object>) -> Stri
         .unwrap_or_default()
 }
 
+fn signature_bytes_from_verify_args(
+    scope: &mut v8::PinScope,
+    signature_value: v8::Local<v8::Value>,
+    encoding_value: v8::Local<v8::Value>,
+) -> Result<Vec<u8>, String> {
+    if !signature_value.is_string() {
+        return get_bytes_from_value(scope, signature_value, None)
+            .map_err(|error| format!("verify: invalid signature: {}", error));
+    }
+    let signature = signature_value
+        .to_string(scope)
+        .map(|value| value.to_rust_string_lossy(scope))
+        .unwrap_or_default();
+    let encoding =
+        optional_string_encoding_arg(scope, encoding_value).unwrap_or_else(|| "hex".to_string());
+    match encoding.as_str() {
+        "hex" => hex::decode(&signature)
+            .map_err(|error| format!("verify: invalid hex signature: {}", error)),
+        "base64" => base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &signature)
+            .map_err(|error| format!("verify: invalid base64 signature: {}", error)),
+        _ => Ok(signature.into_bytes()),
+    }
+}
+
 fn get_signature_key_options(
     scope: &mut v8::PinScope,
     key_value: v8::Local<v8::Value>,
@@ -13065,19 +13089,22 @@ impl MinimalRuntime {
                                     return;
                                 }
                             };
-                        let signature = args
-                            .get(1)
-                            .to_string(scope)
-                            .map(|s| s.to_rust_string_lossy(scope))
-                            .unwrap_or_default();
-
-                        let encoding = if args.length() >= 3 {
-                            args.get(2)
-                                .to_string(scope)
-                                .map(|s| s.to_rust_string_lossy(scope))
-                                .unwrap_or_else(|| "hex".to_string())
-                        } else {
-                            "hex".to_string()
+                        let signature_data = match signature_bytes_from_verify_args(
+                            scope,
+                            args.get(1),
+                            if args.length() >= 3 {
+                                args.get(2)
+                            } else {
+                                v8::undefined(scope).into()
+                            },
+                        ) {
+                            Ok(bytes) => bytes,
+                            Err(error_message) => {
+                                let error = v8::String::new(scope, &error_message).unwrap();
+                                let error_obj = v8::Exception::type_error(scope, error);
+                                scope.throw_exception(error_obj.into());
+                                return;
+                            }
                         };
 
                         let algo_key = v8::String::new(scope, "_algorithm").unwrap();
@@ -13102,36 +13129,6 @@ impl MinimalRuntime {
                                 }
                             }
                         }
-
-                        // Decode signature based on encoding
-                        let signature_data = match encoding.as_str() {
-                            "hex" => match hex::decode(&signature) {
-                                Ok(bytes) => bytes,
-                                Err(error) => {
-                                    let error_message =
-                                        format!("verify: invalid hex signature: {}", error);
-                                    let error = v8::String::new(scope, &error_message).unwrap();
-                                    let error_obj = v8::Exception::type_error(scope, error);
-                                    scope.throw_exception(error_obj.into());
-                                    return;
-                                }
-                            },
-                            "base64" => match base64::Engine::decode(
-                                &base64::engine::general_purpose::STANDARD,
-                                &signature,
-                            ) {
-                                Ok(bytes) => bytes,
-                                Err(error) => {
-                                    let error_message =
-                                        format!("verify: invalid base64 signature: {}", error);
-                                    let error = v8::String::new(scope, &error_message).unwrap();
-                                    let error_obj = v8::Exception::type_error(scope, error);
-                                    scope.throw_exception(error_obj.into());
-                                    return;
-                                }
-                            },
-                            _ => signature.as_bytes().to_vec(),
-                        };
 
                         let is_valid = match verify_pem_public_key(
                             &algorithm,

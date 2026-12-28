@@ -411,7 +411,8 @@ fn test_generate_key_pair_sync_ec_key_format() {
         const result = crypto.generateKeyPairSync('ec', {
             namedCurve: 'prime256v1'
         });
-        result.publicKey.indexOf('-----BEGIN PUBLIC KEY-----') >= 0;
+        result.publicKey.type === 'public' &&
+            result.publicKey.export({ type: 'spki', format: 'pem' }).includes('-----BEGIN PUBLIC KEY-----');
     "#;
     let result = runtime.execute_code(code);
     assert!(result.is_ok());
@@ -468,7 +469,8 @@ fn test_generate_key_pair_sync_rsa_different_modulus_lengths() {
         const result = crypto.generateKeyPairSync('rsa', {
             modulusLength: 4096
         });
-        result.privateKey.length > 0;
+        result.privateKey.type === 'private' &&
+            result.privateKey.export({ type: 'pkcs8', format: 'pem' }).length > 0;
     "#;
     let result = runtime.execute_code(code);
     assert!(result.is_ok());
