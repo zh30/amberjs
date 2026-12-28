@@ -54,7 +54,7 @@ console.log(typeof crypto.scryptSync === 'function' ? 'PASS' : 'FAIL');
 fn test_scrypt_sync_basic() {
     let code = r#"
 const result = crypto.scryptSync('password', 'salt', 32);
-console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 32 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
@@ -108,7 +108,7 @@ const result = crypto.scryptSync('password', 'salt', 32, {
     r: 8,
     p: 1
 });
-console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 32 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
@@ -158,7 +158,7 @@ console.log(areDifferent ? 'PASS' : 'FAIL');
 fn test_scrypt_sync_empty_password() {
     let code = r#"
 const result = crypto.scryptSync('', 'salt', 32);
-console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 32 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
@@ -174,7 +174,7 @@ console.log(result.length === 32 ? 'PASS' : 'FAIL');
 fn test_scrypt_sync_empty_salt() {
     let code = r#"
 const result = crypto.scryptSync('password', '', 32);
-console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 32 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
@@ -190,12 +190,12 @@ console.log(result.length === 32 ? 'PASS' : 'FAIL');
 fn test_scrypt_sync_returns_buffer() {
     let code = r#"
 const result = crypto.scryptSync('password', 'salt', 64);
-console.log(result.constructor.name === 'Uint8Array' ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
     assert!(
         output.contains("PASS"),
-        "Expected Uint8Array return: {}",
+        "Expected Buffer return: {}",
         output
     );
 }
@@ -205,7 +205,7 @@ console.log(result.constructor.name === 'Uint8Array' ? 'PASS' : 'FAIL');
 fn test_scrypt_sync_maxlen() {
     let code = r#"
 const result = crypto.scryptSync('password', 'salt', 256);
-console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 256 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
@@ -252,7 +252,7 @@ console.log(result instanceof Promise ? 'PASS' : 'FAIL');
 fn test_scrypt_async_resolves() {
     let code = r#"
 crypto.scrypt('password', 'salt', 32).then(result => {
-    console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+    console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
     console.log(result.length === 32 ? 'PASS' : 'FAIL');
 }).catch(() => {
     console.log('FAIL');
@@ -290,7 +290,7 @@ fn test_scrypt_async_known_rfc7914_vector() {
 fn test_scrypt_async_basic() {
     let code = r#"
 crypto.scrypt('password', 'salt', 32).then(result => {
-    console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+    console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 }).catch(() => {
     console.log('FAIL');
 });
@@ -308,7 +308,7 @@ crypto.scrypt('password', 'salt', 32).then(result => {
 fn test_scrypt_async_with_options() {
     let code = r#"
 crypto.scrypt('password', 'salt', 32, { N: 1024, r: 8, p: 1 }).then(result => {
-    console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+    console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
     console.log(result.length === 32 ? 'PASS' : 'FAIL');
 }).catch(() => {
     console.log('FAIL');
@@ -328,7 +328,7 @@ fn test_scrypt_async_await() {
     let code = r#"
 (async () => {
     const result = await crypto.scrypt('password', 'salt', 32);
-    console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+    console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
     console.log(result.length === 32 ? 'PASS' : 'FAIL');
 })();
 "#;
@@ -369,7 +369,7 @@ crypto.scrypt('password', 'salt', 32, function(err, result) {
     if (err) {
         console.log('FAIL');
     } else {
-        console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+        console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
     }
 });
 "#;
@@ -389,7 +389,7 @@ crypto.scrypt('password', 'salt', 32, { N: 1024 }, function(err, result) {
     if (err) {
         console.log('FAIL');
     } else {
-        console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+        console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
     }
 });
 "#;
@@ -408,7 +408,7 @@ crypto.scrypt('password', 'salt', 32, { N: 1024 }, function(err, result) {
 fn test_scrypt_sync_utf8_password() {
     let code = r#"
 const result = crypto.scryptSync('密码', 'salt', 32);
-console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
     assert!(
@@ -423,7 +423,7 @@ console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
 fn test_scrypt_sync_utf8_salt() {
     let code = r#"
 const result = crypto.scryptSync('password', '盐', 32);
-console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
     assert!(
@@ -438,7 +438,7 @@ console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
 fn test_scrypt_sync_large_keylen() {
     let code = r#"
 const result = crypto.scryptSync('password', 'salt', 128);
-console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 128 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
@@ -454,7 +454,7 @@ console.log(result.length === 128 ? 'PASS' : 'FAIL');
 fn test_scrypt_sync_default_parameters() {
     let code = r#"
 const result = crypto.scryptSync('password', 'salt', 32);
-console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 32 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
@@ -473,7 +473,7 @@ fn test_scrypt_low_cost_parameters() {
     // Use low cost parameters for fast testing
     let code = r#"
 const result = crypto.scryptSync('password', 'salt', 16, { N: 16, r: 1, p: 1 });
-console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 16 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);

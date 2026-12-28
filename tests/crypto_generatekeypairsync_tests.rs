@@ -499,7 +499,11 @@ fn test_generate_key_pair_sync_missing_options() {
     let mut runtime = MinimalRuntime::new().unwrap();
     let code = r#"
         const result = crypto.generateKeyPairSync('rsa');
-        typeof result === 'object' && typeof result.publicKey === 'string' && typeof result.privateKey === 'string';
+        typeof result === 'object' &&
+            typeof result.publicKey === 'object' &&
+            result.publicKey.type === 'public' &&
+            typeof result.privateKey === 'object' &&
+            result.privateKey.type === 'private';
     "#;
     let result = runtime.execute_code(code);
     assert!(result.is_ok());
@@ -517,7 +521,7 @@ fn test_generate_key_pair_sync_key_usage_in_signing() {
         const sign = crypto.createSign('RSA-SHA256');
         sign.update('test message');
         const signature = sign.sign(privateKey);
-        typeof signature === 'string' && signature.length > 0;
+        Buffer.isBuffer(signature) && signature.length > 0;
     "#;
     let result = runtime.execute_code(code);
     assert!(result.is_ok());

@@ -74,7 +74,7 @@ console.log(typeof crypto.pbkdf2Sync === 'function' ? 'PASS' : 'FAIL');
 fn test_pbkdf2_sync_sha256() {
     let code = r#"
 const result = crypto.pbkdf2Sync('password', 'salt', 1, 32, 'sha256');
-console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 32 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
@@ -90,7 +90,7 @@ console.log(result.length === 32 ? 'PASS' : 'FAIL');
 fn test_pbkdf2_sync_sha512() {
     let code = r#"
 const result = crypto.pbkdf2Sync('password', 'salt', 1, 64, 'sha512');
-console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 64 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
@@ -106,7 +106,7 @@ console.log(result.length === 64 ? 'PASS' : 'FAIL');
 fn test_pbkdf2_sync_md5() {
     let code = r#"
 const result = crypto.pbkdf2Sync('password', 'salt', 1, 16, 'md5');
-console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 16 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
@@ -122,7 +122,7 @@ console.log(result.length === 16 ? 'PASS' : 'FAIL');
 fn test_pbkdf2_sync_sha1() {
     let code = r#"
 const result = crypto.pbkdf2Sync('password', 'salt', 1, 20, 'sha1');
-console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 20 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
@@ -138,7 +138,7 @@ console.log(result.length === 20 ? 'PASS' : 'FAIL');
 fn test_pbkdf2_sync_default_iterations() {
     let code = r#"
 const result = crypto.pbkdf2Sync('password', 'salt', 10000, 32, 'sha256');
-console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
     assert!(
@@ -206,12 +206,12 @@ console.log(result64.length === 64 ? 'PASS' : 'FAIL');
 fn test_pbkdf2_sync_returns_buffer() {
     let code = r#"
 const result = crypto.pbkdf2Sync('password', 'salt', 1000, 32, 'sha256');
-console.log(result.constructor.name === 'Uint8Array' ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
     assert!(
         output.contains("PASS"),
-        "Expected Uint8Array return: {}",
+        "Expected Buffer return: {}",
         output
     );
 }
@@ -238,7 +238,7 @@ console.log(areDifferent ? 'PASS' : 'FAIL');
 fn test_pbkdf2_sync_empty_password() {
     let code = r#"
 const result = crypto.pbkdf2Sync('', 'salt', 1, 32, 'sha256');
-console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 32 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
@@ -254,7 +254,7 @@ console.log(result.length === 32 ? 'PASS' : 'FAIL');
 fn test_pbkdf2_sync_empty_salt() {
     let code = r#"
 const result = crypto.pbkdf2Sync('password', '', 1, 32, 'sha256');
-console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 32 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
@@ -284,7 +284,7 @@ try {
 fn test_pbkdf2_sync_large_keylen() {
     let code = r#"
 const result = crypto.pbkdf2Sync('password', 'salt', 1, 256, 'sha256');
-console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 256 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
@@ -331,7 +331,7 @@ console.log(result instanceof Promise ? 'PASS' : 'FAIL');
 fn test_pbkdf2_async_resolves() {
     let code = r#"
 crypto.pbkdf2('password', 'salt', 1, 32, 'sha256').then(result => {
-    console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+    console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
     console.log(result.length === 32 ? 'PASS' : 'FAIL');
 }).catch(() => {
     console.log('FAIL');
@@ -350,7 +350,7 @@ crypto.pbkdf2('password', 'salt', 1, 32, 'sha256').then(result => {
 fn test_pbkdf2_async_sha256() {
     let code = r#"
 crypto.pbkdf2('password', 'salt', 1, 32, 'sha256').then(result => {
-    console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+    console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 }).catch(() => {
     console.log('FAIL');
 });
@@ -368,7 +368,7 @@ crypto.pbkdf2('password', 'salt', 1, 32, 'sha256').then(result => {
 fn test_pbkdf2_async_sha512() {
     let code = r#"
 crypto.pbkdf2('password', 'salt', 1, 64, 'sha512').then(result => {
-    console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+    console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
     console.log(result.length === 64 ? 'PASS' : 'FAIL');
 }).catch(() => {
     console.log('FAIL');
@@ -387,7 +387,7 @@ crypto.pbkdf2('password', 'salt', 1, 64, 'sha512').then(result => {
 fn test_pbkdf2_async_md5() {
     let code = r#"
 crypto.pbkdf2('password', 'salt', 1, 16, 'md5').then(result => {
-    console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+    console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 }).catch(() => {
     console.log('FAIL');
 });
@@ -406,7 +406,7 @@ fn test_pbkdf2_async_await() {
     let code = r#"
 (async () => {
     const result = await crypto.pbkdf2('password', 'salt', 1, 32, 'sha256');
-    console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+    console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
     console.log(result.length === 32 ? 'PASS' : 'FAIL');
 })();
 "#;
@@ -474,7 +474,7 @@ crypto.pbkdf2('password', 'salt', 1, 32, 'unsupported').catch(err => {
 fn test_pbkdf2_sync_utf8_password() {
     let code = r#"
 const result = crypto.pbkdf2Sync('密码', 'salt', 1, 32, 'sha256');
-console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
     assert!(
@@ -489,7 +489,7 @@ console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
 fn test_pbkdf2_sync_utf8_salt() {
     let code = r#"
 const result = crypto.pbkdf2Sync('password', '盐', 1, 32, 'sha256');
-console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
     assert!(
@@ -530,7 +530,7 @@ fn test_pbkdf2_sync_known_vector_sha256_100000() {
     // High iteration count test (simulated known value)
     let code = r#"
 const result = crypto.pbkdf2Sync('password', 'salt', 100000, 32, 'sha256');
-console.log(result instanceof Uint8Array ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 32 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);

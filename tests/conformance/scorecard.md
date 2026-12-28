@@ -1,6 +1,6 @@
 # Amber Node conformance scorecard
 
-Generated: 2026-12-22T01:44Z
+Generated: 2026-12-28T09:33Z
 
 | Fixture | Result | Notes |
 |---------|--------|-------|
@@ -30,12 +30,12 @@ Generated: 2026-12-22T01:44Z
 | fs_promises.js | PASS |
 | fs_read_denied.js | PASS |
 | hono_smoke.js | PASS |
+| http_listen_options.js | PASS |
+| http_listen.js | PASS |
+| http_post_body.js | PASS |
 | http2_basics.js | PASS |
 | http2_h2c_compat.js | PASS |
 | http2_tls_alpn.js | PASS |
-| http_listen.js | PASS |
-| http_listen_options.js | PASS |
-| http_post_body.js | PASS |
 | https_client_server.js | PASS |
 | net_listen_denied.js | PASS |
 | os_basics.js | PASS |

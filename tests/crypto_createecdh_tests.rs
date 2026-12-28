@@ -168,7 +168,7 @@ const bob = crypto.createECDH('prime256v1');
 const aliceSecret = alice.computeSecret(bob.getPublicKey());
 const bobSecret = bob.computeSecret(alice.getPublicKey());
 
-console.log(aliceSecret instanceof Uint8Array ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(aliceSecret) ? 'PASS' : 'FAIL');
 console.log(aliceSecret.length > 0 ? 'PASS' : 'FAIL');
 console.log(bobSecret.length > 0 ? 'PASS' : 'FAIL');
 console.log(aliceSecret.length === bobSecret.length ? 'PASS' : 'FAIL');
@@ -249,8 +249,8 @@ fn test_ecdh_get_public_key() {
 const ecdh = crypto.createECDH('prime256v1');
 const publicKey = ecdh.getPublicKey();
 
-console.log(typeof publicKey === 'string' ? 'PASS' : 'FAIL');
-console.log(publicKey.length > 0 ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(publicKey) ? 'PASS' : 'FAIL');
+console.log(publicKey.length === 65 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
     assert!(
@@ -267,8 +267,8 @@ fn test_ecdh_get_private_key() {
 const ecdh = crypto.createECDH('prime256v1');
 const privateKey = ecdh.getPrivateKey();
 
-console.log(typeof privateKey === 'string' ? 'PASS' : 'FAIL');
-console.log(privateKey.length > 0 ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(privateKey) ? 'PASS' : 'FAIL');
+console.log(privateKey.length === 32 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
     assert!(
@@ -292,7 +292,10 @@ bob.generateKeys();
 // Set Alice's public key to Bob's (simulating key exchange)
 bob.setPublicKey(originalPublicKey);
 
-console.log(bob.getPublicKey() === originalPublicKey ? 'PASS' : 'FAIL');
+const copied = bob.getPublicKey();
+const pubMatch = copied.length === originalPublicKey.length &&
+  copied.every((byte, index) => byte === originalPublicKey[index]);
+console.log(pubMatch ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
     assert!(
@@ -316,7 +319,10 @@ bob.generateKeys();
 // Set Bob's private key
 bob.setPrivateKey(originalPrivateKey);
 
-console.log(bob.getPrivateKey() === originalPrivateKey ? 'PASS' : 'FAIL');
+const copiedPrivate = bob.getPrivateKey();
+const privMatch = copiedPrivate.length === originalPrivateKey.length &&
+  copiedPrivate.every((byte, index) => byte === originalPrivateKey[index]);
+console.log(privMatch ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
     assert!(
@@ -371,10 +377,10 @@ const alice = crypto.createECDH('prime256v1');
 const bob = crypto.createECDH('prime256v1');
 
 // Get public key as buffer
-const bobPublicKeyBuffer = Buffer.from(bob.getPublicKey(), 'hex');
+const bobPublicKeyBuffer = bob.getPublicKey();
 const aliceSecret = alice.computeSecret(bobPublicKeyBuffer);
 
-console.log(aliceSecret instanceof Uint8Array ? 'PASS' : 'FAIL');
+console.log(Buffer.isBuffer(aliceSecret) ? 'PASS' : 'FAIL');
 console.log(aliceSecret.length > 0 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);

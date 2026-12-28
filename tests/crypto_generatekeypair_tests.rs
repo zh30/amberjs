@@ -55,7 +55,8 @@ fn test_generate_key_pair_rsa_key_format() {
         crypto.generateKeyPair('rsa', {
             modulusLength: 2048
         }, function(err, publicKey, privateKey) {
-            hasPublicKey = (publicKey && publicKey.indexOf('-----BEGIN PUBLIC KEY-----') >= 0);
+            hasPublicKey = (publicKey && publicKey.type === 'public' &&
+                publicKey.export({ type: 'spki', format: 'pem' }).includes('-----BEGIN PUBLIC KEY-----'));
         });
         hasPublicKey;
     "#;
@@ -72,7 +73,8 @@ fn test_generate_key_pair_ec_key_format() {
         crypto.generateKeyPair('ec', {
             namedCurve: 'prime256v1'
         }, function(err, publicKey, privateKey) {
-            hasPublicKey = (publicKey && publicKey.indexOf('-----BEGIN PUBLIC KEY-----') >= 0);
+            hasPublicKey = (publicKey && publicKey.type === 'public' &&
+                publicKey.export({ type: 'spki', format: 'pem' }).includes('-----BEGIN PUBLIC KEY-----'));
         });
         hasPublicKey;
     "#;
@@ -502,7 +504,7 @@ fn test_generate_key_pair_key_usage_in_signing() {
                 var sign = crypto.createSign('RSA-SHA256');
                 sign.update('test message');
                 var signature = sign.sign(privateKey);
-                signingWorks = (typeof signature === 'string' && signature.length > 0);
+                signingWorks = (Buffer.isBuffer(signature) && signature.length > 0);
             }
         });
         signingWorks;

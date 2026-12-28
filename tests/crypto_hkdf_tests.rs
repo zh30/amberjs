@@ -30,7 +30,7 @@ fn test_hkdf_sync_basic() {
     "#;
     let result = runtime.execute_code(code);
     assert!(result.is_ok());
-    assert_eq!(result.unwrap().trim(), "Uint8Array");
+    assert_eq!(result.unwrap().trim(), "Buffer");
 }
 
 #[test]
