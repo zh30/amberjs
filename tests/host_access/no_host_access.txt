@@ -103,6 +103,7 @@ globalThis.BroadcastChannel.*
 globalThis.ByteLengthQueuingStrategy.*
 globalThis.CompressionStream.*
 globalThis.CountQueuingStrategy.*
+globalThis.CryptoKey.*
 globalThis.CustomEvent.*
 globalThis.DOMException.*
 globalThis.DOMParser.*
@@ -117,7 +118,10 @@ globalThis.FormData.*
 globalThis.Headers.*
 globalThis.InstallEvent.*
 globalThis.MessageChannel.*
+globalThis.MessageEvent.*
 globalThis.MessagePort.*
+globalThis.Performance.*
+globalThis.PerformanceEntry.*
 globalThis.PromiseRejectionEvent.*
 globalThis.PushEvent.*
 globalThis.PushManager.*
@@ -125,6 +129,7 @@ globalThis.PushSubscription.*
 globalThis.ReadableStream.*
 globalThis.Request.*
 globalThis.Response.*
+globalThis.SubtleCrypto.*
 globalThis.SyncEvent.*
 globalThis.TextDecoder.*
 globalThis.TextDecoderStream.*
