@@ -1,5 +1,5 @@
 /**
- * Mirror of docs/CURRENT_SCOPE.md (v1.17.0, G1–G77 on main).
+ * Mirror of docs/CURRENT_SCOPE.md (v1.17.0, G1–G80 on main).
  * Every Stable row must point at a contract that CURRENT_SCOPE names.
  * Do not add rows from stage reports or the execution checklist.
  */
@@ -10,7 +10,7 @@ export const CONFORMANCE_URL =
   "https://github.com/zh30/amberjs/blob/main/tests/conformance/scorecard.md";
 export const REPO_URL = "https://github.com/zh30/amberjs";
 
-export const CONFORMANCE = { pass: 56, total: 56, gate: 55 } as const;
+export const CONFORMANCE = { pass: 64, total: 64, gate: 55 } as const;
 
 export function contractUrl(doc: string): string {
   return `${REPO_URL}/blob/main/docs/${doc}.md`;
@@ -506,8 +506,8 @@ export const STABLE: readonly StableItem[] = [
     api: "http.createServer · listen · req / res",
     doc: "HTTP_SERVER_CONTRACT",
     limits: {
-      en: "Buffered responses. The client is G72. Agent, https, and http2 are not supported.",
-      zh: "响应完整缓冲。客户端见 G72。不支持 Agent、https 与 http2。",
+      en: "Buffered responses. The client is G72. http.Agent stays outside this contract. https is G79; http2 is G80.",
+      zh: "响应完整缓冲。客户端见 G72。http.Agent 不在本契约内。https 见 G79；http2 见 G80。",
     },
   },
   {
@@ -517,8 +517,8 @@ export const STABLE: readonly StableItem[] = [
     api: "http.request · http.get",
     doc: "HTTP_CLIENT_CONTRACT",
     limits: {
-      en: "One buffered HTTP/1.1 response over TCP. No https, Agent, or chunked streaming.",
-      zh: "经 TCP 收取一次缓冲的 HTTP/1.1 响应。无 https、Agent 或分块流。",
+      en: "One buffered cleartext HTTP/1.1 response over TCP. No Agent or chunked streaming. https is G79.",
+      zh: "经 TCP 收取一次缓冲的明文 HTTP/1.1 响应。无 Agent 或分块流。https 见 G79。",
     },
   },
   {
@@ -667,6 +667,39 @@ export const STABLE: readonly StableItem[] = [
     limits: {
       en: "ALS run / getStore / snapshot; createHook is not supported.",
       zh: "ALS run / getStore / snapshot；不支持 createHook。",
+    },
+  },
+  {
+    g: "G78",
+    area: "node",
+    name: "tls",
+    api: "tls.connect · tls.createServer · TLSSocket",
+    doc: "TLS_CONTRACT",
+    limits: {
+      en: "Async rustls client and server with verification, mTLS, SNI, and ALPN. No SNICallback, TLS 1.0/1.1, or Duplex subclass.",
+      zh: "基于 rustls 的异步客户端与服务端，含校验、双向 TLS、SNI 与 ALPN。无 SNICallback、TLS 1.0/1.1，也不是 Duplex 子类。",
+    },
+  },
+  {
+    g: "G79",
+    area: "node",
+    name: "https",
+    api: "https.request · https.get · https.createServer",
+    doc: "HTTPS_CLIENT_CONTRACT",
+    limits: {
+      en: "HTTP/1.1 over TLS client and server. Server bodies are UTF-8 strings. No redirects, proxy, or Upgrade.",
+      zh: "HTTP/1.1 over TLS 客户端与服务端。服务端请求体为 UTF-8 字符串。无重定向、代理或 Upgrade。",
+    },
+  },
+  {
+    g: "G80",
+    area: "node",
+    name: "http2",
+    api: "createServer · createSecureServer · connect",
+    doc: "HTTP2_CONTRACT",
+    limits: {
+      en: "HTTP/2 over TLS (ALPN h2) and h2c. Server push, allowHTTP1, and custom sockets throw.",
+      zh: "TLS 上的 HTTP/2（ALPN h2）与 h2c。服务端推送、allowHTTP1 与自定义套接字会抛错。",
     },
   },
 
@@ -957,10 +990,10 @@ export const NON_GOALS: readonly ScopeItem[] = [
     },
   },
   {
-    name: "http.Agent · https · http2",
+    name: "http.Agent",
     detail: {
-      en: "The narrow http.request / http.get client is Stable (G72). Agent, https, and http2 are not.",
-      zh: "窄的 http.request / http.get 客户端是 Stable（G72）。Agent、https 与 http2 不是。",
+      en: "The narrow http.request / http.get client is Stable (G72). http.Agent pooling stays outside Stable. https is G79; http2 is G80.",
+      zh: "窄的 http.request / http.get 客户端是 Stable（G72）。http.Agent 连接池不在 Stable 内。https 见 G79；http2 见 G80。",
     },
   },
   {
@@ -1000,5 +1033,5 @@ export const NON_GOALS: readonly ScopeItem[] = [
   },
 ];
 
-/** Graduation ids G1–G77. Rows above group several ids, so do not derive this from STABLE.length. */
-export const GRADUATED_CONTRACTS = 77;
+/** Graduation ids G1–G80. Rows above group several ids, so do not derive this from STABLE.length. */
+export const GRADUATED_CONTRACTS = 80;
