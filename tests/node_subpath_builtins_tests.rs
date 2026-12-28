@@ -61,6 +61,7 @@ fn require_remaining_node05_modules() {
           win32.sep === '\\',
           types.isDate(new Date()) === true,
           typeof web.ReadableStream === 'function',
+          web.ReadableStream !== ReadableStream,
           typeof consumers.text === 'function',
           typeof dnsPromises.lookup === 'function',
           dns.promises === dnsPromises,
@@ -73,7 +74,7 @@ fn require_remaining_node05_modules() {
         "#);
     assert_eq!(
         output,
-        "true|true|true|true|true|true|true|true|true|true|true|true"
+        "true|true|true|true|true|true|true|true|true|true|true|true|true"
     );
 }
 

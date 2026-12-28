@@ -89,6 +89,29 @@ const NODE_SUBPATH_JS: &str = r#"
         globalThis['dns/promises'] = promises;
     }
 
+    // Distinct constructor identities so host-access inventory still sees
+    // globalThis.ReadableStream and the stream/web export as separate functions.
+    function distinctConstructor(Ctor) {
+        if (typeof Ctor !== 'function') return Ctor;
+        const wrapped = function (...args) {
+            if (new.target) {
+                return Reflect.construct(Ctor, args, new.target === wrapped ? Ctor : new.target);
+            }
+            return Ctor.apply(this, args);
+        };
+        wrapped.prototype = Ctor.prototype;
+        try {
+            Object.setPrototypeOf(wrapped, Ctor);
+        } catch (_) {}
+        for (const key of Object.getOwnPropertyNames(Ctor)) {
+            if (key === 'prototype' || key === 'name' || key === 'length') continue;
+            try {
+                const desc = Object.getOwnPropertyDescriptor(Ctor, key);
+                if (desc) Object.defineProperty(wrapped, key, desc);
+            } catch (_) {}
+        }
+        return wrapped;
+    }
     const web = {};
     for (const name of [
         'ReadableStream',
@@ -102,7 +125,7 @@ const NODE_SUBPATH_JS: &str = r#"
         'DecompressionStream',
     ]) {
         if (typeof globalThis[name] !== 'undefined') {
-            web[name] = globalThis[name];
+            web[name] = distinctConstructor(globalThis[name]);
         }
     }
     globalThis['stream/web'] = web;
