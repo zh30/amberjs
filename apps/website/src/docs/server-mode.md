@@ -59,4 +59,4 @@ Both modes share the same framing limits:
 
 ## Node `http` servers
 
-If you prefer `require('http').createServer`, the narrow Node `http` server is a separate Stable contract (tentative G37). It supports keep-alive, but buffers each response until `end()`. The `http.request` client, `Agent`, `https`, and `http2` are not supported. See [Node.js compatibility](/docs/node-compat).
+If you prefer `require('http').createServer`, the narrow Node `http` server is a separate Stable contract (tentative G37). It supports keep-alive, but buffers each response until `end()`. The `http.request` client is G72. `https` is G79 and `http2` is G80. `http.Agent` pooling stays outside Stable. See [Node.js compatibility](/docs/node-compat).

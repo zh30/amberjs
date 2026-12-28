@@ -63,7 +63,10 @@ KDF, sign and verify, key pairs, `KeyObject`, brotli, and streaming `createGzip`
 | `child_process` sync | G25 | `execSync`, `spawnSync`. `pid` is `0`. |
 | `child_process` async | G47, G60, G67 | `exec`, `execFile`, `spawn` with captured output, and `fork` with JSON IPC. No live stdio pipes. |
 | `http` server | G37 (tentative) | `createServer`, `listen`, buffered responses, keep-alive. |
-| `http` client | G72 | `request` / `get`, one buffered HTTP/1.1 body. No `https`, Agent, or chunked streaming. |
+| `http` client | G72 | `request` / `get`, one buffered cleartext HTTP/1.1 body. No Agent or chunked streaming. `https` is G79. |
+| `tls` | G78 | `tls.connect`, `tls.createServer`, async `TLSSocket`. Verification, mTLS, SNI, ALPN. No `SNICallback` or TLS 1.0/1.1. |
+| `https` | G79 | `https.request` / `https.get` and `https.createServer`. HTTP/1.1 over TLS. No redirects, proxy, or `Upgrade`. |
+| `http2` | G80 | `createServer` / `createSecureServer` / `connect`. HTTP/2 over TLS and h2c. Server push and `allowHTTP1` throw. |
 | `perf_hooks` | G74 | `performance`, `PerformanceObserver`, `timerify`. |
 | `worker_threads` | G75 | Real OS thread, JSON `postMessage`. No `transferList` or nested workers. |
 | `net` server and client | G45, G61 (tentative) | `createServer` listen and accept; `net.connect` client. |
@@ -75,7 +78,7 @@ KDF, sign and verify, key pairs, `KeyObject`, brotli, and streaming `createGzip`
 
 These fail or reject instead of pretending to work:
 
-- `http.Agent`, the `https` module, and `http2`.
+- `http.Agent` pooling.
 - Streaming `zlib.createGzip` family, brotli, and `zlib.constants`.
 - Node native addons beyond the Experimental N-API hello loader.
 

@@ -59,4 +59,4 @@ amber serve --https --cert cert.pem --key key.pem --port 8443 server.js
 
 ## Node `http` 服务器
 
-如果更习惯 `require('http').createServer`，窄范围的 Node `http` 服务器是另一份 Stable 契约（tentative G37）。它支持 keep-alive，但每个响应会缓冲到 `end()` 才发送。`http.request` 客户端、`Agent`、`https` 和 `http2` 不受支持。详见 [Node.js 兼容性](/docs/node-compat)。
+如果更习惯 `require('http').createServer`，窄范围的 Node `http` 服务器是另一份 Stable 契约（tentative G37）。它支持 keep-alive，但每个响应会缓冲到 `end()` 才发送。`http.request` 客户端见 G72。`https` 见 G79，`http2` 见 G80。`http.Agent` 连接池不在 Stable 内。详见 [Node.js 兼容性](/docs/node-compat)。

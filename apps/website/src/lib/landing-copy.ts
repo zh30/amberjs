@@ -43,7 +43,7 @@ const zh: LandingCopy = {
   sub: "给正在评估运行时的工程师。脚本、测试、本地服务和 Agent 工具从这条命令开始。每一项稳定能力都有书面契约，契约同时写明缺什么。",
   proofBefore: "，",
   mit: "MIT 许可",
-  proofMid: "。记分卡生成于 2026-09-24，",
+  proofMid: "。记分卡生成于 2026-12-22，",
   scorecard: "{pass} 项全部通过",
   proofEnd: "。它是回归门禁，不是 Node 替代证明。",
   copy: "复制安装命令",
@@ -100,7 +100,7 @@ const zh: LandingCopy = {
     { title: "实验", body: "代码在。毕业之前，不是产品承诺。" },
     { title: "不支持", body: "明确不做。直接失败，不做桩。" },
   ],
-  scoreLine: "记分卡 2026-09-24",
+  scoreLine: "记分卡 2026-12-22",
   blogLead: "下面是仓库里的标题。性能和 AI-Native 的说法不是当前承诺。",
 };
 
@@ -112,7 +112,7 @@ const en: LandingCopy = {
   sub: "For engineers evaluating a runtime. Scripts, tests, a local server, and agent tools start from this command. Every stable capability has a written contract, and the contract also says what is missing.",
   proofBefore: ", ",
   mit: "MIT license",
-  proofMid: ". Scorecard generated 2026-09-24, ",
+  proofMid: ". Scorecard generated 2026-12-22, ",
   scorecard: "{pass} of {total} passed",
   proofEnd: ". It is a regression gate, not proof that Amber replaces Node.",
   copy: "Copy install command",
@@ -169,7 +169,7 @@ const en: LandingCopy = {
     { title: "Experimental", body: "The code exists. Until it graduates, it is not a product promise." },
     { title: "Not supported", body: "Explicitly out of scope. It fails outright. No stub." },
   ],
-  scoreLine: "Scorecard 2026-09-24",
+  scoreLine: "Scorecard 2026-12-22",
   blogLead: "Titles from the repository. Performance claims and “AI-Native” are not current promises.",
 };
 
@@ -181,7 +181,7 @@ const es: LandingCopy = {
   sub: "Para quien está evaluando un runtime. Scripts, pruebas, un servidor local y herramientas de agente empiezan en este comando. Cada capacidad estable tiene un contrato escrito, y el contrato también dice qué falta.",
   proofBefore: ", ",
   mit: "licencia MIT",
-  proofMid: ". Tarjeta generada el 2026-09-24, ",
+  proofMid: ". Tarjeta generada el 2026-12-22, ",
   scorecard: "{pass} de {total} aprobadas",
   proofEnd: ". Es una compuerta de regresión, no una prueba de que Amber reemplaza a Node.",
   copy: "Copiar el comando",
@@ -238,7 +238,7 @@ const es: LandingCopy = {
     { title: "Experimental", body: "El código existe. Hasta que se gradúe, no es una promesa del producto." },
     { title: "No soportado", body: "Queda fuera a propósito. Falla directamente. No hay un stub." },
   ],
-  scoreLine: "Tarjeta 2026-09-24",
+  scoreLine: "Tarjeta 2026-12-22",
   blogLead: "Títulos del repositorio. Las cifras de rendimiento y “AI-Native” no son promesas actuales.",
 };
 
@@ -250,7 +250,7 @@ const fr: LandingCopy = {
   sub: "Pour qui évalue un runtime. Scripts, tests, serveur local et outils d’agent commencent par cette commande. Chaque capacité stable a un contrat écrit, et le contrat dit aussi ce qui manque.",
   proofBefore: ", ",
   mit: "licence MIT",
-  proofMid: ". Fiche générée le 2026-09-24, ",
+  proofMid: ". Fiche générée le 2026-12-22, ",
   scorecard: "{pass} sur {total} réussis",
   proofEnd: ". C’est une porte de régression, pas une preuve qu’Amber remplace Node.",
   copy: "Copier la commande",
@@ -307,7 +307,7 @@ const fr: LandingCopy = {
     { title: "Expérimental", body: "Le code existe. Tant qu’il n’est pas diplômé, ce n’est pas une promesse du produit." },
     { title: "Non pris en charge", body: "Hors périmètre, explicitement. Échec direct. Pas de bouchon." },
   ],
-  scoreLine: "Fiche 2026-09-24",
+  scoreLine: "Fiche 2026-12-22",
   blogLead: "Titres du dépôt. Les chiffres de performance et « AI-Native » ne sont pas des promesses actuelles.",
 };
 
@@ -319,7 +319,7 @@ const hi: LandingCopy = {
   sub: "रनटाइम जाँच रहे इंजीनियरों के लिए। स्क्रिप्ट, परीक्षण, स्थानीय सर्वर और एजेंट उपकरण इसी कमांड से शुरू होते हैं। हर स्थिर क्षमता का लिखित अनुबंध है, और अनुबंध यह भी लिखता है कि क्या नहीं है।",
   proofBefore: ", ",
   mit: "MIT लाइसेंस",
-  proofMid: "। स्कोरकार्ड 2026-09-24 को बना, ",
+  proofMid: "। स्कोरकार्ड 2026-12-22 को बना, ",
   scorecard: "{pass} में से {total} पास",
   proofEnd: "। यह प्रतिगमन द्वार है, इस बात का प्रमाण नहीं कि Amber Node की जगह लेता है।",
   copy: "इंस्टॉल कमांड कॉपी करें",
@@ -376,7 +376,7 @@ const hi: LandingCopy = {
     { title: "प्रयोगात्मक", body: "कोड मौजूद है। स्नातक होने से पहले यह उत्पाद का वादा नहीं।" },
     { title: "समर्थित नहीं", body: "जानबूझकर बाहर। सीधे असफल। कोई स्टब नहीं।" },
   ],
-  scoreLine: "स्कोरकार्ड 2026-09-24",
+  scoreLine: "स्कोरकार्ड 2026-12-22",
   blogLead: "रिपॉज़िटरी के शीर्षक। प्रदर्शन दावे और “AI-Native” मौजूदा वादा नहीं हैं।",
 };
 

@@ -63,7 +63,10 @@ KDF、签名与验签、密钥对、`KeyObject`、brotli 和流式 `createGzip` 
 | `child_process` 同步 | G25 | `execSync`、`spawnSync`。`pid` 为 `0`。 |
 | `child_process` 异步 | G47、G60、G67 | `exec`、`execFile`、捕获输出的 `spawn`，以及使用 JSON IPC 的 `fork`。没有实时 stdio 管道。 |
 | `http` 服务器 | G37（tentative） | `createServer`、`listen`、缓冲响应、keep-alive。 |
-| `http` 客户端 | G72 | `request` / `get`，一次缓冲的 HTTP/1.1 响应体。没有 `https`、Agent，也不做分块流式传输。 |
+| `http` 客户端 | G72 | `request` / `get`，一次缓冲的明文 HTTP/1.1 响应体。没有 Agent，也不做分块流式传输。`https` 见 G79。 |
+| `tls` | G78 | `tls.connect`、`tls.createServer`、异步 `TLSSocket`。含校验、双向 TLS、SNI、ALPN。无 `SNICallback` 或 TLS 1.0/1.1。 |
+| `https` | G79 | `https.request` / `https.get` 与 `https.createServer`。HTTP/1.1 over TLS。无重定向、代理或 `Upgrade`。 |
+| `http2` | G80 | `createServer` / `createSecureServer` / `connect`。TLS 上的 HTTP/2 与 h2c。服务端推送与 `allowHTTP1` 会抛错。 |
 | `perf_hooks` | G74 | `performance`、`PerformanceObserver`、`timerify`。 |
 | `worker_threads` | G75 | 真实操作系统线程，JSON `postMessage`。没有 `transferList`，也不支持嵌套 worker。 |
 | `net` 服务端与客户端 | G45、G61（tentative） | `createServer` 监听与接受连接；`net.connect` 客户端。 |
@@ -75,7 +78,7 @@ KDF、签名与验签、密钥对、`KeyObject`、brotli 和流式 `createGzip` 
 
 以下能力会失败或 reject，而不是假装可用：
 
-- `http.Agent`、`https` 模块和 `http2`。
+- `http.Agent` 连接池。
 - 流式 `zlib.createGzip` 系列、brotli 和 `zlib.constants`。
 - 除 Experimental 的 N-API hello 加载器之外的 Node 原生插件。
 
