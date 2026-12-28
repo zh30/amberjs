@@ -9,6 +9,7 @@ use crate::permissions::{
     ResourceId,
 };
 use anyhow::{anyhow, Result};
+use base64::Engine as _;
 use once_cell::sync::Lazy;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
@@ -17,6 +18,10 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
+
+/// JSON tag used by the JS `amber:db` layer so Buffer / Uint8Array params survive
+/// `JSON.stringify` and round-trip as SQLite BLOBs instead of object strings.
+const AMBER_BLOB_KEY: &str = "$amberBlob";
 
 static NEXT_HANDLE: AtomicU32 = AtomicU32::new(1);
 static DB_CONNECTIONS: Lazy<Mutex<HashMap<u32, Connection>>> =
@@ -133,6 +138,17 @@ pub fn exec_database(handle: u32, sql: &str) -> Result<()> {
     Ok(())
 }
 
+fn decode_tagged_blob(v: &Value) -> Option<Vec<u8>> {
+    let obj = v.as_object()?;
+    if obj.len() != 1 {
+        return None;
+    }
+    let encoded = obj.get(AMBER_BLOB_KEY)?.as_str()?;
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .ok()
+}
+
 fn json_to_sqlite_value(v: &Value) -> rusqlite::types::Value {
     match v {
         Value::Null => rusqlite::types::Value::Null,
@@ -147,7 +163,14 @@ fn json_to_sqlite_value(v: &Value) -> rusqlite::types::Value {
             }
         }
         Value::String(s) => rusqlite::types::Value::Text(s.clone()),
-        Value::Array(_) | Value::Object(_) => rusqlite::types::Value::Text(v.to_string()),
+        Value::Object(_) => {
+            if let Some(bytes) = decode_tagged_blob(v) {
+                rusqlite::types::Value::Blob(bytes)
+            } else {
+                rusqlite::types::Value::Text(v.to_string())
+            }
+        }
+        Value::Array(_) => rusqlite::types::Value::Text(v.to_string()),
     }
 }
 
@@ -218,9 +241,7 @@ pub fn query_statement(handle: u32, sql: &str, params_json: &str) -> Result<Stri
                     Value::String(s_str.to_string())
                 }
                 ValueRef::Blob(b) => {
-                    // Blob as array of numbers
-                    let bytes: Vec<Value> = b.iter().map(|byte| json!(byte)).collect();
-                    Value::Array(bytes)
+                    json!({ AMBER_BLOB_KEY: base64::engine::general_purpose::STANDARD.encode(b) })
                 }
             };
             obj.insert(name.clone(), val);
