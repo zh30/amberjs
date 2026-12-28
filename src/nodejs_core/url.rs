@@ -851,12 +851,11 @@ impl FileUrlError {
 }
 
 /// Build (or reuse) the CLI / CJS `require('url')` object: G10 `URL` /
-/// `URLSearchParams` plus real POSIX `fileURLToPath` / `pathToFileURL`.
-/// Cached on `globalThis.__amber_node_url` so `require('url')` and
-/// `require('node:url')` share the same function identities.
-/// Does not attach legacy `parse` / `format` / `resolve` (those stay on the
-/// separate global `url` key from `setup_url_api` and are outside the Node url
-/// Stable contract).
+/// `URLSearchParams`, POSIX `fileURLToPath` / `pathToFileURL`, and legacy
+/// `parse` / `format` / `resolve`. Cached on `globalThis.__amber_node_url` so
+/// `require('url')` and `require('node:url')` share the same function identities.
+/// Legacy helpers stay Preview (outside the G26 Stable file-URL contract) but
+/// must exist: packages such as node-fetch named-import `format` from `node:url`.
 pub fn create_require_url_module<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> v8::Local<'s, v8::Object> {
@@ -868,6 +867,7 @@ pub fn create_require_url_module<'s>(
                 let futp_key = v8::String::new(scope, "fileURLToPath").unwrap();
                 if let Some(futp) = obj.get(scope, futp_key.into()) {
                     if futp.is_function() {
+                        attach_legacy_url_helpers(scope, obj);
                         return obj;
                     }
                 }
@@ -890,10 +890,30 @@ pub fn create_require_url_module<'s>(
     let ptfu_key = v8::String::new(scope, "pathToFileURL").unwrap();
     url_module.set(scope, futp_key.into(), file_url_to_path.into());
     url_module.set(scope, ptfu_key.into(), path_to_file_url.into());
+    attach_legacy_url_helpers(scope, url_module);
 
     let cache_key = v8::String::new(scope, "__amber_node_url").unwrap();
     global.set(scope, cache_key.into(), url_module.into());
     url_module
+}
+
+fn attach_legacy_url_helpers(scope: &mut v8::PinScope, url_module: v8::Local<v8::Object>) {
+    let parse_key = v8::String::new(scope, "parse").unwrap();
+    let already = url_module
+        .get(scope, parse_key.into())
+        .map(|v| v.is_function())
+        .unwrap_or(false);
+    if already {
+        return;
+    }
+    let parse_fn = v8::Function::new(scope, legacy_parse_callback).unwrap();
+    let format_fn = v8::Function::new(scope, legacy_format_callback).unwrap();
+    let resolve_fn = v8::Function::new(scope, legacy_resolve_callback).unwrap();
+    let format_key = v8::String::new(scope, "format").unwrap();
+    let resolve_key = v8::String::new(scope, "resolve").unwrap();
+    url_module.set(scope, parse_key.into(), parse_fn.into());
+    url_module.set(scope, format_key.into(), format_fn.into());
+    url_module.set(scope, resolve_key.into(), resolve_fn.into());
 }
 
 fn throw_file_url_error(scope: &mut v8::PinScope, err: &FileUrlError) {
@@ -1230,6 +1250,672 @@ fn from_hex(b: u8) -> Option<u8> {
     }
 }
 
+/// Node-shaped legacy `url.parse` fields. `None` serializes as JS `null`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyUrlParts {
+    pub protocol: Option<String>,
+    pub slashes: Option<bool>,
+    pub auth: Option<String>,
+    pub host: Option<String>,
+    pub port: Option<String>,
+    pub hostname: Option<String>,
+    pub hash: Option<String>,
+    pub search: Option<String>,
+    pub query: Option<String>,
+    pub pathname: Option<String>,
+    pub path: Option<String>,
+    pub href: String,
+}
+
+fn is_protocol_start(input: &str) -> Option<usize> {
+    let bytes = input.as_bytes();
+    if bytes.is_empty() || !bytes[0].is_ascii_alphabetic() {
+        return None;
+    }
+    let mut i = 1;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b':' {
+            return Some(i);
+        }
+        if !(b.is_ascii_alphanumeric() || b == b'+' || b == b'.' || b == b'-') {
+            return None;
+        }
+        i += 1;
+    }
+    None
+}
+
+fn split_host_port(hostport: &str) -> (String, Option<String>, String) {
+    if hostport.starts_with('[') {
+        if let Some(end) = hostport.find(']') {
+            let hostname = hostport[1..end].to_string();
+            let rest = &hostport[end + 1..];
+            let port = rest.strip_prefix(':').and_then(|p| {
+                if p.is_empty() {
+                    None
+                } else {
+                    Some(p.to_string())
+                }
+            });
+            let host = if let Some(ref p) = port {
+                format!("[{hostname}]:{p}")
+            } else {
+                format!("[{hostname}]")
+            };
+            return (hostname, port, host);
+        }
+    }
+    if let Some(colon) = hostport.rfind(':') {
+        let maybe_port = &hostport[colon + 1..];
+        if !maybe_port.is_empty() && maybe_port.bytes().all(|b| b.is_ascii_digit()) {
+            let hostname = hostport[..colon].to_string();
+            return (
+                hostname.clone(),
+                Some(maybe_port.to_string()),
+                hostport.to_string(),
+            );
+        }
+    }
+    (hostport.to_string(), None, hostport.to_string())
+}
+
+/// Parse a legacy Node `url.parse` string. `slashes_denote_host` matches the
+/// third `url.parse` argument.
+pub fn legacy_parse(input: &str, slashes_denote_host: bool) -> LegacyUrlParts {
+    let mut rest = input;
+    let mut hash = None;
+    if let Some(idx) = rest.find('#') {
+        hash = Some(rest[idx..].to_string());
+        rest = &rest[..idx];
+    }
+    let mut search = None;
+    let mut query = None;
+    if let Some(idx) = rest.find('?') {
+        search = Some(rest[idx..].to_string());
+        query = Some(rest[idx + 1..].to_string());
+        rest = &rest[..idx];
+    }
+
+    let mut protocol = None;
+    let mut after_protocol = rest;
+    if let Some(colon) = is_protocol_start(rest) {
+        protocol = Some(rest[..=colon].to_ascii_lowercase());
+        after_protocol = &rest[colon + 1..];
+    }
+
+    let mut slashes = None;
+    let mut auth = None;
+    let mut host = None;
+    let mut hostname = None;
+    let mut port = None;
+    let mut pathname_src = after_protocol;
+
+    let has_slashes = after_protocol.starts_with("//");
+    let proto_name = protocol
+        .as_deref()
+        .map(|p| p.trim_end_matches(':'))
+        .unwrap_or("");
+    let slashed_protocol = matches!(
+        proto_name,
+        "http" | "https" | "ftp" | "gopher" | "file" | "ws" | "wss"
+    );
+    if has_slashes && (protocol.is_some() || slashes_denote_host || slashed_protocol) {
+        slashes = Some(true);
+        let authority_and_path = &after_protocol[2..];
+        let slash = authority_and_path.find('/');
+        let (authority, path_part) = match slash {
+            Some(i) => (&authority_and_path[..i], &authority_and_path[i..]),
+            None => (authority_and_path, ""),
+        };
+        pathname_src = path_part;
+        let (auth_part, hostport) = match authority.find('@') {
+            Some(i) => (Some(authority[..i].to_string()), &authority[i + 1..]),
+            None => (None, authority),
+        };
+        auth = auth_part.filter(|a| !a.is_empty());
+        let (hn, pt, h) = split_host_port(hostport);
+        hostname = Some(hn);
+        port = pt;
+        host = Some(h);
+    } else if protocol.as_deref() == Some("mailto:") {
+        // Node treats `mailto:user@host` as auth + host.
+        if let Some(at) = after_protocol.find('@') {
+            auth = Some(after_protocol[..at].to_string());
+            let host_part = &after_protocol[at + 1..];
+            hostname = Some(host_part.to_string());
+            host = Some(host_part.to_string());
+            pathname_src = "";
+        }
+    }
+
+    let pathname = if protocol.is_none() && slashes != Some(true) {
+        // Relative path: leftover after stripping hash/search is the pathname.
+        if rest.is_empty() {
+            None
+        } else {
+            Some(rest.to_string())
+        }
+    } else if pathname_src.is_empty() {
+        if host.is_some() && slashes == Some(true) {
+            Some("/".to_string())
+        } else {
+            None
+        }
+    } else {
+        Some(pathname_src.to_string())
+    };
+
+    let path = match (&pathname, &search) {
+        (Some(p), Some(s)) => Some(format!("{p}{s}")),
+        (Some(p), None) => Some(p.clone()),
+        (None, Some(s)) => Some(s.clone()),
+        (None, None) => None,
+    };
+
+    LegacyUrlParts {
+        protocol,
+        slashes,
+        auth,
+        host,
+        port,
+        hostname,
+        hash,
+        search,
+        query,
+        pathname,
+        path,
+        href: input.to_string(),
+    }
+}
+
+fn ensure_prefix(value: &str, prefix: char) -> String {
+    if value.is_empty() || value.starts_with(prefix) {
+        value.to_string()
+    } else {
+        format!("{prefix}{value}")
+    }
+}
+
+/// Format a legacy parse object (or equivalent fields) back to a URL string.
+pub fn legacy_format_parts(parts: &LegacyUrlParts) -> String {
+    let mut out = String::new();
+    if let Some(protocol) = &parts.protocol {
+        if protocol.ends_with(':') {
+            out.push_str(protocol);
+        } else {
+            out.push_str(protocol);
+            out.push(':');
+        }
+    }
+    let emit_slashes = parts.slashes == Some(true)
+        || parts
+            .protocol
+            .as_deref()
+            .map(|p| {
+                matches!(
+                    p.trim_end_matches(':'),
+                    "http" | "https" | "ftp" | "gopher" | "file" | "ws" | "wss"
+                )
+            })
+            .unwrap_or(false);
+    if emit_slashes {
+        out.push_str("//");
+    }
+    if let Some(auth) = &parts.auth {
+        if !auth.is_empty() {
+            out.push_str(auth);
+            out.push('@');
+        }
+    }
+    if let Some(host) = &parts.host {
+        out.push_str(host);
+    } else if let Some(hostname) = &parts.hostname {
+        out.push_str(hostname);
+        if let Some(port) = &parts.port {
+            if !port.is_empty() {
+                out.push(':');
+                out.push_str(port);
+            }
+        }
+    }
+    if let Some(pathname) = &parts.pathname {
+        if emit_slashes && !pathname.is_empty() && !pathname.starts_with('/') {
+            out.push('/');
+        }
+        out.push_str(pathname);
+    } else if emit_slashes && parts.host.is_some() {
+        out.push('/');
+    }
+    if let Some(search) = &parts.search {
+        if !search.is_empty() {
+            out.push_str(&ensure_prefix(search, '?'));
+        }
+    } else if let Some(query) = &parts.query {
+        if !query.is_empty() {
+            out.push('?');
+            out.push_str(query);
+        }
+    }
+    if let Some(hash) = &parts.hash {
+        if !hash.is_empty() {
+            out.push_str(&ensure_prefix(hash, '#'));
+        }
+    }
+    if out.is_empty() {
+        parts.href.clone()
+    } else {
+        out
+    }
+}
+
+fn dirname_pathname(pathname: &str) -> String {
+    if pathname.is_empty() || pathname == "/" {
+        return "/".to_string();
+    }
+    match pathname.rfind('/') {
+        Some(0) => "/".to_string(),
+        Some(i) => pathname[..=i].to_string(),
+        None => String::new(),
+    }
+}
+
+fn normalize_resolved_path(path: &str) -> String {
+    let absolute = path.starts_with('/');
+    let trailing = path.ends_with('/') && path.len() > 1;
+    let mut stack: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            stack.pop();
+            continue;
+        }
+        stack.push(part);
+    }
+    let mut out = if absolute {
+        format!("/{}", stack.join("/"))
+    } else {
+        stack.join("/")
+    };
+    if trailing && !out.ends_with('/') {
+        out.push('/');
+    }
+    if out.is_empty() {
+        if absolute {
+            "/".to_string()
+        } else {
+            String::new()
+        }
+    } else {
+        out
+    }
+}
+
+/// Node-shaped `url.resolve(from, to)`.
+pub fn legacy_resolve(from: &str, to: &str) -> String {
+    if to.is_empty() {
+        return from.to_string();
+    }
+    let to_parsed = legacy_parse(to, true);
+    if to_parsed.protocol.is_some() {
+        return legacy_format_parts(&to_parsed);
+    }
+    if to.starts_with("//") {
+        let from_parsed = legacy_parse(from, true);
+        let mut combined = to_parsed;
+        combined.protocol = from_parsed.protocol;
+        combined.slashes = Some(true);
+        combined.href = legacy_format_parts(&combined);
+        return combined.href;
+    }
+
+    let mut base = legacy_parse(from, true);
+    if to.starts_with('#') {
+        base.hash = Some(to.to_string());
+        base.href = legacy_format_parts(&base);
+        return base.href;
+    }
+    if to.starts_with('?') {
+        base.search = Some(to.to_string());
+        base.query = Some(to[1..].to_string());
+        base.hash = None;
+        base.path = match &base.pathname {
+            Some(p) => Some(format!("{p}{to}")),
+            None => Some(to.to_string()),
+        };
+        base.href = legacy_format_parts(&base);
+        return base.href;
+    }
+
+    let (to_path, to_search, to_hash) = {
+        let mut rest = to;
+        let mut hash = None;
+        if let Some(i) = rest.find('#') {
+            hash = Some(rest[i..].to_string());
+            rest = &rest[..i];
+        }
+        let mut search = None;
+        if let Some(i) = rest.find('?') {
+            search = Some(rest[i..].to_string());
+            rest = &rest[..i];
+        }
+        (rest.to_string(), search, hash)
+    };
+
+    if to_path.starts_with('/') {
+        base.pathname = Some(normalize_resolved_path(&to_path));
+    } else {
+        let dir = dirname_pathname(base.pathname.as_deref().unwrap_or("/"));
+        let joined = format!("{dir}{to_path}");
+        base.pathname = Some(normalize_resolved_path(&joined));
+    }
+    base.search = to_search.clone();
+    base.query = to_search.as_ref().map(|s| s[1..].to_string());
+    base.hash = to_hash;
+    base.path = match (&base.pathname, &base.search) {
+        (Some(p), Some(s)) => Some(format!("{p}{s}")),
+        (Some(p), None) => Some(p.clone()),
+        (None, Some(s)) => Some(s.clone()),
+        (None, None) => None,
+    };
+    base.href = legacy_format_parts(&base);
+    base.href
+}
+
+fn parse_query_object_pairs(query: &str) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    if query.is_empty() {
+        return pairs;
+    }
+    for part in query.split('&') {
+        if part.is_empty() {
+            continue;
+        }
+        let (key, value) = match part.find('=') {
+            Some(i) => (&part[..i], &part[i + 1..]),
+            None => (part, ""),
+        };
+        let key = key.replace('+', " ");
+        let value = value.replace('+', " ");
+        let key = percent_encoding::percent_decode_str(&key)
+            .decode_utf8_lossy()
+            .into_owned();
+        let value = percent_encoding::percent_decode_str(&value)
+            .decode_utf8_lossy()
+            .into_owned();
+        pairs.push((key, value));
+    }
+    pairs
+}
+
+fn set_optional_string(
+    scope: &mut v8::PinScope,
+    obj: v8::Local<v8::Object>,
+    name: &str,
+    value: &Option<String>,
+) {
+    let key = v8::String::new(scope, name).unwrap();
+    match value {
+        Some(v) => {
+            let s = v8::String::new(scope, v).unwrap();
+            obj.set(scope, key.into(), s.into());
+        }
+        None => {
+            obj.set(scope, key.into(), v8::null(scope).into());
+        }
+    }
+}
+
+fn legacy_parts_to_js<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    parts: &LegacyUrlParts,
+    parse_query: bool,
+) -> v8::Local<'s, v8::Object> {
+    let obj = v8::Object::new(scope);
+    set_optional_string(scope, obj, "protocol", &parts.protocol);
+    let slashes_key = v8::String::new(scope, "slashes").unwrap();
+    match parts.slashes {
+        Some(v) => {
+            obj.set(scope, slashes_key.into(), v8::Boolean::new(scope, v).into());
+        }
+        None => {
+            obj.set(scope, slashes_key.into(), v8::null(scope).into());
+        }
+    }
+    set_optional_string(scope, obj, "auth", &parts.auth);
+    set_optional_string(scope, obj, "host", &parts.host);
+    set_optional_string(scope, obj, "port", &parts.port);
+    set_optional_string(scope, obj, "hostname", &parts.hostname);
+    set_optional_string(scope, obj, "hash", &parts.hash);
+    set_optional_string(scope, obj, "search", &parts.search);
+    if parse_query {
+        let query_key = v8::String::new(scope, "query").unwrap();
+        match &parts.query {
+            Some(q) => {
+                let query_obj = v8::Object::new(scope);
+                let mut seen: Vec<(String, Vec<String>)> = Vec::new();
+                for (k, v) in parse_query_object_pairs(q) {
+                    if let Some((_, values)) = seen.iter_mut().find(|(key, _)| key == &k) {
+                        values.push(v);
+                    } else {
+                        seen.push((k, vec![v]));
+                    }
+                }
+                for (k, values) in seen {
+                    let key = v8::String::new(scope, &k).unwrap();
+                    if values.len() == 1 {
+                        let val = v8::String::new(scope, &values[0]).unwrap();
+                        query_obj.set(scope, key.into(), val.into());
+                    } else {
+                        let arr = v8::Array::new(scope, values.len() as i32);
+                        for (i, v) in values.iter().enumerate() {
+                            let val = v8::String::new(scope, v).unwrap();
+                            arr.set_index(scope, i as u32, val.into());
+                        }
+                        query_obj.set(scope, key.into(), arr.into());
+                    }
+                }
+                obj.set(scope, query_key.into(), query_obj.into());
+            }
+            None => {
+                obj.set(scope, query_key.into(), v8::null(scope).into());
+            }
+        }
+    } else {
+        set_optional_string(scope, obj, "query", &parts.query);
+    }
+    set_optional_string(scope, obj, "pathname", &parts.pathname);
+    set_optional_string(scope, obj, "path", &parts.path);
+    let href_key = v8::String::new(scope, "href").unwrap();
+    let href_val = v8::String::new(scope, &parts.href).unwrap();
+    obj.set(scope, href_key.into(), href_val.into());
+    obj
+}
+
+fn throw_invalid_arg_type(scope: &mut v8::PinScope, message: &str) {
+    let msg = v8::String::new(scope, message).unwrap();
+    let exception = v8::Exception::type_error(scope, msg);
+    if let Some(error_object) = exception.to_object(scope) {
+        if let (Some(code_key), Some(code_value)) = (
+            v8::String::new(scope, "code"),
+            v8::String::new(scope, "ERR_INVALID_ARG_TYPE"),
+        ) {
+            error_object.set(scope, code_key.into(), code_value.into());
+        }
+    }
+    scope.throw_exception(exception);
+}
+
+fn received_type_label(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> String {
+    if value.is_null() {
+        "null".to_string()
+    } else if value.is_undefined() {
+        "undefined".to_string()
+    } else if value.is_number() {
+        format!(
+            "type number ({})",
+            value
+                .to_string(scope)
+                .map(|s| s.to_rust_string_lossy(scope))
+                .unwrap_or_else(|| "NaN".to_string())
+        )
+    } else if value.is_boolean() {
+        "type boolean".to_string()
+    } else {
+        js_type_name(scope, value)
+    }
+}
+
+fn legacy_parse_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let input = args.get(0);
+    if !input.is_string() {
+        let received = received_type_label(scope, input);
+        throw_invalid_arg_type(
+            scope,
+            &format!("The \"url\" argument must be of type string. Received {received}"),
+        );
+        return;
+    }
+    let url_str = input
+        .to_string(scope)
+        .map(|s| s.to_rust_string_lossy(scope))
+        .unwrap_or_default();
+    let parse_query = args.get(1).boolean_value(scope);
+    let slashes_denote_host = args.get(2).boolean_value(scope);
+    let parts = legacy_parse(&url_str, slashes_denote_host);
+    let obj = legacy_parts_to_js(scope, &parts, parse_query);
+    rv.set(obj.into());
+}
+
+fn object_optional_string(
+    scope: &mut v8::PinScope,
+    obj: v8::Local<v8::Object>,
+    name: &str,
+) -> Option<String> {
+    let key = v8::String::new(scope, name).unwrap();
+    let value = obj.get(scope, key.into())?;
+    if value.is_undefined() || value.is_null() {
+        return None;
+    }
+    value
+        .to_string(scope)
+        .map(|s| s.to_rust_string_lossy(scope))
+}
+
+fn is_whatwg_url(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>) -> bool {
+    let global = scope.get_current_context().global(scope);
+    let url_key = v8::String::new(scope, "URL").unwrap();
+    if let Some(url_ctor_val) = global.get(scope, url_key.into()) {
+        if let Ok(url_ctor) = v8::Local::<v8::Object>::try_from(url_ctor_val) {
+            return obj.instance_of(scope, url_ctor).unwrap_or(false);
+        }
+    }
+    false
+}
+
+fn parts_from_js_object(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>) -> LegacyUrlParts {
+    let slashes_key = v8::String::new(scope, "slashes").unwrap();
+    let slashes = obj.get(scope, slashes_key.into()).and_then(|v| {
+        if v.is_boolean() {
+            Some(v.boolean_value(scope))
+        } else {
+            None
+        }
+    });
+    LegacyUrlParts {
+        protocol: object_optional_string(scope, obj, "protocol"),
+        slashes,
+        auth: object_optional_string(scope, obj, "auth"),
+        host: object_optional_string(scope, obj, "host"),
+        port: object_optional_string(scope, obj, "port"),
+        hostname: object_optional_string(scope, obj, "hostname"),
+        hash: object_optional_string(scope, obj, "hash"),
+        search: object_optional_string(scope, obj, "search"),
+        query: object_optional_string(scope, obj, "query"),
+        pathname: object_optional_string(scope, obj, "pathname"),
+        path: object_optional_string(scope, obj, "path"),
+        href: object_optional_string(scope, obj, "href").unwrap_or_default(),
+    }
+}
+
+fn legacy_format_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let input = args.get(0);
+    if input.is_string() {
+        let s = input
+            .to_string(scope)
+            .map(|s| s.to_rust_string_lossy(scope))
+            .unwrap_or_default();
+        let formatted = legacy_format_parts(&legacy_parse(&s, false));
+        rv.set(v8::String::new(scope, &formatted).unwrap().into());
+        return;
+    }
+    if input.is_null() || input.is_undefined() || !input.is_object() {
+        let received = received_type_label(scope, input);
+        throw_invalid_arg_type(
+            scope,
+            &format!(
+                "The \"urlObject\" argument must be one of type object or string. Received {received}"
+            ),
+        );
+        return;
+    }
+    let obj = input.to_object(scope).unwrap();
+    // node-fetch does `url.format(parsedURL)` on a WHATWG URL instance.
+    if is_whatwg_url(scope, obj) {
+        if let Some(href) = object_optional_string(scope, obj, "href") {
+            rv.set(v8::String::new(scope, &href).unwrap().into());
+            return;
+        }
+    }
+    let formatted = legacy_format_parts(&parts_from_js_object(scope, obj));
+    rv.set(v8::String::new(scope, &formatted).unwrap().into());
+}
+
+fn legacy_resolve_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let from_val = args.get(0);
+    let to_val = args.get(1);
+    if !from_val.is_string() {
+        let received = received_type_label(scope, from_val);
+        throw_invalid_arg_type(
+            scope,
+            &format!("The \"from\" argument must be of type string. Received {received}"),
+        );
+        return;
+    }
+    if !to_val.is_string() {
+        let received = received_type_label(scope, to_val);
+        throw_invalid_arg_type(
+            scope,
+            &format!("The \"to\" argument must be of type string. Received {received}"),
+        );
+        return;
+    }
+    let from = from_val
+        .to_string(scope)
+        .map(|s| s.to_rust_string_lossy(scope))
+        .unwrap_or_default();
+    let to = to_val
+        .to_string(scope)
+        .map(|s| s.to_rust_string_lossy(scope))
+        .unwrap_or_default();
+    let resolved = legacy_resolve(&from, &to);
+    rv.set(v8::String::new(scope, &resolved).unwrap().into());
+}
+
 #[cfg(test)]
 mod file_url_tests {
     use super::*;
@@ -1269,5 +1955,86 @@ mod file_url_tests {
             file_url_to_path("file://example.com/tmp").unwrap_err(),
             FileUrlError::InvalidFileUrlHost { .. }
         ));
+    }
+}
+
+#[cfg(test)]
+mod legacy_url_tests {
+    use super::*;
+
+    #[test]
+    fn parse_http_with_auth_query_hash() {
+        let p = legacy_parse("http://user:pass@example.com:8080/foo/bar?q=1#h", false);
+        assert_eq!(p.protocol.as_deref(), Some("http:"));
+        assert_eq!(p.slashes, Some(true));
+        assert_eq!(p.auth.as_deref(), Some("user:pass"));
+        assert_eq!(p.host.as_deref(), Some("example.com:8080"));
+        assert_eq!(p.port.as_deref(), Some("8080"));
+        assert_eq!(p.hostname.as_deref(), Some("example.com"));
+        assert_eq!(p.pathname.as_deref(), Some("/foo/bar"));
+        assert_eq!(p.search.as_deref(), Some("?q=1"));
+        assert_eq!(p.query.as_deref(), Some("q=1"));
+        assert_eq!(p.hash.as_deref(), Some("#h"));
+        assert_eq!(p.path.as_deref(), Some("/foo/bar?q=1"));
+        assert_eq!(p.href, "http://user:pass@example.com:8080/foo/bar?q=1#h");
+        assert_eq!(
+            legacy_format_parts(&p),
+            "http://user:pass@example.com:8080/foo/bar?q=1#h"
+        );
+    }
+
+    #[test]
+    fn parse_relative_and_file_and_ipv6() {
+        let rel = legacy_parse("/foo?bar=1", false);
+        assert_eq!(rel.protocol, None);
+        assert_eq!(rel.pathname.as_deref(), Some("/foo"));
+        assert_eq!(rel.search.as_deref(), Some("?bar=1"));
+        assert_eq!(rel.href, "/foo?bar=1");
+
+        let file = legacy_parse("file:///tmp/x", false);
+        assert_eq!(file.protocol.as_deref(), Some("file:"));
+        assert_eq!(file.host.as_deref(), Some(""));
+        assert_eq!(file.pathname.as_deref(), Some("/tmp/x"));
+
+        let v6 = legacy_parse("http://[::1]:8080/x", false);
+        assert_eq!(v6.hostname.as_deref(), Some("::1"));
+        assert_eq!(v6.host.as_deref(), Some("[::1]:8080"));
+        assert_eq!(v6.port.as_deref(), Some("8080"));
+    }
+
+    #[test]
+    fn format_object_fields_and_resolve() {
+        let parts = LegacyUrlParts {
+            protocol: Some("https:".into()),
+            slashes: None,
+            auth: None,
+            host: None,
+            port: None,
+            hostname: Some("example.com".into()),
+            hash: Some("#h".into()),
+            search: Some("?q=1".into()),
+            query: None,
+            pathname: Some("/a".into()),
+            path: None,
+            href: String::new(),
+        };
+        assert_eq!(legacy_format_parts(&parts), "https://example.com/a?q=1#h");
+        assert_eq!(
+            legacy_resolve("http://example.com/foo/bar", "baz"),
+            "http://example.com/foo/baz"
+        );
+        assert_eq!(
+            legacy_resolve("http://example.com/foo/bar/", "/x"),
+            "http://example.com/x"
+        );
+        assert_eq!(
+            legacy_resolve("http://example.com/one/two", "three"),
+            "http://example.com/one/three"
+        );
+        assert_eq!(legacy_resolve("/one/two/three", "four"), "/one/two/four");
+        assert_eq!(
+            legacy_resolve("http://example.com/one?a=1", "?b=2"),
+            "http://example.com/one?b=2"
+        );
     }
 }

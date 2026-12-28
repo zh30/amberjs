@@ -137,18 +137,67 @@ fn file_url_helpers_throw_coded_errors() {
 
 #[test]
 #[serial]
-fn legacy_parse_format_resolve_are_not_on_require_surface() {
+fn require_url_exposes_legacy_parse_format_resolve() {
     assert_eq!(
         eval(
             r#"
             const url = require('url');
+            const nodeUrl = require('node:url');
             [
               typeof url.parse,
               typeof url.format,
-              typeof url.resolve
+              typeof url.resolve,
+              url.parse === nodeUrl.parse,
+              url.format === nodeUrl.format,
+              url.resolve === nodeUrl.resolve
             ].join('|');
             "#
         ),
-        "undefined|undefined|undefined"
+        "function|function|function|true|true|true"
+    );
+}
+
+#[test]
+#[serial]
+fn url_parse_format_resolve_http_roundtrip() {
+    assert_eq!(
+        eval(
+            r#"
+            const { parse, format, resolve } = require('url');
+            const p = parse('http://user:pass@example.com:8080/foo/bar?q=1#h');
+            const q = parse('http://a.com/b?c=1&c=2', true);
+            [
+              p.protocol,
+              p.auth,
+              p.host,
+              p.hostname,
+              p.port,
+              p.pathname,
+              p.search,
+              p.hash,
+              p.href,
+              format(p),
+              format(new URL('https://example.com:8080/foo/bar?q=1#h')),
+              resolve('http://example.com/foo/bar', 'baz'),
+              resolve('http://example.com/foo/bar/', '/x'),
+              JSON.stringify(q.query)
+            ].join('|');
+            "#
+        ),
+        "http:|user:pass|example.com:8080|example.com|8080|/foo/bar|?q=1|#h|http://user:pass@example.com:8080/foo/bar?q=1#h|http://user:pass@example.com:8080/foo/bar?q=1#h|https://example.com:8080/foo/bar?q=1#h|http://example.com/foo/baz|http://example.com/x|{\"c\":[\"1\",\"2\"]}"
+    );
+}
+
+#[test]
+#[serial]
+fn url_format_named_esm_export_for_node_fetch() {
+    assert_eq!(
+        eval(
+            r#"
+            const url = require('url');
+            url.format(new URL('https://example.com/path'));
+            "#
+        ),
+        "https://example.com/path"
     );
 }
