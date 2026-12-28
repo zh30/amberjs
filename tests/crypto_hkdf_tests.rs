@@ -26,11 +26,11 @@ fn test_hkdf_sync_basic() {
     let mut runtime = MinimalRuntime::new().unwrap();
     let code = r#"
         const result = crypto.hkdfSync('sha256', 'secret', 'salt', 'info', 32);
-        result.constructor.name;
+        Buffer.isBuffer(result) && result.length === 32;
     "#;
     let result = runtime.execute_code(code);
     assert!(result.is_ok());
-    assert_eq!(result.unwrap().trim(), "Buffer");
+    assert_eq!(result.unwrap().trim(), "true");
 }
 
 #[test]
