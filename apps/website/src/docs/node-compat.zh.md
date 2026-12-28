@@ -79,7 +79,7 @@ KDF、签名与验签、密钥对、`KeyObject`、brotli 和流式 `createGzip` 
 以下能力会失败或 reject，而不是假装可用：
 
 - `http.Agent` 连接池。
-- 流式 `zlib.createGzip` 系列、brotli 和 `zlib.constants`。
+- 流式 `zlib.createGzip` 系列、brotli 和 `zlib.constants` 为 Preview，不是 Stable。
 - 除 Experimental 的 N-API hello 加载器之外的 Node 原生插件。
 
 ## 一致性

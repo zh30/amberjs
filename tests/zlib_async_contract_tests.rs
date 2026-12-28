@@ -28,14 +28,12 @@ fn require_zlib_exposes_async_six() {
           typeof zlib.deflateRaw,
           typeof zlib.inflateRaw,
           zlib.gzip === node.gzip,
-          zlib.deflate === node.deflate,
-          typeof zlib.createGzip,
-          typeof zlib.constants
+          zlib.deflate === node.deflate
         ].join('|');
         "#);
     assert_eq!(
         output,
-        "function|function|function|function|function|function|true|true|undefined|undefined"
+        "function|function|function|function|function|function|true|true"
     );
 }
 

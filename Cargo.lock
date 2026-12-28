@@ -99,6 +99,7 @@ dependencies = [
  "base64 0.23.1",
  "bincode",
  "blake3",
+ "brotli",
  "bytes",
  "candle-core",
  "candle-nn",

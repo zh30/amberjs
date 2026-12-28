@@ -156,6 +156,8 @@ tempfile = "3.0"
 
 # Tarball extraction for npm packages
 flate2 = "1.0"
+# Node zlib brotli* (already in the lockfile via reqwest).
+brotli = "8.0.4"
 tar = "0.4"
 
 # WebSocket support (with TLS)
