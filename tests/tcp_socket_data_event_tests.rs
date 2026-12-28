@@ -12,6 +12,7 @@ fn test_socket_data_event() {
 
     let code = r#"
         const socket = net.connect({ port: 8080, host: 'localhost' });
+        socket.on('error', () => {});
         typeof socket.on === 'function';
         let receivedData = null;
         socket.on('data', (data) => {
@@ -31,6 +32,7 @@ fn test_socket_data_event_buffer() {
 
     let code = r#"
         const socket = net.connect({ port: 8080, host: 'localhost' });
+        socket.on('error', () => {});
         let dataType = null;
         socket.on('data', (data) => {
             dataType = typeof data;
@@ -49,6 +51,7 @@ fn test_socket_connect_event() {
 
     let code = r#"
         const socket = net.connect({ port: 8080, host: 'localhost' });
+        socket.on('error', () => {});
         let connectFired = false;
         socket.on('connect', () => {
             connectFired = true;
@@ -68,6 +71,7 @@ fn test_socket_close_event() {
 
     let code = r#"
         const socket = net.connect({ port: 8080, host: 'localhost' });
+        socket.on('error', () => {});
         let closeFired = false;
         socket.on('close', (hadError) => {
             closeFired = true;
@@ -104,6 +108,7 @@ fn test_socket_once_method() {
 
     let code = r#"
         const socket = net.connect({ port: 8080, host: 'localhost' });
+        socket.on('error', () => {});
         let callCount = 0;
         socket.once('data', (data) => {
             callCount++;
@@ -122,6 +127,7 @@ fn test_socket_write_data() {
 
     let code = r#"
         const socket = net.connect({ port: 8080, host: 'localhost' });
+        socket.on('error', () => {});
         const result = socket.write('Hello');
         typeof result === 'boolean';  // write 应该返回 boolean
     "#;
@@ -137,6 +143,7 @@ fn test_socket_end() {
 
     let code = r#"
         const socket = net.connect({ port: 8080, host: 'localhost' });
+        socket.on('error', () => {});
         socket.end('Goodbye');
         typeof socket.end === 'function';
     "#;
@@ -152,6 +159,7 @@ fn test_socket_pause_resume() {
 
     let code = r#"
         const socket = net.connect({ port: 8080, host: 'localhost' });
+        socket.on('error', () => {});
         typeof socket.pause === 'function' &&
         typeof socket.resume === 'function';
     "#;
@@ -171,6 +179,7 @@ fn test_socket_set_timeout() {
 
     let code = r#"
         const socket = net.connect({ port: 8080, host: 'localhost' });
+        socket.on('error', () => {});
         socket.setTimeout(5000);
         typeof socket.setTimeout === 'function' &&
         socket.timeout === 5000;
@@ -191,6 +200,7 @@ fn test_socket_set_encoding() {
 
     let code = r#"
         const socket = net.connect({ port: 8080, host: 'localhost' });
+        socket.on('error', () => {});
         socket.setEncoding('utf8');
         typeof socket.setEncoding === 'function';
     "#;

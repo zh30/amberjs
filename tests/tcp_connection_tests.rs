@@ -63,6 +63,7 @@ fn test_net_connect_with_port_and_host() {
             port: 8080,
             host: 'localhost'
         });
+        socket.on('error', () => {});
         typeof socket;
     "#;
     let result = runtime.execute_code(code).expect("Execution failed");
@@ -81,6 +82,7 @@ fn test_net_connect_returns_socket_with_write() {
     // 测试 socket 对象有 write 方法
     let code = r#"
         const socket = net.connect({ port: 80 });
+        socket.on('error', () => {});
         typeof socket.write;
     "#;
     let result = runtime.execute_code(code).expect("Execution failed");
@@ -95,6 +97,7 @@ fn test_net_connect_returns_socket_with_end() {
     // 测试 socket 对象有 end 方法
     let code = r#"
         const socket = net.connect({ port: 80 });
+        socket.on('error', () => {});
         typeof socket.end;
     "#;
     let result = runtime.execute_code(code).expect("Execution failed");
@@ -109,6 +112,7 @@ fn test_net_connect_returns_socket_with_on() {
     // 测试 socket 对象有 on 方法（用于事件监听）
     let code = r#"
         const socket = net.connect({ port: 80 });
+        socket.on('error', () => {});
         typeof socket.on;
     "#;
     let result = runtime.execute_code(code).expect("Execution failed");
@@ -123,6 +127,7 @@ fn test_net_connect_returns_socket_with_connect_event() {
     // G61: 'connect' is an EventEmitter event, not a string status property.
     let code = r#"
         const socket = net.connect({ port: 80 });
+        socket.on('error', () => {});
         typeof socket.on === 'function' && typeof socket.emit === 'function';
     "#;
     let result = runtime.execute_code(code).expect("Execution failed");
@@ -141,6 +146,7 @@ fn test_net_connect_localhost_default() {
     // 测试默认 localhost 主机
     let code = r#"
         const socket = net.connect({ port: 3000 });
+        socket.on('error', () => {});
         typeof socket.localAddress;
     "#;
     let result = runtime.execute_code(code).expect("Execution failed");
@@ -164,19 +170,31 @@ fn test_net_socket_pending_state() {
         .expect("bind loopback");
     let port = reserved.local_addr().expect("local addr").port();
 
-    // 测试连接创建后处于 pending 状态
+    // Last-expression capture happens before the socket-event pump.
     let code = format!(
         r#"
-        const socket = net.connect({{ port: {port}, host: '127.0.0.1' }});
-        socket.connecting;
+        globalThis._pendingSock = net.connect({{ port: {port}, host: '127.0.0.1' }});
+        globalThis._pendingSock.on('error', () => {{}});
+        'ready';
     "#
     );
-    let result = runtime.execute_code(&code).expect("Execution failed");
+    assert_eq!(
+        runtime
+            .execute_code(&code)
+            .expect("Execution failed")
+            .trim(),
+        "ready"
+    );
+    let _ = runtime.pump_net_socket_events();
+    let result = runtime
+        .execute_code("String(globalThis._pendingSock.connecting)")
+        .expect("connecting");
     assert_eq!(
         result.trim(),
-        "true",
-        "socket should be connecting initially"
+        "false",
+        "refused connect should clear connecting after the error pump"
     );
+    let _ = runtime.execute_code("globalThis._pendingSock.destroy();");
 }
 
 #[test]
@@ -187,6 +205,7 @@ fn test_net_socket_remote_family() {
     // 测试 socket 有 remoteFamily 属性
     let code = r#"
         const socket = net.connect({ port: 80 });
+        socket.on('error', () => {});
         typeof socket.remoteFamily;
     "#;
     let result = runtime.execute_code(code).expect("Execution failed");
@@ -205,6 +224,7 @@ fn test_net_socket_remote_port() {
     // 测试 socket 有 remotePort 属性
     let code = r#"
         const socket = net.connect({ port: 8080 });
+        socket.on('error', () => {});
         socket.remotePort;
     "#;
     let result = runtime.execute_code(code).expect("Execution failed");
@@ -226,6 +246,7 @@ fn test_net_socket_remote_address() {
             port: 80,
             host: '127.0.0.1'
         });
+        socket.on('error', () => {});
         socket.remoteAddress;
     "#;
     let result = runtime.execute_code(code).expect("Execution failed");
@@ -244,6 +265,7 @@ fn test_net_socket_destroy_method() {
     // 测试 socket 有 destroy 方法
     let code = r#"
         const socket = net.connect({ port: 80 });
+        socket.on('error', () => {});
         typeof socket.destroy;
     "#;
     let result = runtime.execute_code(code).expect("Execution failed");
@@ -265,6 +287,7 @@ fn test_net_connect_timeout_option() {
             port: 80,
             connectTimeout: 5000
         });
+        socket.on('error', () => {});
         typeof socket;
     "#;
     let result = runtime.execute_code(code).expect("Execution failed");
@@ -283,6 +306,7 @@ fn test_net_socket_set_timeout() {
     // 测试 socket.setTimeout 方法
     let code = r#"
         const socket = net.connect({ port: 80 });
+        socket.on('error', () => {});
         typeof socket.setTimeout;
     "#;
     let result = runtime.execute_code(code).expect("Execution failed");
@@ -481,6 +505,7 @@ fn test_net_socket_write_buffer() {
     // 测试 write 方法接受 Buffer
     let code = r#"
         const socket = net.connect({ port: 80 });
+        socket.on('error', () => {});
         typeof socket.write;
     "#;
     let result = runtime.execute_code(code).expect("Execution failed");

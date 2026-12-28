@@ -1,6 +1,6 @@
 # Node `net.connect` client contract
 
-This is the user-visible contract for a **narrow** Stable subset of Node `net` **client** sockets in Amber: **`net.connect` / `createConnection` → real TCP connect → `'connect'` → `'data'` / `write` / `end`**. It is derived from `src/nodejs_core/net.rs` (`net_connect_callback`, `pump_pending_socket_events_in_scope`, client Socket EventEmitter bootstrap), `src/nodejs_core/tcp_async.rs` (`connect`, `start_reading`, `sync_write`, `shutdown_write`), `src/runtime_minimal.rs` (socket event pump + keep-alive), and `tests/net_connect_contract_tests.rs`. Historical `docs/STAGE_*` reports are not part of this contract.
+This is the user-visible contract for a **narrow** Stable subset of Node `net` **client** sockets in Amber: **`net.connect` / `createConnection` → real TCP connect → `'connect'` → `'data'` / `write` / `end`**, and a refused connect emits `'error'` (`ECONNREFUSED`) then `'close'`. It is derived from `src/nodejs_core/net.rs` (`net_connect_callback`, `pump_pending_socket_events_in_scope`, client Socket EventEmitter bootstrap), `src/nodejs_core/tcp_async.rs` (`connect`, `start_reading`, `sync_write`, `shutdown_write`), `src/runtime_minimal.rs` (socket event pump + keep-alive), and `tests/net_connect_contract_tests.rs`. Historical `docs/STAGE_*` reports are not part of this contract.
 
 This is **not** full Node `net`. It is **not** the G45 `net` **server** listen/accept surface (separate page). It is **not** Node `http` client / Agent / `https` / `http2` (those stay lasting DEFER / Non-goals — never graduate fail-open client fiction here).
 
@@ -16,6 +16,7 @@ This is **not** full Node `net`. It is **not** the G45 `net` **server** listen/a
 | `net.createConnection(...)` | Alias of `net.connect` (same wrapped function shape). |
 | `'connect'` | Emitted after a successful TCP connect (via the runtime socket-event pump). `connecting` becomes `false`. |
 | `'data'` | Emitted with a UTF-8 lossy string chunk when bytes arrive on the TCP stream (background `try_read` → buffer → pump). |
+| `'error'` / `'close'` on refused connect | A failed TCP connect (connection refused) enqueues `'error'` with `code` / `errno` `ECONNREFUSED` and then `'close'`. `'connect'` is not emitted. Events fire on the next socket-event pump after listeners are attached. |
 | `socket.write(chunk)` | Writes `String(chunk)` bytes on the live TCP stream. Returns `true`. |
 | `socket.end([chunk])` | Optional final `write`, then half-closes the write side (`shutdown`). Returns `socket`. |
 | `socket.destroy()` | Stops reading, closes the stream, unregisters keep-alive / pump registry entry. |
@@ -34,7 +35,7 @@ These are real behaviors of the Stable client surface, not cover for missing emi
 - `'data'` chunks are UTF-8 lossy strings (same string write path), not `Buffer` objects.
 - `pause` / `resume` only toggle the background reader + harvest suppress flag. They are **not** Node stream HWM / cork / flowing-mode backpressure; the kernel receive window is not a product pin.
 - `setEncoding` stores the string but does **not** change `'data'` delivery codec — chunks stay UTF-8 lossy strings regardless of the stored value.
-- Failed connect (timeout / refused) returns a Socket with `connecting === true` and does **not** enqueue `'connect'`; a full Node-shaped `'error'` event contract is not pinned here.
+- TCP connect stays synchronous (`block_on`) before `connect` returns. A refused connect still returns a Socket; `'error'` / `'close'` are delivered on the next pump, not before `connect` returns.
 - Open client sockets keep CLI `amber run` keep-alive until `destroy()`, write-ended + read-finished, or process exit.
 - ESM `import` from `'net'` / `'node:net'` reaches the same object: the default export is the `require('net')` object and every property is a named export (`tests/esm_import_meta_builtin_tests.rs`).
 - `new net.Socket()` without `connect` is not pinned.
