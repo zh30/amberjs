@@ -229,6 +229,31 @@ fn readdir_with_file_types_and_write_flags() {
 
 #[test]
 #[serial]
+fn callback_readdir_matches_sync_names() {
+    let dir = TempDir::new().expect("temp dir");
+    fs::write(dir.path().join("one.txt"), "1").expect("seed");
+    fs::write(dir.path().join("two.txt"), "2").expect("seed");
+    let code = format!(
+        r#"
+        const fs = require('fs');
+        const root = '{root}';
+        (async () => {{
+        const syncNames = fs.readdirSync(root).slice().sort().join(',');
+        return await new Promise((resolve, reject) => {{
+            fs.readdir(root, (err, names) => {{
+                if (err) return reject(err);
+                resolve(names.slice().sort().join(',') === syncNames ? 'match' : names.join(','));
+            }});
+        }});
+        }})()
+        "#,
+        root = js_path(dir.path())
+    );
+    assert_eq!(run(&code), "match");
+}
+
+#[test]
+#[serial]
 fn callbacks_and_promises_settle_on_a_later_turn() {
     let dir = TempDir::new().expect("temp dir");
     let file = dir.path().join("later.txt");

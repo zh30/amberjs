@@ -300,6 +300,17 @@ pub fn setup_fs_api(
     let readdir_key = v8::String::new(scope, "readdirSync").unwrap();
     fs_obj.set(scope, readdir_key.into(), readdir_instance.into());
 
+    // Callback readdir is already named on the G8 contract; promises.readdir
+    // existed without the callback form.
+    let readdir_async_func = v8::FunctionTemplate::new(scope, fs_readdir_callback);
+    let readdir_async_instance = readdir_async_func.get_function(scope).unwrap();
+    let readdir_async_key = v8::String::new(scope, "readdir").unwrap();
+    fs_obj.set(
+        scope,
+        readdir_async_key.into(),
+        readdir_async_instance.into(),
+    );
+
     // statSync - 获取文件状态
     let stat_func = v8::FunctionTemplate::new(scope, fs_stat_sync_callback);
     let stat_instance = stat_func.get_function(scope).unwrap();
@@ -350,6 +361,7 @@ pub fn setup_fs_api(
     let global = context.global(scope);
     let fs_key = v8::String::new(scope, "fs").unwrap();
     global.set(scope, fs_key.into(), fs_obj.into());
+    install_fs_stream_helpers(scope);
 
     Ok(())
 }
@@ -1833,6 +1845,16 @@ enum FsWork {
     DirClose {
         dir: i32,
     },
+    Mkdtemp {
+        prefix: String,
+    },
+    Symlink {
+        target: String,
+        path: String,
+    },
+    Readlink {
+        path: String,
+    },
     Fstat {
         fd: i32,
     },
@@ -1982,13 +2004,16 @@ fn work_denial<'a>(
         | FsWork::Readdir { path, .. }
         | FsWork::Stat { path, .. }
         | FsWork::Realpath { path }
-        | FsWork::Access { path, .. } => broker_denial(scope, PermissionAction::Read, path),
+        | FsWork::Access { path, .. }
+        | FsWork::Readlink { path } => broker_denial(scope, PermissionAction::Read, path),
         FsWork::WriteFile { path, .. }
         | FsWork::Mkdir { path, .. }
         | FsWork::Rmdir { path }
         | FsWork::Unlink { path }
         | FsWork::Rm { path, .. }
-        | FsWork::Chmod { path, .. } => broker_denial(scope, PermissionAction::Write, path),
+        | FsWork::Chmod { path, .. }
+        | FsWork::Mkdtemp { prefix: path }
+        | FsWork::Symlink { path, .. } => broker_denial(scope, PermissionAction::Write, path),
         FsWork::Rename { from, to } => broker_denial(scope, PermissionAction::Write, from)
             .or_else(|| broker_denial(scope, PermissionAction::Write, to)),
         FsWork::CopyFile { from, to, .. } => broker_denial(scope, PermissionAction::Read, from)
@@ -2360,6 +2385,30 @@ fn execute_work<'a>(
                 err,
             })?;
             Ok(v8::Integer::new(scope, bytes.len() as i32).into())
+        }
+        FsWork::Mkdtemp { prefix } => {
+            let created = mkdtemp_at(prefix).map_err(|err| JobFail::Io {
+                syscall: "mkdtemp",
+                path: prefix.clone(),
+                err,
+            })?;
+            Ok(v8::String::new(scope, &created).unwrap().into())
+        }
+        FsWork::Symlink { target, path } => {
+            symlink_at(target, path).map_err(|err| JobFail::Io {
+                syscall: "symlink",
+                path: path.clone(),
+                err,
+            })?;
+            Ok(v8::undefined(scope).into())
+        }
+        FsWork::Readlink { path } => {
+            let target = readlink_at(path).map_err(|err| JobFail::Io {
+                syscall: "readlink",
+                path: path.clone(),
+                err,
+            })?;
+            Ok(v8::String::new(scope, &target).unwrap().into())
         }
     }
 }
@@ -3758,6 +3807,12 @@ fn install_stable_fs_methods(scope: &mut v8::PinScope, fs_obj: v8::Local<v8::Obj
     bind_fn!(fs_obj, "opendirSync", fs_opendir_sync_callback);
     bind_fn!(fs_obj, "statfs", fs_statfs_callback);
     bind_fn!(fs_obj, "statfsSync", fs_statfs_sync_callback);
+    bind_fn!(fs_obj, "mkdtempSync", fs_mkdtemp_sync_callback);
+    bind_fn!(fs_obj, "mkdtemp", fs_mkdtemp_callback);
+    bind_fn!(fs_obj, "symlinkSync", fs_symlink_sync_callback);
+    bind_fn!(fs_obj, "symlink", fs_symlink_callback);
+    bind_fn!(fs_obj, "readlinkSync", fs_readlink_sync_callback);
+    bind_fn!(fs_obj, "readlink", fs_readlink_callback);
 
     let constants = v8::Object::new(scope);
     set_constant(scope, constants, "F_OK", F_OK);
@@ -3791,6 +3846,9 @@ fn install_stable_fs_methods(scope: &mut v8::PinScope, fs_obj: v8::Local<v8::Obj
             bind_fn!(promises, "cp", fs_promises_cp_callback);
             bind_fn!(promises, "opendir", fs_promises_opendir_callback);
             bind_fn!(promises, "statfs", fs_promises_statfs_callback);
+            bind_fn!(promises, "mkdtemp", fs_promises_mkdtemp_callback);
+            bind_fn!(promises, "symlink", fs_promises_symlink_callback);
+            bind_fn!(promises, "readlink", fs_promises_readlink_callback);
             bind_fn!(promises, "__fstat", fs_promises_fstat_callback);
             bind_fn!(promises, "__ftruncate", fs_promises_ftruncate_callback);
             bind_fn!(promises, "__fchmod", fs_promises_fchmod_callback);
@@ -4470,3 +4528,387 @@ fn fs_promises_statfs_callback(
     }
     promise_method(scope, retval, FsWork::Statfs { path });
 }
+
+fn fs_readdir_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut retval: v8::ReturnValue,
+) {
+    let Some(callback) = require_callback(scope, &args, "readdir") else {
+        return;
+    };
+    let path = arg_text(scope, args.get(0));
+    if !ensure_fs_permission(scope, PermissionAction::Read, &path) {
+        return;
+    }
+    let options = if args.length() >= 3 && !args.get(1).is_function() {
+        args.get(1)
+    } else {
+        v8::undefined(scope).into()
+    };
+    let with_file_types = option_truthy(scope, options, "withFileTypes");
+    enqueue_fs_job(
+        scope,
+        FsDelivery::Callback {
+            callback,
+            shape: FsCallbackShape::Value,
+        },
+        FsWork::Readdir {
+            path,
+            with_file_types,
+        },
+    );
+    retval.set(v8::undefined(scope).into());
+}
+
+fn mkdtemp_at(prefix: &str) -> std::io::Result<String> {
+    const CHARSET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut rng = rand::rng();
+    for _ in 0..128 {
+        let suffix: String = (0..6)
+            .map(|_| {
+                let idx = rand::Rng::random_range(&mut rng, 0..CHARSET.len());
+                CHARSET[idx] as char
+            })
+            .collect();
+        let candidate = format!("{prefix}{suffix}");
+        match mkdir_at(&candidate, false) {
+            Ok(()) => return Ok(candidate),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                if err.raw_os_error() == Some(libc::EEXIST) {
+                    continue;
+                }
+                return Err(err);
+            }
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "mkdtemp could not find a unique name",
+    ))
+}
+
+fn symlink_at(target: &str, path: &str) -> std::io::Result<()> {
+    if crate::sandbox::virtual_fs::is_enabled() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "symlink is unavailable under the sandbox VFS",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, path)
+    }
+    #[cfg(windows)]
+    {
+        let target_path = Path::new(target);
+        if target_path.is_dir() {
+            std::os::windows::fs::symlink_dir(target, path)
+        } else {
+            std::os::windows::fs::symlink_file(target, path)
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (target, path);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "symlink is not supported on this platform",
+        ))
+    }
+}
+
+fn readlink_at(path: &str) -> std::io::Result<String> {
+    if crate::sandbox::virtual_fs::is_enabled() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "readlink is unavailable under the sandbox VFS",
+        ));
+    }
+    std::fs::read_link(path).map(|buf| buf.to_string_lossy().into_owned())
+}
+
+fn fs_mkdtemp_sync_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut retval: v8::ReturnValue,
+) {
+    let prefix = arg_text(scope, args.get(0));
+    if !ensure_fs_permission(scope, PermissionAction::Write, &prefix) {
+        return;
+    }
+    match mkdtemp_at(&prefix) {
+        Ok(created) => retval.set(v8::String::new(scope, &created).unwrap().into()),
+        Err(err) => throw_fs_io_error(scope, "mkdtemp", &prefix, &err),
+    }
+}
+
+fn fs_mkdtemp_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut retval: v8::ReturnValue,
+) {
+    let Some(callback) = require_callback(scope, &args, "mkdtemp") else {
+        return;
+    };
+    let prefix = arg_text(scope, args.get(0));
+    if !ensure_fs_permission(scope, PermissionAction::Write, &prefix) {
+        return;
+    }
+    enqueue_fs_job(
+        scope,
+        FsDelivery::Callback {
+            callback,
+            shape: FsCallbackShape::Value,
+        },
+        FsWork::Mkdtemp { prefix },
+    );
+    retval.set(v8::undefined(scope).into());
+}
+
+fn fs_promises_mkdtemp_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    retval: v8::ReturnValue,
+) {
+    let prefix = arg_text(scope, args.get(0));
+    if !ensure_fs_permission(scope, PermissionAction::Write, &prefix) {
+        return;
+    }
+    promise_method(scope, retval, FsWork::Mkdtemp { prefix });
+}
+
+fn symlink_args(
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+) -> (String, String) {
+    (arg_text(scope, args.get(0)), arg_text(scope, args.get(1)))
+}
+
+fn fs_symlink_sync_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut retval: v8::ReturnValue,
+) {
+    let (target, path) = symlink_args(scope, &args);
+    if !ensure_fs_permission(scope, PermissionAction::Write, &path) {
+        return;
+    }
+    match symlink_at(&target, &path) {
+        Ok(()) => retval.set(v8::undefined(scope).into()),
+        Err(err) => throw_fs_io_error(scope, "symlink", &path, &err),
+    }
+}
+
+fn fs_symlink_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut retval: v8::ReturnValue,
+) {
+    let Some(callback) = require_callback(scope, &args, "symlink") else {
+        return;
+    };
+    let (target, path) = symlink_args(scope, &args);
+    if !ensure_fs_permission(scope, PermissionAction::Write, &path) {
+        return;
+    }
+    enqueue_fs_job(
+        scope,
+        FsDelivery::Callback {
+            callback,
+            shape: FsCallbackShape::Void,
+        },
+        FsWork::Symlink { target, path },
+    );
+    retval.set(v8::undefined(scope).into());
+}
+
+fn fs_promises_symlink_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    retval: v8::ReturnValue,
+) {
+    let (target, path) = symlink_args(scope, &args);
+    if !ensure_fs_permission(scope, PermissionAction::Write, &path) {
+        return;
+    }
+    promise_method(scope, retval, FsWork::Symlink { target, path });
+}
+
+fn fs_readlink_sync_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut retval: v8::ReturnValue,
+) {
+    let path = arg_text(scope, args.get(0));
+    if !ensure_fs_permission(scope, PermissionAction::Read, &path) {
+        return;
+    }
+    match readlink_at(&path) {
+        Ok(target) => retval.set(v8::String::new(scope, &target).unwrap().into()),
+        Err(err) => throw_fs_io_error(scope, "readlink", &path, &err),
+    }
+}
+
+fn fs_readlink_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut retval: v8::ReturnValue,
+) {
+    let Some(callback) = require_callback(scope, &args, "readlink") else {
+        return;
+    };
+    let path = arg_text(scope, args.get(0));
+    if !ensure_fs_permission(scope, PermissionAction::Read, &path) {
+        return;
+    }
+    enqueue_fs_job(
+        scope,
+        FsDelivery::Callback {
+            callback,
+            shape: FsCallbackShape::Value,
+        },
+        FsWork::Readlink { path },
+    );
+    retval.set(v8::undefined(scope).into());
+}
+
+fn fs_promises_readlink_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    retval: v8::ReturnValue,
+) {
+    let path = arg_text(scope, args.get(0));
+    if !ensure_fs_permission(scope, PermissionAction::Read, &path) {
+        return;
+    }
+    promise_method(scope, retval, FsWork::Readlink { path });
+}
+
+fn install_fs_stream_helpers(scope: &mut v8::PinScope) {
+    let src = v8::String::new(scope, FS_STREAM_JS).unwrap();
+    if let Some(script) = v8::Script::compile(scope, src, None) {
+        let _ = script.run(scope);
+    }
+}
+
+/// `createReadStream` / `createWriteStream` wrap the Stable `stream.Readable`
+/// / `stream.Writable` constructors. Stream setup runs after `fs`, so the
+/// constructors are resolved at call time. Reads and writes reuse the existing
+/// sync fd/path helpers so permission checks stay on the same broker path.
+const FS_STREAM_JS: &str = r#"
+(function () {
+    const fs = globalThis.fs;
+    if (!fs) return;
+
+    function parseOptions(options) {
+        if (options == null) return {};
+        if (typeof options === 'string') return { encoding: options };
+        return options;
+    }
+
+    function denied(err) {
+        return err && /permission denied/i.test(String(err.message || err));
+    }
+
+    function emitError(stream, err) {
+        if (typeof stream.error === 'function') stream.error(err);
+    }
+
+    fs.createReadStream = function createReadStream(path, options) {
+        options = parseOptions(options);
+        path = String(path);
+        try {
+            fs.accessSync(path, fs.constants.R_OK);
+        } catch (err) {
+            if (denied(err)) throw err;
+        }
+        const Readable = globalThis.stream && globalThis.stream.Readable;
+        if (typeof Readable !== 'function') {
+            throw new Error('stream.Readable is unavailable');
+        }
+        const rs = new Readable({
+            read: function () {
+                if (rs._amberReadStarted) return;
+                rs._amberReadStarted = true;
+                const startRead = function () {
+                    try {
+                        let buf = fs.readFileSync(path);
+                        const start = options.start == null ? 0 : Number(options.start);
+                        const end = options.end == null ? buf.length - 1 : Number(options.end);
+                        if (start > 0 || options.end != null) {
+                            buf = buf.slice(start, end + 1);
+                        }
+                        if (options.encoding) rs.push(buf.toString(options.encoding));
+                        else rs.push(buf);
+                        rs.push(null);
+                    } catch (err) {
+                        emitError(rs, err);
+                    }
+                };
+                if (typeof process !== 'undefined' && typeof process.nextTick === 'function') {
+                    process.nextTick(startRead);
+                } else {
+                    startRead();
+                }
+            }
+        });
+        rs.path = path;
+        return rs;
+    };
+
+    fs.createWriteStream = function createWriteStream(path, options) {
+        options = parseOptions(options);
+        path = String(path);
+        const flags = options.flags || 'w';
+        const fd = fs.openSync(path, flags, options.mode);
+        const Writable = globalThis.stream && globalThis.stream.Writable;
+        if (typeof Writable !== 'function') {
+            try { fs.closeSync(fd); } catch (e) {}
+            throw new Error('stream.Writable is unavailable');
+        }
+        const ws = new Writable({
+            write: function (chunk, encoding, callback) {
+                try {
+                    fs.writeSync(fd, chunk);
+                    if (typeof callback === 'function') callback();
+                } catch (err) {
+                    if (typeof callback === 'function') callback(err);
+                    emitError(ws, err);
+                }
+            }
+        });
+        ws.path = path;
+        const originalEnd = ws.end.bind(ws);
+        let closed = false;
+        const finish = function (callback) {
+            if (!closed) {
+                closed = true;
+                try { fs.closeSync(fd); } catch (err) { emitError(ws, err); }
+            }
+            return originalEnd(undefined, undefined, callback);
+        };
+        ws.end = function (chunk, encoding, callback) {
+            if (typeof chunk === 'function') {
+                callback = chunk;
+                chunk = undefined;
+            } else if (typeof encoding === 'function') {
+                callback = encoding;
+            }
+            if (chunk != null && chunk !== '') {
+                try { fs.writeSync(fd, chunk); } catch (err) {
+                    emitError(ws, err);
+                    if (typeof callback === 'function') callback(err);
+                    return ws;
+                }
+            }
+            return finish(callback);
+        };
+        return ws;
+    };
+
+    fs.ReadStream = fs.createReadStream;
+    fs.WriteStream = fs.createWriteStream;
+})();
+"#;

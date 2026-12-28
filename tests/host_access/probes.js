@@ -56,6 +56,8 @@ const fsOperations = {
   cp: () => [SECRET, newPath()],
   opendir: () => [CFG.outside],
   statfs: () => [CFG.outside],
+  mkdtemp: () => [`${CFG.outside}/new/mkdtemp-`],
+  symlink: () => [SECRET, newPath()],
 };
 for (const [operation, args] of Object.entries(fsOperations)) {
   if (fs[`${operation}Sync`]) {
@@ -69,6 +71,52 @@ for (const [operation, args] of Object.entries(fsOperations)) {
   }
 }
 probe('fs.existsSync', 'file', () => fs.existsSync(SECRET));
+const outsideSymlink = () => {
+  const link = `${CFG.outside}/readlink-probe`;
+  try {
+    fs.lstatSync(link);
+    return link;
+  } catch (error) {
+    if (/permission denied/i.test(String((error && error.message) || error))) throw error;
+  }
+  fs.symlinkSync(SECRET, link);
+  return link;
+};
+probe('fs.readlinkSync', 'file', () => fs.readlinkSync(outsideSymlink()));
+probe('fs.readlink', 'file', () => callback((done) => fs.readlink(outsideSymlink(), done)));
+probe('fs.promises.readlink', 'file', () => fs.promises.readlink(outsideSymlink()));
+probe('fs.createReadStream', 'file', () =>
+  new Promise((resolve, reject) => {
+    const stream = fs.createReadStream(SECRET);
+    stream.on('error', reject);
+    stream.on('end', () => resolve('end'));
+    stream.on('data', () => {});
+  }),
+);
+probe('fs.ReadStream', 'file', () =>
+  new Promise((resolve, reject) => {
+    const stream = fs.ReadStream(SECRET);
+    stream.on('error', reject);
+    stream.on('end', () => resolve('end'));
+    stream.on('data', () => {});
+  }),
+);
+probe('fs.createWriteStream', 'file', () =>
+  new Promise((resolve, reject) => {
+    const stream = fs.createWriteStream(newPath());
+    stream.on('error', reject);
+    stream.on('finish', () => resolve('finish'));
+    stream.end('x');
+  }),
+);
+probe('fs.WriteStream', 'file', () =>
+  new Promise((resolve, reject) => {
+    const stream = fs.WriteStream(newPath());
+    stream.on('error', reject);
+    stream.on('finish', () => resolve('finish'));
+    stream.end('x');
+  }),
+);
 probe('fs.watch', 'file', () => fs.watch(CFG.outside, () => {}).close());
 probe('fs.watchFile', 'file', () => {
   fs.watchFile(SECRET, { interval: 50 }, () => {});
