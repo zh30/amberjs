@@ -24,7 +24,7 @@ This is not full Node `timers/promises`.
 When `options` is present and `options.signal` is an `AbortSignal`:
 
 - If `signal.aborted` is already true at call time, the Promise rejects immediately with `signal.reason`, or with `Error('The operation was aborted')` when `reason` is absent / falsy.
-- Otherwise an `abort` listener clears the underlying timer and rejects with the same reason rule.
+- Otherwise an `abort` listener clears the underlying timer and rejects with the same reason rule. If the timer fires after `signal.aborted` is true, the Promise still rejects with that reason and does not resolve to `value`.
 
 `options` fields other than `signal` are ignored.
 
