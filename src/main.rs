@@ -4841,6 +4841,26 @@ function __amberjsRunSingleCase() {
     }));
 }
 
+globalThis.describe = describe;
+globalThis.it = it;
+globalThis.test = test;
+globalThis.expect = expect;
+globalThis.beforeEach = beforeEach;
+globalThis.afterEach = afterEach;
+globalThis.beforeAll = beforeAll;
+globalThis.afterAll = afterAll;
+globalThis.__amber_test = {
+  describe: describe,
+  it: it,
+  test: test,
+  expect: expect,
+  beforeEach: beforeEach,
+  afterEach: afterEach,
+  beforeAll: beforeAll,
+  afterAll: afterAll
+};
+globalThis.__amber_test.default = globalThis.__amber_test;
+
 "#,
     );
     wrapped.push_str(source);

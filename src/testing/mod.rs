@@ -12,6 +12,7 @@
 // - Timeout control and retry mechanisms
 // - Test filtering and sorting
 // - Performance benchmarking
+pub mod amber_test_module;
 pub mod assertions;
 pub mod test_context;
 pub mod test_discoverer;
@@ -25,6 +26,7 @@ pub mod parallel_executor;
 pub mod perf;
 pub mod test_timeout;
 
+pub use amber_test_module::setup_amber_test_api;
 pub use coverage::*;
 pub use enhanced_runner::{EnhancedRunner, EnhancedRunnerConfig, EnhancedRunnerStats};
 pub use parallel_executor::{ParallelConfig, ParallelExecutor};
