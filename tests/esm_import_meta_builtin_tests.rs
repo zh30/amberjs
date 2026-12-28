@@ -18,6 +18,7 @@ const NODE_BUILTINS: &[&str] = &[
     "async_hooks",
     "buffer",
     "child_process",
+    "constants",
     "crypto",
     "diagnostics_channel",
     "dns",

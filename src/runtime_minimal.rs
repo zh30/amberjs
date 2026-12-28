@@ -8592,6 +8592,7 @@ impl MinimalRuntime {
         // G64: fs.watch / watchFile after EventEmitter + fs object exist.
         crate::nodejs_core::fs_watch::install_fs_watch_api(scope, context)?;
         crate::nodejs_core::os::setup_os_api(scope, context)?;
+        crate::nodejs_core::constants::setup_constants_api(scope, context)?;
         crate::nodejs_core::child_process::setup_child_process_api(scope, context)?;
         crate::nodejs_core::stream::setup_stream_api(scope, context)?;
 
@@ -16337,6 +16338,7 @@ impl MinimalRuntime {
                 | "querystring"
                 | "dns"
                 | "child_process"
+                | "constants"
                 | "tcp_async"
                 | "stream"
                 | "stream/promises"
@@ -17332,6 +17334,7 @@ impl MinimalRuntime {
             | "querystring"
             | "dns"
             | "child_process"
+            | "constants"
             | "tcp_async"
             | "stream"
             | "stream/promises"

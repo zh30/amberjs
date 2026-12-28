@@ -9,13 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `require('constants')` and `require('node:constants')` load a builtin module. The export is a flat object of `fs.constants`, `os.constants.signals`, `os.constants.UV_UDP_REUSEADDR`, and host errno numbers. Crypto, zlib, and OpenSSL keys from Node's deprecated `constants` module are not included.
+- Node `require('url')` / `require('node:url')` (and the matching ESM named exports) now provide legacy `parse`, `format`, and `resolve`. `format` accepts a WHATWG `URL` instance and returns its `href`, which `node-fetch` named-imports from `node:url`. These helpers stay Preview and outside the G26 Stable file-URL contract.
+
 ### Changed
 
 - macOS release archives and the macOS release-build job run on a self-hosted Apple Silicon runner (`amber-macos`) instead of GitHub-hosted macOS runners. The machine must be online to publish Darwin archives. Fork pull requests do not execute on that runner.
-
-### Added
-
-- Node `require('url')` / `require('node:url')` (and the matching ESM named exports) now provide legacy `parse`, `format`, and `resolve`. `format` accepts a WHATWG `URL` instance and returns its `href`, which `node-fetch` named-imports from `node:url`. These helpers stay Preview and outside the G26 Stable file-URL contract.
 
 ### Fixed
 

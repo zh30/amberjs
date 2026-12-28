@@ -11,6 +11,7 @@ util.*
 assert.*
 querystring.*
 string_decoder.*
+constants.*
 events.*
 stream.*
 stream/promises.*
