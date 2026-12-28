@@ -27,6 +27,7 @@ mod http_client_io;
 pub mod https;
 pub mod inspect;
 pub mod net;
+pub mod node_subpaths; // remaining node-05 builtins (v8, path/posix, …)
 pub mod os;
 pub mod path;
 pub mod perf_hooks;
@@ -92,6 +93,7 @@ pub fn setup_nodejs_core_apis(
     diagnostics_channel::setup_diagnostics_channel_api(scope, context)?;
     async_hooks::setup_async_hooks_api(scope, context)?;
     string_decoder::setup_string_decoder_api(scope, context)?;
+    node_subpaths::setup_node_subpath_modules(scope, context)?;
     perf_hooks::setup_perf_hooks_api(scope, context)?;
     ai::setup_ai_api(scope, context)?;
     crate::database::setup_db_api(scope, context)?;
