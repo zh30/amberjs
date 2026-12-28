@@ -434,10 +434,15 @@ impl Runtime {
         };
         Self::new(pool_size, max_memory, enable_optimization, verbose)
     }
-    /// 运行基准测试 (Temporarily disabled)
-    pub fn run_benchmarks(&self) -> Vec<()> {
-        // Temporarily disabled - benchmarks module disabled
-        vec![]
+    /// Run benchmarks.
+    ///
+    /// Disabled in the default library surface: this method does not execute a
+    /// suite and does not invent timings. Callers must treat `Err` as the
+    /// disabled result. Use `amber bench` for Experimental microbenchmarks.
+    pub fn run_benchmarks(&self) -> Result<Vec<()>, anyhow::Error> {
+        anyhow::bail!(
+            "Runtime::run_benchmarks is disabled: Amber does not run a built-in benchmark suite from this API. Use `amber bench` for microbenchmarks."
+        )
     }
     /// 获取性能配置
     pub fn get_config(&self) -> &PerformanceConfig {
@@ -521,24 +526,29 @@ pub fn get_global_runtime(
     }
     get_smart_runtime(None, stack_size, max_heap, verbose, optimize_mode)
 }
-/// 运行完整的性能测试套件 (Temporarily disabled - automation module disabled)
+/// Run the performance suite.
+///
+/// Disabled: the automation module is not compiled, and Amber does not invent
+/// benchmark numbers. Callers must treat `Err` as the disabled result.
 pub fn run_performance_suite() -> Result<(), Box<dyn std::error::Error>> {
-    // Temporarily disabled due to automation module compilation issues
-    println!("⚠️  Performance suite is temporarily disabled");
-    Ok(())
+    Err(
+        "run_performance_suite is disabled: Amber does not ship a wired performance suite. Use `amber bench` for microbenchmarks."
+            .into(),
+    )
 }
 
-/// 生成性能报告 (Temporarily disabled - automation module disabled)
+/// Generate a performance report from suite results.
+///
+/// Disabled: does not write a stub report file or invent timings. Callers must
+/// treat `Err` as the disabled result.
 pub fn generate_performance_report(
     _results: &[()],
-    format: &str,
+    _format: &str,
 ) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
-    // Temporarily disabled due to automation module compilation issues
-    let output_dir = std::path::PathBuf::from("performance_reports");
-    std::fs::create_dir_all(&output_dir)?;
-    let report_path = output_dir.join(format!("report.{}.txt", format));
-    std::fs::write(&report_path, "Report generation temporarily disabled")?;
-    Ok(report_path)
+    Err(
+        "generate_performance_report is disabled: Amber does not write stub performance reports."
+            .into(),
+    )
 }
 /// Formats like `util.format`. `None` means a JavaScript exception is pending (for example from a
 /// custom inspect function); callers print nothing and let V8 rethrow it.

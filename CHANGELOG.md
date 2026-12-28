@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - macOS release archives and the macOS release-build job run on a self-hosted Apple Silicon runner (`amber-macos`) instead of GitHub-hosted macOS runners. The machine must be online to publish Darwin archives. Fork pull requests do not execute on that runner.
+- **BREAKING:** `Runtime::run_benchmarks` now returns `Result<Vec<()>, anyhow::Error>` instead of an empty `Vec<()>`.
 
 ### Fixed
 
@@ -28,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Node `timers/promises`: aborting an `AbortSignal` during `setTimeout` / `setImmediate` wait rejects the Promise even if the timer callback later runs. The wait no longer resolves to `value` after abort.
 - `amber upgrade` installs the highest version that satisfies each `package.json` range and keeps that range. Exact pins such as `4.1.2` stay on that version. `--latest` is required to ignore the declared range and move to the registry `latest` tag.
 - `amber:sqlite` and `amber:std/*` now resolve to the installed `__amber_db` and `__amber_std_*` exports. `amber:test` is a loadable module (`describe` / `it` / `expect`).
+- Public performance APIs `run_performance_suite`, `generate_performance_report`, and `Runtime::run_benchmarks` no longer report success while disabled. They return a detectable error, do not write stub report files, and do not invent benchmark numbers. Use `amber bench` for Experimental microbenchmarks.
 - Node `process`: `'beforeExit'` fires when the event loop is empty and can schedule more work; `'exit'` fires on natural shutdown and on `process.exit()`. Fatal uncaught errors emit `'exit'` without `'beforeExit'`. Still Preview.
 - Node `net`: accepted server sockets emit `'data'` / `'end'`, so a TCP echo server can run. A refused `net.connect` emits `'error'` (`ECONNREFUSED`) and `'close'` instead of leaving `connecting === true` with no events.
 
