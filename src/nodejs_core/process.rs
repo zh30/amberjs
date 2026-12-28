@@ -30,6 +30,35 @@ thread_local! {
     static EXIT_CODE: Mutex<i32> = Mutex::new(0);
 }
 
+thread_local! {
+    /// `process.exit()` was called. Nested calls from an `'exit'` listener only
+    /// update the code; they must not re-emit `'exit'`.
+    static PROCESS_EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+    /// `'exit'` has already been emitted for this isolate lifetime.
+    static EXIT_EVENT_EMITTED: AtomicBool = AtomicBool::new(false);
+}
+
+fn process_exit_requested_flag() -> bool {
+    PROCESS_EXIT_REQUESTED.with(|flag| flag.load(Ordering::SeqCst))
+}
+
+fn set_process_exit_requested() {
+    PROCESS_EXIT_REQUESTED.with(|flag| flag.store(true, Ordering::SeqCst));
+}
+
+fn exit_event_emitted_flag() -> bool {
+    EXIT_EVENT_EMITTED.with(|flag| flag.load(Ordering::SeqCst))
+}
+
+fn mark_exit_event_emitted() -> bool {
+    EXIT_EVENT_EMITTED.with(|flag| flag.swap(true, Ordering::SeqCst))
+}
+
+fn reset_exit_event_flags() {
+    PROCESS_EXIT_REQUESTED.with(|flag| flag.store(false, Ordering::SeqCst));
+    EXIT_EVENT_EMITTED.with(|flag| flag.store(false, Ordering::SeqCst));
+}
+
 // v0.3.239: nextTick 队列（线程本地）
 // Note: thread_local doesn't have pub(crate) on individual items, so we export the whole thing
 mod next_tick_queue_mod {
@@ -676,6 +705,7 @@ fn wrap_process_env_proxy<'scope>(
 /// value assigned is mirrored into `EXIT_CODE` for the CLI to exit with.
 fn install_exit_code(scope: &mut v8::PinScope, process_obj: v8::Local<v8::Object>) {
     EXIT_CODE.with(|code| *code.lock().unwrap() = 0);
+    reset_exit_event_flags();
     let store = v8::Function::new(
         scope,
         |scope: &mut v8::PinScope,
@@ -688,9 +718,21 @@ fn install_exit_code(scope: &mut v8::PinScope, process_obj: v8::Local<v8::Object
     .unwrap();
     let really_exit = v8::Function::new(
         scope,
-        |_scope: &mut v8::PinScope,
+        |scope: &mut v8::PinScope,
          _args: v8::FunctionCallbackArguments,
-         _retval: v8::ReturnValue| std::process::exit(get_exit_code()),
+         _retval: v8::ReturnValue| {
+            set_process_exit_requested();
+            // Nested `process.exit()` from an `'exit'` listener only updates
+            // the code; Node does not emit `'exit'` a second time.
+            if exit_event_emitted_flag() {
+                return;
+            }
+            if let Err(message) = emit_exit_event(scope) {
+                eprintln!("{message}");
+                std::process::exit(1);
+            }
+            std::process::exit(get_exit_code());
+        },
     )
     .unwrap();
     let code = v8::String::new(
@@ -1923,6 +1965,69 @@ pub fn get_exit_code() -> i32 {
     EXIT_CODE.with(|code| *code.lock().unwrap())
 }
 
+/// Override the mirrored exit code (fatal uncaught paths exit 1 or 7).
+pub fn set_exit_code(code: i32) {
+    EXIT_CODE.with(|slot| *slot.lock().unwrap() = code);
+}
+
+/// Whether `process.exit()` asked the process to terminate.
+pub fn process_exit_requested() -> bool {
+    process_exit_requested_flag()
+}
+
+fn emit_process_code_event(scope: &mut v8::PinScope, event: &str, code: i32) -> Result<(), String> {
+    let global = scope.get_current_context().global(scope);
+    let Some(process_val) = global.get(scope, v8::String::new(scope, "process").unwrap().into())
+    else {
+        return Ok(());
+    };
+    let Ok(process) = v8::Local::<v8::Object>::try_from(process_val) else {
+        return Ok(());
+    };
+    let Some(emit_val) = process.get(scope, v8::String::new(scope, "emit").unwrap().into()) else {
+        return Ok(());
+    };
+    let Ok(emit_fn) = v8::Local::<v8::Function>::try_from(emit_val) else {
+        return Ok(());
+    };
+    v8::tc_scope!(let tc_scope, scope);
+    let event_val = v8::String::new(tc_scope, event).unwrap();
+    let code_val = v8::Integer::new(tc_scope, code);
+    match emit_fn.call(
+        tc_scope,
+        process.into(),
+        &[event_val.into(), code_val.into()],
+    ) {
+        Some(_) => Ok(()),
+        None => {
+            let message = if tc_scope.has_caught() {
+                tc_scope
+                    .exception()
+                    .and_then(|exception| exception.to_string(tc_scope))
+                    .map(|s| s.to_rust_string_lossy(tc_scope))
+                    .unwrap_or_else(|| format!("process '{event}' listener threw"))
+            } else {
+                format!("process '{event}' listener threw")
+            };
+            tc_scope.reset();
+            Err(message)
+        }
+    }
+}
+
+/// Emit `'beforeExit'` with the current exit code. Listeners may schedule work.
+pub fn emit_before_exit_event(scope: &mut v8::PinScope) -> Result<(), String> {
+    emit_process_code_event(scope, "beforeExit", get_exit_code())
+}
+
+/// Emit `'exit'` once with the current exit code.
+pub fn emit_exit_event(scope: &mut v8::PinScope) -> Result<(), String> {
+    if mark_exit_event_emitted() {
+        return Ok(());
+    }
+    emit_process_code_event(scope, "exit", get_exit_code())
+}
+
 /// 重置状态（用于测试）
 #[cfg(test)]
 pub fn reset_process_state() {
@@ -1940,6 +2045,7 @@ pub fn reset_process_state() {
     EXIT_CODE.with(|code| {
         *code.lock().unwrap() = 0;
     });
+    reset_exit_event_flags();
     // v0.3.242: 重置 setMaxListeners 状态
     MAX_LISTENERS.with(|map| {
         let mut m = map.lock().unwrap();
