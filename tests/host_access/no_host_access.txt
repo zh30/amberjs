@@ -162,19 +162,6 @@ amber:sockets.Socket.prototype.*
 net.Socket.*
 
 # Names that `require` does not load.
-unavailable:amber:sqlite
-unavailable:amber:std/assert
-unavailable:amber:std/cli
-unavailable:amber:std/crypto
-unavailable:amber:std/dotenv
-unavailable:amber:std/fs
-unavailable:amber:test
-unavailable:sqlite
-unavailable:std/assert
-unavailable:std/cli
-unavailable:std/crypto
-unavailable:std/dotenv
-unavailable:std/fs
 unavailable:tcp_async
 
 # `listen` is the probed `createServer`; the rest works on a server that already listens.
@@ -511,6 +498,13 @@ amber:std.assertThrows
 amber:std.cli.*
 amber:std.crypto.*
 amber:std.dotenv.parse
+amber:test.afterAll
+amber:test.afterEach
+amber:test.beforeAll
+amber:test.beforeEach
+amber:test.describe
+amber:test.expect
+amber:test.it
 amber:tools.AgentTool.*
 amber:tools.compileSchemaTool
 amber:tools.fromOpenAPI
