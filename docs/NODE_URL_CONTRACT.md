@@ -1,8 +1,8 @@
 # Node `url` contract
 
-This is the user-facing contract for the Stable subset of Node `require('url')` in Amber. It is derived from `src/nodejs_core/url.rs` (`create_require_url_module`, `file_url_to_path`, `path_to_file_url_href`), the CLI `require('url')` arm in `src/runtime_minimal.rs`, and `tests/node_url_contract_tests.rs`. Historical `docs/STAGE_*` reports are not part of this contract.
+This is the user-facing contract for the Stable subset of Node `require('url')` in Amber. It is derived from `src/nodejs_core/url.rs` (`create_require_url_module`, `file_url_to_path`, `path_to_file_url_href`, and the Preview `parse` / `format` / `resolve` helpers), the CLI `require('url')` arm in `src/runtime_minimal.rs`, and `tests/node_url_contract_tests.rs`. Historical `docs/STAGE_*` reports are not part of this contract.
 
-`require('url')`, `require('node:url')`, and `import` from `'url'` / `'node:url'` reach that same module object. The default ESM export is that object. Named ESM exports are `URL`, `URLSearchParams`, `fileURLToPath`, and `pathToFileURL`.
+`require('url')`, `require('node:url')`, and `import` from `'url'` / `'node:url'` reach that same module object. The default ESM export is that object. Named ESM exports are `URL`, `URLSearchParams`, `fileURLToPath`, `pathToFileURL`, and the Preview helpers `parse`, `format`, and `resolve`.
 
 This is a **POSIX host** file-URL contract (Linux CI). It is not full Node `url` and not the web G10 URL contract (G10 stays separate for the globals).
 
@@ -29,7 +29,7 @@ This is a **POSIX host** file-URL contract (Linux CI). It is not full Node `url`
 
 These are outside this contract and must not be claimed Stable by listing them as “limits” of a fake surface:
 
-- Legacy Node `url.parse` / `url.format` / `url.resolve` (including any global `url` object from `setup_url_api` that is not what CLI `require('url')` returns).
+- Full Node parity for legacy `url.parse` / `url.format` / `url.resolve`. Those helpers are present on `require('url')` as Preview (needed by packages such as `node-fetch`) and stay outside this G26 Stable surface.
 - `domainToASCII` / `domainToUnicode` / `urlToHttpOptions` / `URLCanParse` module helpers beyond what G10 already provides on the constructor.
 - Full Node `url` parity, WHATWG URL standard completeness, or IDNA.
 

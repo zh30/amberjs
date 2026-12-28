@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - macOS release archives and the macOS release-build job run on a self-hosted Apple Silicon runner (`amber-macos`) instead of GitHub-hosted macOS runners. The machine must be online to publish Darwin archives. Fork pull requests do not execute on that runner.
 
+### Added
+
+- Node `require('url')` / `require('node:url')` (and the matching ESM named exports) now provide legacy `parse`, `format`, and `resolve`. `format` accepts a WHATWG `URL` instance and returns its `href`, which `node-fetch` named-imports from `node:url`. These helpers stay Preview and outside the G26 Stable file-URL contract.
+
 ### Fixed
 
 - Node `net`: accepted server sockets emit `'data'` / `'end'`, so a TCP echo server can run. A refused `net.connect` emits `'error'` (`ECONNREFUSED`) and `'close'` instead of leaving `connecting === true` with no events.
