@@ -64,6 +64,7 @@ fn require_remaining_node05_modules() {
           web.ReadableStream !== ReadableStream,
           typeof consumers.text === 'function',
           typeof dnsPromises.lookup === 'function',
+          typeof dnsPromises.resolve === 'function',
           dns.promises === dnsPromises,
           typeof v8.getHeapStatistics === 'function',
           typeof v8.getHeapStatistics().used_heap_size === 'number',
@@ -74,7 +75,7 @@ fn require_remaining_node05_modules() {
         "#);
     assert_eq!(
         output,
-        "true|true|true|true|true|true|true|true|true|true|true|true|true"
+        "true|true|true|true|true|true|true|true|true|true|true|true|true|true"
     );
 }
 
@@ -141,6 +142,41 @@ fn cli_require_and_esm_import_subpaths() {
         String::from_utf8_lossy(&esm_out.stderr)
     );
     assert!(String::from_utf8_lossy(&esm_out.stdout).contains("esm-ok"));
+}
+
+#[test]
+fn dns_promises_resolve_settles() {
+    let dir = tempfile::tempdir().expect("temp");
+    let script = dir.path().join("dns_promises.js");
+    std::fs::write(
+        &script,
+        "const dns = require('dns/promises');\n\
+         Promise.all([\n\
+           dns.resolve('localhost'),\n\
+           dns.resolve4('localhost'),\n\
+           dns.resolve6('localhost').catch(() => []),\n\
+           dns.reverse('127.0.0.1').catch(() => []),\n\
+         ]).then((rows) => {\n\
+           if (!Array.isArray(rows[0]) || rows[0].length === 0) throw new Error('resolve');\n\
+           console.log('dns-promises-ok');\n\
+         }).catch((err) => {\n\
+           console.error(err);\n\
+           process.exitCode = 1;\n\
+         });\n",
+    )
+    .expect("write");
+    let amber = env!("CARGO_BIN_EXE_amber");
+    let out = Command::new(amber)
+        .args(["run", script.to_str().unwrap()])
+        .output()
+        .expect("run dns promises");
+    assert!(
+        out.status.success(),
+        "dns.promises failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("dns-promises-ok"));
 }
 
 #[test]

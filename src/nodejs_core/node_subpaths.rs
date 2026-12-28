@@ -72,12 +72,35 @@ const NODE_SUBPATH_JS: &str = r#"
                 });
             };
         }
+        // Amber's dns.resolve / resolve4 / resolve6 / reverse are synchronous and
+        // return an array or an error string. They do not take a callback, so a
+        // callback wrapper would leave the Promise pending forever.
+        function wrapSync(method) {
+            return function (...args) {
+                return new Promise((resolve, reject) => {
+                    if (typeof dns[method] !== 'function') {
+                        reject(new Error('dns.' + method + ' is not available'));
+                        return;
+                    }
+                    try {
+                        const result = dns[method](...args);
+                        if (typeof result === 'string') {
+                            reject(new Error(result));
+                            return;
+                        }
+                        resolve(result);
+                    } catch (err) {
+                        reject(err);
+                    }
+                });
+            };
+        }
         const promises = {
             lookup: wrapCallback('lookup'),
-            resolve: wrapCallback('resolve'),
-            resolve4: wrapCallback('resolve4'),
-            resolve6: wrapCallback('resolve6'),
-            reverse: wrapCallback('reverse'),
+            resolve: wrapSync('resolve'),
+            resolve4: wrapSync('resolve4'),
+            resolve6: wrapSync('resolve6'),
+            reverse: wrapSync('reverse'),
             getServers: function () {
                 return Promise.resolve(
                     typeof dns.getServers === 'function' ? dns.getServers() : []
