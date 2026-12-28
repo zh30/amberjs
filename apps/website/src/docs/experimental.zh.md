@@ -16,7 +16,7 @@ id: "experimental"
 | :--- | :--- |
 | `amber debug` | 旧的调试入口，建议改用 `amber run --inspect` |
 | `amber init`、`amber create` | 项目脚手架 |
-| `amber add`、`amber remove`、`amber prune`、`amber upgrade` | `amber install` 契约之外的依赖编辑 |
+| `amber add`、`amber remove`、`amber prune`、`amber upgrade` | `amber install` 契约之外的依赖编辑。`amber upgrade` 默认遵守已声明范围，跨范围需要 `--latest` |
 | `amber x`（`dlx`、`bunx`） | 不安装直接运行包的可执行文件 |
 | `amber test --parallel` | 直接拒绝，退出码 2 |
 | N-API hello 加载器 | `process.dlopen` 能加载 C hello 插件。这不是 Node ABI 承诺，Prisma 与 sharp 不在范围内 |

@@ -312,6 +312,142 @@ fn parse_semver_triplet(version: &str) -> Option<SemverTriple> {
     })
 }
 
+fn is_prerelease_version(version: &str) -> bool {
+    version
+        .trim()
+        .trim_start_matches('v')
+        .split('+')
+        .next()
+        .unwrap_or("")
+        .contains('-')
+}
+
+fn request_allows_prerelease(requested: &str) -> bool {
+    requested.contains('-')
+}
+
+fn compare_semver(left: &str, right: &str) -> Option<std::cmp::Ordering> {
+    Some(parse_semver_triplet(left)?.cmp(&parse_semver_triplet(right)?))
+}
+
+fn versions_equal(left: &str, right: &str) -> bool {
+    match (parse_semver_triplet(left), parse_semver_triplet(right)) {
+        (Some(left), Some(right)) => left == right,
+        _ => left.trim() == right.trim(),
+    }
+}
+
+/// Return whether `version` satisfies a package.json request such as
+/// `4.1.2`, `^4.1.2`, `~4.1.2`, `>=4.0.0`, `*`, or `latest`.
+pub fn version_satisfies_request(requested: &str, version: &str) -> bool {
+    let requested = requested.trim();
+    let version = version.trim();
+    if requested.is_empty() || version.is_empty() {
+        return false;
+    }
+    if parse_semver_triplet(version).is_none() {
+        return false;
+    }
+    if is_prerelease_version(version) && !request_allows_prerelease(requested) {
+        return false;
+    }
+
+    if requested == "*"
+        || requested.eq_ignore_ascii_case("latest")
+        || requested.eq_ignore_ascii_case("x")
+    {
+        return true;
+    }
+
+    if let Some(base) = requested.strip_prefix(">=") {
+        return compare_semver(version, base.trim())
+            .map(|ord| ord != std::cmp::Ordering::Less)
+            .unwrap_or(false);
+    }
+    if let Some(base) = requested.strip_prefix("<=") {
+        return compare_semver(version, base.trim())
+            .map(|ord| ord != std::cmp::Ordering::Greater)
+            .unwrap_or(false);
+    }
+    if let Some(base) = requested.strip_prefix('>') {
+        return compare_semver(version, base.trim())
+            .map(|ord| ord == std::cmp::Ordering::Greater)
+            .unwrap_or(false);
+    }
+    if let Some(base) = requested.strip_prefix('<') {
+        return compare_semver(version, base.trim())
+            .map(|ord| ord == std::cmp::Ordering::Less)
+            .unwrap_or(false);
+    }
+    if let Some(base) = requested.strip_prefix('^') {
+        return semver_caret_matches(base.trim(), version);
+    }
+    if let Some(base) = requested.strip_prefix('~') {
+        return semver_tilde_matches(base.trim(), version);
+    }
+    if let Some(base) = requested.strip_prefix('=') {
+        return versions_equal(base.trim(), version);
+    }
+
+    versions_equal(requested, version)
+}
+
+/// Highest version that satisfies `requested`. Registry key order is ignored.
+pub fn max_satisfying_version<'a, I>(versions: I, requested: &str) -> Option<String>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let mut best: Option<(SemverTriple, String)> = None;
+    for version in versions {
+        if !version_satisfies_request(requested, version) {
+            continue;
+        }
+        let Some(parsed) = parse_semver_triplet(version) else {
+            continue;
+        };
+        match &best {
+            Some((best_parsed, _)) if parsed <= *best_parsed => {}
+            _ => best = Some((parsed, version.to_string())),
+        }
+    }
+    best.map(|(_, version)| version)
+}
+
+fn dist_tag_latest(info: &serde_json::Value) -> Result<String> {
+    info.get("dist-tags")
+        .and_then(|tags| tags.get("latest"))
+        .and_then(|value| value.as_str())
+        .map(|value| value.to_string())
+        .ok_or_else(|| anyhow!("No latest version found"))
+}
+
+/// Resolve the version `amber upgrade` should install for one dependency.
+///
+/// Default (`latest == false`) stays inside the package.json request.
+/// `--latest` ignores that request and uses the registry `latest` tag.
+pub fn resolve_upgrade_target(
+    info: &serde_json::Value,
+    requested: &str,
+    latest: bool,
+) -> Result<String> {
+    let requested = requested.trim();
+    if latest || requested.eq_ignore_ascii_case("latest") {
+        return dist_tag_latest(info);
+    }
+
+    let versions = info
+        .get("versions")
+        .and_then(|value| value.as_object())
+        .ok_or_else(|| anyhow!("No versions found"))?;
+    let keys: Vec<&str> = versions.keys().map(String::as_str).collect();
+    max_satisfying_version(keys, requested).ok_or_else(|| {
+        anyhow!(
+            "No published version satisfies package.json range '{}'",
+            requested
+        )
+    })
+}
+
 fn validate_package_archive_path(path: &Path, entry_type: tar::EntryType) -> Result<PathBuf> {
     if path.is_absolute() {
         return Err(anyhow!(
@@ -1852,6 +1988,73 @@ mod tests {
         assert_eq!(
             parse_npm_package_spec("@scope/name@1.2.3"),
             ("@scope/name".to_string(), "1.2.3".to_string())
+        );
+    }
+
+    fn sample_registry_info() -> serde_json::Value {
+        serde_json::json!({
+            "dist-tags": { "latest": "6.0.1" },
+            "versions": {
+                "4.1.0": {},
+                "4.1.2": {},
+                "4.2.0-beta.1": {},
+                "5.0.0": {},
+                "6.0.1": {}
+            }
+        })
+    }
+
+    #[test]
+    fn version_satisfies_request_honors_exact_caret_and_tilde() {
+        assert!(version_satisfies_request("4.1.2", "4.1.2"));
+        assert!(!version_satisfies_request("4.1.2", "4.1.0"));
+        assert!(!version_satisfies_request("4.1.2", "6.0.1"));
+
+        assert!(version_satisfies_request("^4.1.2", "4.1.2"));
+        assert!(version_satisfies_request("^4.1.2", "4.2.0"));
+        assert!(!version_satisfies_request("^4.1.2", "4.1.0"));
+        assert!(!version_satisfies_request("^4.1.2", "5.0.0"));
+
+        assert!(version_satisfies_request("~4.1.2", "4.1.9"));
+        assert!(!version_satisfies_request("~4.1.2", "4.2.0"));
+        assert!(!version_satisfies_request("^4.1.2", "4.2.0-beta.1"));
+    }
+
+    #[test]
+    fn resolve_upgrade_target_stays_inside_package_json_range() {
+        let info = sample_registry_info();
+        assert_eq!(
+            resolve_upgrade_target(&info, "4.1.2", false).unwrap(),
+            "4.1.2"
+        );
+        assert_eq!(
+            resolve_upgrade_target(&info, "^4.1.0", false).unwrap(),
+            "4.1.2"
+        );
+        assert_eq!(
+            resolve_upgrade_target(&info, "~4.1.0", false).unwrap(),
+            "4.1.2"
+        );
+        assert_eq!(
+            resolve_upgrade_target(&info, "latest", false).unwrap(),
+            "6.0.1"
+        );
+        assert_eq!(
+            resolve_upgrade_target(&info, "4.1.2", true).unwrap(),
+            "6.0.1"
+        );
+        assert_eq!(
+            resolve_upgrade_target(&info, "^4.1.2", true).unwrap(),
+            "6.0.1"
+        );
+    }
+
+    #[test]
+    fn max_satisfying_version_picks_semver_max_not_registry_order() {
+        let versions = ["4.1.2", "4.0.9", "4.1.10", "5.0.0"];
+        assert_eq!(
+            max_satisfying_version(versions, "^4.0.0").as_deref(),
+            Some("4.1.10")
         );
     }
 }

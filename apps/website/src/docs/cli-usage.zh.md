@@ -64,7 +64,7 @@ id: "cli-usage"
 | :--- | :--- |
 | `amber debug <file>` | 较早的调试入口，请改用 `amber run --inspect` |
 | `amber init`、`amber create` | 项目脚手架 |
-| `amber add`、`amber remove`、`amber prune`、`amber upgrade` | `amber install` 契约之外的依赖编辑 |
+| `amber add`、`amber remove`、`amber prune`、`amber upgrade` | `amber install` 契约之外的依赖编辑。`amber upgrade` 默认遵守已声明范围，跨范围需要 `--latest` |
 | `amber x <pkg>`（别名 `dlx`、`bunx`） | 不安装直接运行包里的可执行文件 |
 | `amber test --parallel` | 以退出码 2 拒绝。V8 isolate 不跨线程共享。 |
 

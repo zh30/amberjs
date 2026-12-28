@@ -190,8 +190,12 @@ amber add vitest --dev
 amber prune
 amber remove lodash
 amber upgrade
+amber upgrade lodash
+amber upgrade --latest
 amber bunx <package>
 ```
+
+`amber upgrade` 默认只在 `package.json` 已声明的版本范围内升级，并保留原来的范围字符串。精确版本（如 `4.1.2`）不会跨出该版本。跨出范围或大版本需要 `amber upgrade --latest`。
 
 `amber create` 的当前参数顺序是 `<name> [template]`；历史文档中的 `amber create ts my-ts-app` 形式仍会被兼容为 TypeScript 模板项目。
 

@@ -39,7 +39,7 @@ Contracted failures print `error: amber install:` and exit non-zero.
 
 ## Experimental package commands
 
-`amber add`, `amber remove`, `amber prune`, `amber upgrade`, `amber init`, `amber create`, and `amber x` (also `dlx` and `bunx`) exist but are **Experimental**. They are outside the install contract.
+`amber add`, `amber remove`, `amber prune`, `amber upgrade`, `amber init`, `amber create`, and `amber x` (also `dlx` and `bunx`) exist but are **Experimental**. They are outside the install contract. `amber upgrade` stays inside each `package.json` range by default; `--latest` is required to move to the registry `latest` tag.
 
 ```bash
 amber add lodash@4.17.21   # Experimental

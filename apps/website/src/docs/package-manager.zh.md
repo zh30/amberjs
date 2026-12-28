@@ -39,7 +39,7 @@ amber install --frozen-lockfile
 
 ## Experimental 包命令
 
-`amber add`、`amber remove`、`amber prune`、`amber upgrade`、`amber init`、`amber create` 和 `amber x`（也叫 `dlx`、`bunx`）存在，但属于 **Experimental**，不在安装契约内。
+`amber add`、`amber remove`、`amber prune`、`amber upgrade`、`amber init`、`amber create` 和 `amber x`（也叫 `dlx`、`bunx`）存在，但属于 **Experimental**，不在安装契约内。`amber upgrade` 默认只在 `package.json` 声明的范围内升级；跨出范围需要 `--latest`。
 
 ```bash
 amber add lodash@4.17.21   # Experimental

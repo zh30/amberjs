@@ -427,12 +427,15 @@ enum Command {
         #[arg(long = "entry")]
         entry: Option<PathBuf>,
     },
-    /// Upgrade dependencies to latest versions
+    /// Upgrade dependencies within the ranges declared in package.json
     Upgrade {
         #[command(flatten)]
         permissions: PermissionCliOptions,
         /// Package to upgrade (all if not specified)
         package: Option<String>,
+        /// Ignore package.json ranges and upgrade to the registry latest tag
+        #[arg(long)]
+        latest: bool,
     },
     /// Format JavaScript and TypeScript source files
     Fmt {
@@ -6368,6 +6371,7 @@ fn main() -> Result<()> {
         Some(Command::Upgrade {
             permissions,
             package,
+            latest,
         }) => {
             apply_permission_cli_options(&permissions)?;
             println!("⬆️  Upgrading dependencies...");
@@ -6401,6 +6405,7 @@ fn main() -> Result<()> {
             let dep_types = vec!["dependencies", "devDependencies"];
             let mut upgraded = Vec::new();
             let mut errors = Vec::new();
+            let mut package_json_dirty = false;
 
             for dep_type in dep_types {
                 if let Some(deps) = package_data.get_mut(dep_type) {
@@ -6415,48 +6420,55 @@ fn main() -> Result<()> {
                             })
                             .collect();
 
-                        for (pkg_name, _current_version) in packages {
+                        for (pkg_name, requested_range) in packages {
                             print!("  Checking {}...", pkg_name);
                             std::io::stdout().flush()?;
 
-                            // Fetch latest version from registry
                             match pm.fetch_package_info(&pkg_name) {
                                 Ok(info) => {
-                                    // Get latest version from dist-tags
-                                    let latest_version = info
-                                        .get("dist-tags")
-                                        .and_then(|tags| tags.get("latest"))
-                                        .and_then(|v| v.as_str())
-                                        .ok_or(anyhow!("No latest version found"))?
-                                        .to_string();
-                                    let current_version = deps_obj
-                                        .get(&pkg_name)
-                                        .and_then(|v| v.as_str())
-                                        .map(|v| {
-                                            v.trim_start_matches('^')
-                                                .trim_start_matches('~')
-                                                .to_string()
-                                        })
-                                        .unwrap_or_else(|| "unknown".to_string());
+                                    let target_version =
+                                        match amberjs::package_manager::resolve_upgrade_target(
+                                            &info,
+                                            &requested_range,
+                                            latest,
+                                        ) {
+                                            Ok(version) => version,
+                                            Err(e) => {
+                                                println!(" failed");
+                                                errors.push(format!("{}: {}", pkg_name, e));
+                                                continue;
+                                            }
+                                        };
+                                    let installed_version =
+                                        installed_direct_dependency_version(&pkg_name);
+                                    let current_label = installed_version
+                                        .clone()
+                                        .unwrap_or_else(|| requested_range.clone());
+                                    let needs_install = installed_version.as_deref()
+                                        != Some(target_version.as_str());
+                                    let rewritten_range = format!("^{}", target_version);
+                                    let needs_range_rewrite =
+                                        latest && requested_range != rewritten_range;
 
-                                    if current_version != latest_version {
-                                        // Reinstall with latest version
-                                        match pm.install_package(&pkg_name, &latest_version) {
+                                    if needs_install {
+                                        match pm.install_package(&pkg_name, &target_version) {
                                             Ok(result) => {
-                                                // Update package.json
-                                                let new_version_str =
-                                                    format!("^{}", result.package.version);
-                                                deps_obj.insert(
-                                                    pkg_name.clone(),
-                                                    serde_json::Value::String(new_version_str),
-                                                );
+                                                if needs_range_rewrite {
+                                                    deps_obj.insert(
+                                                        pkg_name.clone(),
+                                                        serde_json::Value::String(
+                                                            rewritten_range.clone(),
+                                                        ),
+                                                    );
+                                                    package_json_dirty = true;
+                                                }
                                                 println!(
                                                     " {} → {}",
-                                                    current_version, result.package.version
+                                                    current_label, result.package.version
                                                 );
                                                 upgraded.push((
                                                     pkg_name,
-                                                    current_version,
+                                                    current_label,
                                                     result.package.version,
                                                 ));
                                             }
@@ -6466,7 +6478,14 @@ fn main() -> Result<()> {
                                             }
                                         }
                                     } else {
-                                        println!(" up to date ({})", current_version);
+                                        if needs_range_rewrite {
+                                            deps_obj.insert(
+                                                pkg_name.clone(),
+                                                serde_json::Value::String(rewritten_range),
+                                            );
+                                            package_json_dirty = true;
+                                        }
+                                        println!(" up to date ({})", target_version);
                                     }
                                 }
                                 Err(e) => {
@@ -6486,12 +6505,14 @@ fn main() -> Result<()> {
                 }
             }
 
-            // Write updated package.json
-            let updated_content = serde_json::to_string_pretty(&package_data)
-                .map_err(|e| anyhow!("Failed to serialize package.json: {}", e))?;
-            check_file_write_permission(package_json_path)?;
-            std::fs::write(package_json_path, updated_content)
-                .map_err(|e| anyhow!("Failed to write package.json: {}", e))?;
+            // Keep declared ranges unless --latest rewrote them.
+            if package_json_dirty {
+                let updated_content = serde_json::to_string_pretty(&package_data)
+                    .map_err(|e| anyhow!("Failed to serialize package.json: {}", e))?;
+                check_file_write_permission(package_json_path)?;
+                std::fs::write(package_json_path, updated_content)
+                    .map_err(|e| anyhow!("Failed to write package.json: {}", e))?;
+            }
 
             // Generate new package-lock.json
             if let Some(project_name) = package_data.get("name").and_then(|n| n.as_str()) {
@@ -6768,7 +6789,7 @@ fn main() -> Result<()> {
             println!("  remove <package> Remove dependency package");
             println!("  create <name> [template] Create new project");
             println!("  bunx <package>   Run a package without installing");
-            println!("  upgrade [pkg]    Upgrade dependencies to latest");
+            println!("  upgrade [pkg]    Upgrade dependencies within package.json ranges");
             println!("  version          Display version information");
             println!();
             println!("Examples:");
@@ -6788,6 +6809,16 @@ fn main() -> Result<()> {
             return Ok(());
         }
     }
+}
+
+fn installed_direct_dependency_version(name: &str) -> Option<String> {
+    let package_json_path = Path::new("node_modules").join(name).join("package.json");
+    let content = std::fs::read_to_string(package_json_path).ok()?;
+    let package: serde_json::Value = serde_json::from_str(&content).ok()?;
+    package
+        .get("version")
+        .and_then(|value| value.as_str())
+        .map(|value| value.to_string())
 }
 
 fn serve_cli_exit(err: impl std::fmt::Display) -> ! {
