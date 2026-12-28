@@ -333,12 +333,8 @@ fn performance_now_marks_and_measures() {
             marks.length,
             empty,
             afterClear,
-            typeof Performance,
             typeof performance.toJSON().now
         ].join('|');
         "#);
-    assert_eq!(
-        output,
-        "number|true|true|true|measure|true|1|true|0|undefined|number"
-    );
+    assert_eq!(output, "number|true|true|true|measure|true|1|true|0|number");
 }

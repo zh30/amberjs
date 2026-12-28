@@ -18,8 +18,10 @@ pub mod events;
 pub mod fetch;
 pub mod form_data;
 pub mod message_channel; // v0.3.315: MessageChannel API (port-based communication)
+pub mod message_event; // Preview: MessageEvent constructor
 pub mod navigator; // WinterTC ECMA-429: navigator, userAgent
 pub mod notification; // v0.3.328: Notification API (system notifications)
+pub mod object_url; // Preview: URL.createObjectURL / revokeObjectURL
 pub mod payment_request; // v0.3.328: Payment Request API (payment processing)
 pub mod performance; // Stage 74: Performance API
 pub mod service_worker; // v0.3.324: ServiceWorker API (background tasks, push, offline)
@@ -55,6 +57,7 @@ use events::setup_events_api;
 use fetch::setup_fetch_api;
 use form_data::setup_form_data_api;
 use message_channel::setup_message_channel_api;
+use message_event::setup_message_event_api;
 use navigator::setup_navigator_api;
 use notification::setup_notification_api;
 use payment_request::setup_payment_request_api;
@@ -81,6 +84,7 @@ pub fn init_web_api(
     // 1. 基础 API（无依赖）
     setup_crypto_api(scope, context)?;
     setup_events_api(scope, context)?;
+    setup_message_event_api(scope, context);
     setup_abort_api(scope, context)?;
     setup_blob_api(scope, context)?; // Stage 74: Blob/File API
     setup_timer_api(scope, context)?;

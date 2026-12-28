@@ -403,6 +403,7 @@ pub fn setup_performance_api(
                     let duration_key = v8::String::new(scope, "duration").unwrap();
                     let duration_val = v8::Number::new(scope, e.duration);
                     obj.set(scope, duration_key.into(), duration_val.into());
+                    brand_with_constructor(scope, obj, "PerformanceEntry");
 
                     obj.into()
                 })
@@ -455,6 +456,7 @@ pub fn setup_performance_api(
                     let duration_key = v8::String::new(scope, "duration").unwrap();
                     let duration_val = v8::Number::new(scope, e.duration);
                     obj.set(scope, duration_key.into(), duration_val.into());
+                    brand_with_constructor(scope, obj, "PerformanceEntry");
 
                     obj.into()
                 })
@@ -507,6 +509,7 @@ pub fn setup_performance_api(
                     let duration_key = v8::String::new(scope, "duration").unwrap();
                     let duration_val = v8::Number::new(scope, e.duration);
                     obj.set(scope, duration_key.into(), duration_val.into());
+                    brand_with_constructor(scope, obj, "PerformanceEntry");
 
                     obj.into()
                 })
@@ -539,8 +542,13 @@ pub fn setup_performance_api(
     )
     .unwrap();
 
+    // Preview constructors. G13 still documents `performance` methods only.
+    install_illegal_constructor(scope, global, "Performance");
+    install_illegal_constructor(scope, global, "PerformanceEntry");
+
     // Create the performance object
     let perf_obj = v8::Object::new(scope);
+    brand_with_constructor(scope, perf_obj, "Performance");
 
     // Set methods
     let now_key = v8::String::new(scope, "now").unwrap();
@@ -692,8 +700,57 @@ fn entry_to_v8_object<'a>(
     let dur_key = v8::String::new(scope, "duration").unwrap();
     let dur_val = v8::Number::new(scope, entry.duration);
     obj.set(scope, dur_key.into(), dur_val.into());
+    brand_with_constructor(scope, obj, "PerformanceEntry");
 
     obj
+}
+
+fn brand_with_constructor(
+    scope: &mut v8::PinScope,
+    object: v8::Local<v8::Object>,
+    constructor_name: &str,
+) {
+    let global = scope.get_current_context().global(scope);
+    let Some(constructor) = global
+        .get(
+            scope,
+            v8::String::new(scope, constructor_name).unwrap().into(),
+        )
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    else {
+        return;
+    };
+    if let Some(prototype) = constructor
+        .get(scope, v8::String::new(scope, "prototype").unwrap().into())
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    {
+        let _ = object.set_prototype(scope, prototype.into());
+    }
+}
+
+fn install_illegal_constructor(
+    scope: &mut v8::ContextScope<v8::HandleScope>,
+    global: v8::Local<v8::Object>,
+    name: &str,
+) {
+    let class_name = name.to_string();
+    let template = v8::FunctionTemplate::new(
+        scope,
+        move |scope: &mut v8::PinScope,
+              _args: v8::FunctionCallbackArguments,
+              _rv: v8::ReturnValue| {
+            let message = v8::String::new(scope, "Illegal constructor").unwrap();
+            scope.throw_exception(v8::Exception::type_error(scope, message));
+        },
+    );
+    template.set_class_name(v8::String::new(scope, &class_name).unwrap());
+    if let Some(constructor) = template.get_function(scope) {
+        global.set(
+            scope,
+            v8::String::new(scope, name).unwrap().into(),
+            constructor.into(),
+        );
+    }
 }
 
 /// Push a freshly-recorded entry into every observing `PerformanceObserver`'s

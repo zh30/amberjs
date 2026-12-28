@@ -1019,7 +1019,56 @@ fn create_crypto_key<'a>(
     }
     crypto_key.set(scope, usages_key.into(), usages_array.into());
 
+    brand_with_constructor(scope, crypto_key, "CryptoKey");
     crypto_key
+}
+
+fn brand_with_constructor(
+    scope: &mut v8::PinScope,
+    object: v8::Local<v8::Object>,
+    constructor_name: &str,
+) {
+    let global = scope.get_current_context().global(scope);
+    let Some(constructor) = global
+        .get(
+            scope,
+            v8::String::new(scope, constructor_name).unwrap().into(),
+        )
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    else {
+        return;
+    };
+    if let Some(prototype) = constructor
+        .get(scope, v8::String::new(scope, "prototype").unwrap().into())
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    {
+        let _ = object.set_prototype(scope, prototype.into());
+    }
+}
+
+fn install_illegal_constructor(
+    scope: &mut v8::PinScope,
+    global: v8::Local<v8::Object>,
+    name: &str,
+) {
+    let class_name = name.to_string();
+    let template = v8::FunctionTemplate::new(
+        scope,
+        move |scope: &mut v8::PinScope,
+              _args: v8::FunctionCallbackArguments,
+              _rv: v8::ReturnValue| {
+            let message = v8::String::new(scope, "Illegal constructor").unwrap();
+            scope.throw_exception(v8::Exception::type_error(scope, message));
+        },
+    );
+    template.set_class_name(v8::String::new(scope, &class_name).unwrap());
+    if let Some(constructor) = template.get_function(scope) {
+        global.set(
+            scope,
+            v8::String::new(scope, name).unwrap().into(),
+            constructor.into(),
+        );
+    }
 }
 
 fn set_crypto_key_hmac_hash(
@@ -5794,6 +5843,10 @@ pub fn setup_crypto_api(
     context: &v8::Local<v8::Context>,
 ) -> Result<()> {
     let global = context.global(scope);
+    // Preview constructors so `instanceof CryptoKey` / `SubtleCrypto` work.
+    // The G14 Stable contract still treats keys as objects with the listed fields.
+    install_illegal_constructor(scope, global, "CryptoKey");
+    install_illegal_constructor(scope, global, "SubtleCrypto");
     let crypto_key: v8::Local<v8::String> = v8::String::new(scope, "crypto").unwrap();
 
     let crypto_obj: v8::Local<v8::Object> = global
@@ -5828,6 +5881,7 @@ pub fn setup_crypto_api(
     setup_crypto_random_uuid_api(scope, &crypto_obj);
 
     // Set subtle on crypto
+    brand_with_constructor(scope, subtle_obj, "SubtleCrypto");
     crypto_obj.set(scope, subtle_key.into(), subtle_obj.into());
 
     // Set crypto on global

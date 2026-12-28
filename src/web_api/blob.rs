@@ -92,6 +92,20 @@ fn blob_object_bytes(scope: &mut v8::PinScope, object: v8::Local<v8::Object>) ->
         .and_then(bytes_from_array_buffer_value)
 }
 
+/// Bytes and MIME type for a Blob or File, used by Preview `URL.createObjectURL`.
+pub(crate) fn blob_bytes_and_type(
+    scope: &mut v8::PinScope,
+    object: v8::Local<v8::Object>,
+) -> Option<(Vec<u8>, String)> {
+    let bytes = blob_object_bytes(scope, object)?;
+    let mime = object
+        .get(scope, v8::String::new(scope, "type").unwrap().into())
+        .and_then(|value| value.to_string(scope))
+        .map(|value| value.to_rust_string_lossy(scope))
+        .unwrap_or_default();
+    Some((bytes, mime))
+}
+
 fn set_blob_data_properties(scope: &mut v8::PinScope, object: v8::Local<v8::Object>, data: &[u8]) {
     let bytes_key = v8::String::new(scope, "blobBytes").unwrap();
     let bytes_buffer = array_buffer_from_bytes(scope, data);

@@ -2,7 +2,7 @@
 
 This is the user-facing contract for Stable `Event` / `EventTarget` / `CustomEvent`, the `AbortController` / `AbortSignal` surface beyond fetch, `MessageChannel` / `MessagePort`, and `BroadcastChannel`. It is derived from `src/web_api/events.rs`, `src/web_api/custom_event.rs`, `src/web_api/abort.rs`, `src/web_api/message_channel.rs`, `src/web_api/broadcast_channel.rs`, and `tests/events_channels_contract_tests.rs`. Historical `docs/STAGE_*` reports are not part of this contract.
 
-These constructors are on `globalThis` from `amber run` / `amber eval`. Fetch's use of an aborted signal is still the contract in [`FETCH_CONTRACT.md`](FETCH_CONTRACT.md). `ExtendableEvent`, service workers, and the rest of `src/web_api/` stay Preview. This is not the DOM or HTML standard, and it is not a browser document.
+These constructors are on `globalThis` from `amber run` / `amber eval`. Fetch's use of an aborted signal is still the contract in [`FETCH_CONTRACT.md`](FETCH_CONTRACT.md). The `MessageEvent` constructor is Preview and is not part of this contract. `ExtendableEvent`, service workers, and the rest of `src/web_api/` stay Preview. This is not the DOM or HTML standard, and it is not a browser document.
 
 ## `Event` and `EventTarget`
 

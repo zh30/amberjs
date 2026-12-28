@@ -83,7 +83,7 @@ Amber has no document origin.
 - Upload streaming. Request bodies are buffered.
 - `ReadableStream` piping on `response.body`.
 - Browser `opaqueredirect`.
-- `data:` URLs.
+- `data:` and `blob:` URLs. Those schemes are Preview `fetch` behavior and are not part of this Stable contract.
 
 ## Tests
 
