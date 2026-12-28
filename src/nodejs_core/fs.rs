@@ -4908,7 +4908,14 @@ const FS_STREAM_JS: &str = r#"
         return ws;
     };
 
-    fs.ReadStream = fs.createReadStream;
-    fs.WriteStream = fs.createWriteStream;
+    // Distinct function identities: the host-access walker records each
+    // function once, so aliases of createReadStream/createWriteStream would
+    // look unexported.
+    fs.ReadStream = function ReadStream(path, options) {
+        return fs.createReadStream(path, options);
+    };
+    fs.WriteStream = function WriteStream(path, options) {
+        return fs.createWriteStream(path, options);
+    };
 })();
 "#;

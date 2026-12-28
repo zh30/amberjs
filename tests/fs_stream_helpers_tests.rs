@@ -192,3 +192,18 @@ fn named_esm_create_read_stream_exists() {
         "function|function|function"
     );
 }
+
+#[test]
+#[serial]
+fn read_stream_and_write_stream_are_distinct_exports() {
+    let code = r#"
+        const fs = require('fs');
+        [
+          typeof fs.ReadStream,
+          typeof fs.WriteStream,
+          fs.ReadStream !== fs.createReadStream,
+          fs.WriteStream !== fs.createWriteStream
+        ].join('|');
+    "#;
+    assert_eq!(run(code), "function|function|true|true");
+}
