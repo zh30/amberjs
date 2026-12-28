@@ -4701,6 +4701,10 @@ pub struct MinimalRuntime {
     /// CLI `amber run` sets this; library/integration tests leave it false so
     /// `listen()` does not hang the test process.
     http_server_keep_alive: bool,
+    /// When true, a successful `execute_code` emits `process` `'beforeExit'`
+    /// and `'exit'`. CLI run/eval/compile set this for the main script only
+    /// so preloads, the REPL, and library `execute_code` do not fire them.
+    process_lifetime_events: bool,
 }
 
 impl MinimalRuntime {
@@ -4780,6 +4784,7 @@ impl MinimalRuntime {
             esm_module_cache_fingerprints: HashMap::new(),
             timer_drain_limit_ms: Self::DEFAULT_TIMER_DRAIN_LIMIT_MS,
             http_server_keep_alive: false,
+            process_lifetime_events: false,
         })
     }
 
@@ -4823,6 +4828,7 @@ impl MinimalRuntime {
             esm_module_cache_fingerprints: HashMap::new(),
             timer_drain_limit_ms: Self::DEFAULT_TIMER_DRAIN_LIMIT_MS,
             http_server_keep_alive: false,
+            process_lifetime_events: false,
         })
     }
 
@@ -4850,6 +4856,7 @@ impl MinimalRuntime {
             esm_module_cache_fingerprints: HashMap::new(),
             timer_drain_limit_ms: Self::DEFAULT_TIMER_DRAIN_LIMIT_MS,
             http_server_keep_alive: false,
+            process_lifetime_events: false,
         })
     }
 
@@ -4870,6 +4877,25 @@ impl MinimalRuntime {
 
     pub fn set_http_server_keep_alive(&mut self, keep_alive: bool) {
         self.http_server_keep_alive = keep_alive;
+    }
+
+    /// Emit Node-style `'beforeExit'` / `'exit'` at the end of the next
+    /// successful `execute_code`. Leave this off for preloads and embedders.
+    pub fn set_process_lifetime_events(&mut self, enabled: bool) {
+        self.process_lifetime_events = enabled;
+    }
+
+    /// Emit `'exit'` on a still-live isolate after a fatal script error.
+    /// `'beforeExit'` is not emitted for explicit or fatal termination.
+    pub fn emit_process_exit_event(&mut self) -> Result<()> {
+        let Some(context_global) = self.context.as_ref() else {
+            return Ok(());
+        };
+        v8::scope!(let scope, &mut self.isolate);
+        let context = v8::Local::new(scope, context_global);
+        let scope = &mut v8::ContextScope::new(scope, context);
+        crate::nodejs_core::process::emit_exit_event(scope)
+            .map_err(|message| anyhow::anyhow!(message))
     }
 
     fn configure_isolate(isolate: &mut v8::OwnedIsolate) {
@@ -9115,119 +9141,127 @@ impl MinimalRuntime {
         //
         let timer_drain_limit_ms = self.timer_drain_limit_ms;
         let http_server_keep_alive = self.http_server_keep_alive;
+        let process_lifetime_events = self.process_lifetime_events;
         let timer_drain_started_at = std::time::Instant::now();
 
-        loop {
-            // Between tasks only. v8 152.2.0 interrupt callbacks must not reenter.
-            crate::tooling::inspector::service_pending_evaluations(scope);
-
-            // A new iteration makes previously deferred setImmediate callbacks
-            // eligible again (they were deferred to skip the iteration that
-            // registered them).
-            unmark_immediate_callbacks_deferred();
-
-            // Fast path: after sync code, nextTick and microtasks may be the only
-            // pending work. Process them before deciding whether timer polling is
-            // needed; otherwise plain synchronous execution pays the timer wait.
-            execute_next_tick_callbacks(scope);
-            scope.perform_microtask_checkpoint();
-            // Resolve dynamic import() promises deferred while a module was
-            // Evaluating / mid-TLA (script-mode hosts never hit execute_esm_module).
-            Self::flush_pending_dynamic_imports(scope);
-            scope.perform_microtask_checkpoint();
-            uncaught::check_all(scope)?;
-            // Anything caught from here on escaped a callback the pumps below
-            // delivered (net, child_process, stdin, ...).
-            scope.reset();
-            crate::nodejs_core::http::pump_pending_http_requests_in_scope(scope, &context);
-            crate::nodejs_core::net::pump_pending_net_connections_in_scope(scope, &context);
-            crate::nodejs_core::net::pump_pending_socket_events_in_scope(scope, &context);
-            crate::nodejs_core::fs_watch::pump_pending_fs_watch_events_in_scope(scope, &context);
-            crate::nodejs_core::process::pump_pending_stdin_events_in_scope(scope, &context);
-            if crate::nodejs_core::child_process::pump_pending_child_process_jobs(scope) > 0 {
-                execute_next_tick_callbacks(scope);
-                scope.perform_microtask_checkpoint();
-            }
-            if crate::web_api::worker_host::WorkerHost::has_parent_messages() {
-                crate::web_api::worker_host::WorkerHost::pump_parent_messages(scope);
-                // A worker message can settle a Promise whose reaction sends the
-                // next worker request. Run it before waiting on more host work.
-                execute_next_tick_callbacks(scope);
-                scope.perform_microtask_checkpoint();
-            }
-            if crate::web_api::websocket::has_pending_websocket_work() {
-                crate::web_api::websocket::pump_websocket_events(scope);
-                execute_next_tick_callbacks(scope);
-                scope.perform_microtask_checkpoint();
-            }
-            if crate::host_io::pump(scope) > 0 {
-                execute_next_tick_callbacks(scope);
-                scope.perform_microtask_checkpoint();
-            }
-
-            uncaught::settle(scope);
-            uncaught::check_all(scope)?;
-
-            let has_initial_pending_work = {
-                let timer_manager = crate::event_loop::get_async_timer_manager();
-                let has_scheduled_timers = timer_manager.has_scheduled_timers();
-                let has_zero_delay_timers = has_scheduled_timers
-                    && crate::nodejs_core::timers::has_pending_zero_delay_timers();
-                let has_drainable_timers = crate::nodejs_core::timers::has_pending_drainable_timers(
-                    remaining_timer_drain_ms(timer_drain_started_at, timer_drain_limit_ms),
-                );
-                let has_wait_until = crate::web_api::background_sync::has_pending_wait_until()
-                    || crate::web_api::events::has_pending_wait_until();
-                let has_wait_until_timers = has_scheduled_timers && has_wait_until;
-                let has_host_io = crate::host_io::has_pending(scope)
-                    && remaining_timer_drain_ms(timer_drain_started_at, timer_drain_limit_ms) > 0;
-                has_host_io
-                    || crate::nodejs_core::timers::has_fired_timers_for_current_thread()
-                    || has_zero_delay_timers
-                    || has_drainable_timers
-                    || has_wait_until_timers
-                    || has_wait_until
-                    || has_pending_next_ticks()
-                    || has_pending_immediates()
-                    || Self::has_pending_dynamic_imports()
-                    || crate::web_api::worker_host::WorkerHost::has_active_workers()
-                    || sw_has_pending_intercepted_fetches(scope)
-                    || crate::web_api::websocket::has_pending_websocket_work()
-                    || crate::nodejs_core::child_process::has_pending_child_process_work()
-                    || crate::nodejs_core::process::has_pending_stdin_work()
-            };
-
-            if !has_initial_pending_work {
-                break;
-            }
-
-            // Wait for the background timer thread. Prefer keep-alive for any
-            // ref'd timer rather than a fixed ~1s wall-clock cap.
-            let mut iterations_without_progress = 0;
-            const MAX_WAIT_ITERATIONS: usize = 400_000; // safety valve (~2.7h at 25ms)
-
-            while iterations_without_progress < MAX_WAIT_ITERATIONS {
+        'process_lifetime: loop {
+            loop {
+                // Between tasks only. v8 152.2.0 interrupt callbacks must not reenter.
                 crate::tooling::inspector::service_pending_evaluations(scope);
-                if crate::web_api::websocket::has_pending_websocket_work()
-                    && crate::web_api::websocket::pump_websocket_events(scope)
-                {
+
+                // A new iteration makes previously deferred setImmediate callbacks
+                // eligible again (they were deferred to skip the iteration that
+                // registered them).
+                unmark_immediate_callbacks_deferred();
+
+                // Fast path: after sync code, nextTick and microtasks may be the only
+                // pending work. Process them before deciding whether timer polling is
+                // needed; otherwise plain synchronous execution pays the timer wait.
+                execute_next_tick_callbacks(scope);
+                scope.perform_microtask_checkpoint();
+                // Resolve dynamic import() promises deferred while a module was
+                // Evaluating / mid-TLA (script-mode hosts never hit execute_esm_module).
+                Self::flush_pending_dynamic_imports(scope);
+                scope.perform_microtask_checkpoint();
+                uncaught::check_all(scope)?;
+                // Anything caught from here on escaped a callback the pumps below
+                // delivered (net, child_process, stdin, ...).
+                scope.reset();
+                crate::nodejs_core::http::pump_pending_http_requests_in_scope(scope, &context);
+                crate::nodejs_core::net::pump_pending_net_connections_in_scope(scope, &context);
+                crate::nodejs_core::net::pump_pending_socket_events_in_scope(scope, &context);
+                crate::nodejs_core::fs_watch::pump_pending_fs_watch_events_in_scope(
+                    scope, &context,
+                );
+                crate::nodejs_core::process::pump_pending_stdin_events_in_scope(scope, &context);
+                if crate::nodejs_core::child_process::pump_pending_child_process_jobs(scope) > 0 {
+                    execute_next_tick_callbacks(scope);
+                    scope.perform_microtask_checkpoint();
+                }
+                if crate::web_api::worker_host::WorkerHost::has_parent_messages() {
+                    crate::web_api::worker_host::WorkerHost::pump_parent_messages(scope);
+                    // A worker message can settle a Promise whose reaction sends the
+                    // next worker request. Run it before waiting on more host work.
+                    execute_next_tick_callbacks(scope);
+                    scope.perform_microtask_checkpoint();
+                }
+                if crate::web_api::websocket::has_pending_websocket_work() {
+                    crate::web_api::websocket::pump_websocket_events(scope);
+                    execute_next_tick_callbacks(scope);
+                    scope.perform_microtask_checkpoint();
+                }
+                if crate::host_io::pump(scope) > 0 {
+                    execute_next_tick_callbacks(scope);
+                    scope.perform_microtask_checkpoint();
+                }
+
+                uncaught::settle(scope);
+                uncaught::check_all(scope)?;
+
+                let has_initial_pending_work = {
+                    let timer_manager = crate::event_loop::get_async_timer_manager();
+                    let has_scheduled_timers = timer_manager.has_scheduled_timers();
+                    let has_zero_delay_timers = has_scheduled_timers
+                        && crate::nodejs_core::timers::has_pending_zero_delay_timers();
+                    let has_drainable_timers =
+                        crate::nodejs_core::timers::has_pending_drainable_timers(
+                            remaining_timer_drain_ms(timer_drain_started_at, timer_drain_limit_ms),
+                        );
+                    let has_wait_until = crate::web_api::background_sync::has_pending_wait_until()
+                        || crate::web_api::events::has_pending_wait_until();
+                    let has_wait_until_timers = has_scheduled_timers && has_wait_until;
+                    let has_host_io = crate::host_io::has_pending(scope)
+                        && remaining_timer_drain_ms(timer_drain_started_at, timer_drain_limit_ms)
+                            > 0;
+                    has_host_io
+                        || crate::nodejs_core::timers::has_fired_timers_for_current_thread()
+                        || has_zero_delay_timers
+                        || has_drainable_timers
+                        || has_wait_until_timers
+                        || has_wait_until
+                        || has_pending_next_ticks()
+                        || has_pending_immediates()
+                        || Self::has_pending_dynamic_imports()
+                        || crate::web_api::worker_host::WorkerHost::has_active_workers()
+                        || sw_has_pending_intercepted_fetches(scope)
+                        || crate::web_api::websocket::has_pending_websocket_work()
+                        || crate::nodejs_core::child_process::has_pending_child_process_work()
+                        || crate::nodejs_core::process::has_pending_stdin_work()
+                };
+
+                if !has_initial_pending_work {
                     break;
                 }
-                let timer_manager = crate::event_loop::get_async_timer_manager();
-                let has_fired = crate::nodejs_core::timers::has_fired_timers_for_current_thread();
-                let has_scheduled = timer_manager.has_scheduled_timers();
-                let has_zero_delay_timers =
-                    has_scheduled && crate::nodejs_core::timers::has_pending_zero_delay_timers();
-                let has_drainable_timers = crate::nodejs_core::timers::has_pending_drainable_timers(
-                    remaining_timer_drain_ms(timer_drain_started_at, timer_drain_limit_ms),
-                ) || (timer_drain_limit_ms == u64::MAX
-                    && crate::nodejs_core::timers::has_pending_refed_timers());
-                let has_wait_until = crate::web_api::background_sync::has_pending_wait_until()
-                    || crate::web_api::events::has_pending_wait_until();
-                let has_wait_until_timers = has_scheduled && has_wait_until;
-                let has_next_ticks = has_pending_next_ticks();
 
-                if has_fired
+                // Wait for the background timer thread. Prefer keep-alive for any
+                // ref'd timer rather than a fixed ~1s wall-clock cap.
+                let mut iterations_without_progress = 0;
+                const MAX_WAIT_ITERATIONS: usize = 400_000; // safety valve (~2.7h at 25ms)
+
+                while iterations_without_progress < MAX_WAIT_ITERATIONS {
+                    crate::tooling::inspector::service_pending_evaluations(scope);
+                    if crate::web_api::websocket::has_pending_websocket_work()
+                        && crate::web_api::websocket::pump_websocket_events(scope)
+                    {
+                        break;
+                    }
+                    let timer_manager = crate::event_loop::get_async_timer_manager();
+                    let has_fired =
+                        crate::nodejs_core::timers::has_fired_timers_for_current_thread();
+                    let has_scheduled = timer_manager.has_scheduled_timers();
+                    let has_zero_delay_timers = has_scheduled
+                        && crate::nodejs_core::timers::has_pending_zero_delay_timers();
+                    let has_drainable_timers =
+                        crate::nodejs_core::timers::has_pending_drainable_timers(
+                            remaining_timer_drain_ms(timer_drain_started_at, timer_drain_limit_ms),
+                        ) || (timer_drain_limit_ms == u64::MAX
+                            && crate::nodejs_core::timers::has_pending_refed_timers());
+                    let has_wait_until = crate::web_api::background_sync::has_pending_wait_until()
+                        || crate::web_api::events::has_pending_wait_until();
+                    let has_wait_until_timers = has_scheduled && has_wait_until;
+                    let has_next_ticks = has_pending_next_ticks();
+
+                    if has_fired
                     || has_zero_delay_timers
                     || has_next_ticks
                     || has_pending_immediates()
@@ -9238,356 +9272,393 @@ impl MinimalRuntime {
                         scope, &context,
                     ) > 0
                     || crate::nodejs_core::child_process::pump_pending_child_process_jobs(scope) > 0
-                {
-                    break;
-                }
-
-                if crate::host_io::has_pending(scope) {
-                    // One wait per turn. The outer loop pumps the servers that
-                    // may have to answer the request.
-                    wait_for_host_io();
-                    break;
-                }
-
-                if crate::web_api::worker_host::WorkerHost::has_active_workers()
-                    || crate::nodejs_core::child_process::has_pending_child_process_work()
-                    || sw_has_pending_intercepted_fetches(scope)
-                {
-                    timer_manager.wait_timeout(std::time::Duration::from_millis(10));
-                    // Do not starve timers (e.g. unregister setTimeout(0) /
-                    // test safety setTimeout) or WorkerHost/child completions
-                    // while a ref'd worker / SW intercept is in flight.
-                    // Re-check zero-delay timers after the wait — otherwise
-                    // SW unregister teardown can starve and `amber run` hangs
-                    // until the CI 15s child kill.
-                    let has_zero_delay_after_wait = {
-                        let scheduled = timer_manager.has_scheduled_timers();
-                        scheduled && crate::nodejs_core::timers::has_pending_zero_delay_timers()
-                    };
-                    if crate::nodejs_core::timers::has_fired_timers_for_current_thread()
-                        || has_zero_delay_after_wait
-                        || has_pending_next_ticks()
-                        || has_pending_immediates()
-                        || crate::web_api::worker_host::WorkerHost::has_parent_messages()
-                        || crate::nodejs_core::child_process::pump_pending_child_process_jobs(scope)
-                            > 0
                     {
                         break;
                     }
-                    iterations_without_progress += 1;
-                    continue;
-                }
 
-                if has_drainable_timers || has_wait_until_timers || has_wait_until {
-                    let remaining_ms =
-                        remaining_timer_drain_ms(timer_drain_started_at, timer_drain_limit_ms)
-                            .min(25)
-                            .max(1);
-                    timer_manager.wait_timeout(std::time::Duration::from_millis(remaining_ms));
-                    iterations_without_progress += 1;
-                    continue;
-                }
+                    if crate::host_io::has_pending(scope) {
+                        // One wait per turn. The outer loop pumps the servers that
+                        // may have to answer the request.
+                        wait_for_host_io();
+                        break;
+                    }
 
-                // Unref'd / non-drainable scheduled timers must not keep the loop.
-                if crate::web_api::websocket::has_pending_websocket_work() {
+                    if crate::web_api::worker_host::WorkerHost::has_active_workers()
+                        || crate::nodejs_core::child_process::has_pending_child_process_work()
+                        || sw_has_pending_intercepted_fetches(scope)
+                    {
+                        timer_manager.wait_timeout(std::time::Duration::from_millis(10));
+                        // Do not starve timers (e.g. unregister setTimeout(0) /
+                        // test safety setTimeout) or WorkerHost/child completions
+                        // while a ref'd worker / SW intercept is in flight.
+                        // Re-check zero-delay timers after the wait — otherwise
+                        // SW unregister teardown can starve and `amber run` hangs
+                        // until the CI 15s child kill.
+                        let has_zero_delay_after_wait = {
+                            let scheduled = timer_manager.has_scheduled_timers();
+                            scheduled && crate::nodejs_core::timers::has_pending_zero_delay_timers()
+                        };
+                        if crate::nodejs_core::timers::has_fired_timers_for_current_thread()
+                            || has_zero_delay_after_wait
+                            || has_pending_next_ticks()
+                            || has_pending_immediates()
+                            || crate::web_api::worker_host::WorkerHost::has_parent_messages()
+                            || crate::nodejs_core::child_process::pump_pending_child_process_jobs(
+                                scope,
+                            ) > 0
+                        {
+                            break;
+                        }
+                        iterations_without_progress += 1;
+                        continue;
+                    }
+
+                    if has_drainable_timers || has_wait_until_timers || has_wait_until {
+                        let remaining_ms =
+                            remaining_timer_drain_ms(timer_drain_started_at, timer_drain_limit_ms)
+                                .min(25)
+                                .max(1);
+                        timer_manager.wait_timeout(std::time::Duration::from_millis(remaining_ms));
+                        iterations_without_progress += 1;
+                        continue;
+                    }
+
+                    // Unref'd / non-drainable scheduled timers must not keep the loop.
+                    if crate::web_api::websocket::has_pending_websocket_work() {
+                        timer_manager.wait_timeout(std::time::Duration::from_millis(10));
+                        iterations_without_progress += 1;
+                        continue;
+                    }
+
+                    if has_scheduled {
+                        break;
+                    }
+
                     timer_manager.wait_timeout(std::time::Duration::from_millis(10));
                     iterations_without_progress += 1;
-                    continue;
                 }
 
-                if has_scheduled {
-                    break;
-                }
-
-                timer_manager.wait_timeout(std::time::Duration::from_millis(10));
-                iterations_without_progress += 1;
-            }
-
-            uncaught::settle(scope);
-            uncaught::check_all(scope)?;
-
-            // v0.3.261: Only yield if no immediate work has arrived, avoiding unnecessary 5ms delay
-            let has_immediate_work = {
-                crate::nodejs_core::timers::has_fired_timers_for_current_thread()
-                    || has_pending_next_ticks()
-                    || has_pending_immediates()
-            };
-            if !has_immediate_work {
-                std::thread::yield_now();
-            }
-
-            // v0.3.261: Execute nextTick callbacks FIRST (before timers and microtasks)
-            // This ensures nextTick has highest priority after sync code completes
-            execute_next_tick_callbacks(scope);
-
-            // Process microtasks (Promises, queueMicrotask callbacks)
-            // nextTick callbacks were already executed, now process Promises
-            scope.perform_microtask_checkpoint();
-            Self::flush_pending_dynamic_imports(scope);
-            scope.perform_microtask_checkpoint();
-            uncaught::check_all(scope)?;
-            scope.reset();
-
-            // Deliver async child_process callbacks completed on host threads.
-            if crate::nodejs_core::child_process::pump_pending_child_process_jobs(scope) > 0 {
-                execute_next_tick_callbacks(scope);
-                scope.perform_microtask_checkpoint();
-            }
-
-            // Pump WorkerHost before fired timers when SW work may be in flight.
-            // Otherwise a safety setTimeout → unregister can rejectAllPendingFetches
-            // or clear active/controller before an already-queued fetchResponse/
-            // fetchPass/reply is delivered (empty active.state contract flake).
-            if sw_has_pending_intercepted_fetches(scope)
-                || crate::web_api::worker_host::WorkerHost::has_parent_messages()
-                || crate::web_api::worker_host::WorkerHost::has_active_workers()
-            {
-                crate::web_api::worker_host::WorkerHost::pump_parent_messages(scope);
-                execute_next_tick_callbacks(scope);
-                scope.perform_microtask_checkpoint();
-            }
-
-            // Execute all currently fired timers (setTimeout/setInterval with delay > 0)
-            execute_fired_timers(scope);
-            crate::web_api::worker_host::WorkerHost::pump_parent_messages(scope);
-
-            // Timer callbacks may have queued nextTick callbacks; those have
-            // higher priority than the check phase (setImmediate) below.
-            execute_next_tick_callbacks(scope);
-
-            // v0.3.339: Process microtasks after timer execution
-            // Timer callbacks may resolve Promises (e.g., setTimeout callbacks that call resolve())
-            // These Promises need to be processed before continuing
-            scope.perform_microtask_checkpoint();
-
-            // Check phase: run setImmediate callbacks every iteration, not only
-            // after the loop. Otherwise a pending immediate would be stuck behind
-            // a later timer (e.g. a 50ms timeout), which violates Node semantics.
-            // Callbacks registered during this phase are deferred to the next
-            // iteration via mark_immediate_callbacks_deferred.
-            execute_immediate_callbacks(scope);
-            mark_immediate_callbacks_deferred();
-
-            // Immediate callbacks may also queue nextTicks; drain them before
-            // the loop evaluates whether work remains.
-            execute_next_tick_callbacks(scope);
-            scope.perform_microtask_checkpoint();
-            uncaught::settle(scope);
-            uncaught::check_all(scope)?;
-
-            // The check phase above runs setImmediate callbacks inside the loop,
-            // so a pending immediate is never stuck behind a later timer.
-
-            // v0.3.261: Check if there are still pending nextTicks in the queue
-            // (could be added during callback execution)
-            let has_pending_next_ticks_now = has_pending_next_ticks();
-
-            // Check if new timers fired during callback execution
-            let has_new_timers =
-                { crate::nodejs_core::timers::has_fired_timers_for_current_thread() };
-
-            // v0.3.261: Continue if there are pending nextTicks or fired timers
-            // Note: setImmediate callbacks are executed AFTER the loop (outside the wait condition)
-            // We only wait inside the loop for nextTicks and timers with valid metadata
-            // v0.3.270: With MicrotasksPolicy::Explicit, run microtasks before breaking
-            // v0.3.339: Only break if there's truly no work left. Check actual state:
-            // - No pending nextTicks
-            // - No newly fired timers
-            // - No scheduled timers waiting to fire
-            // - No pending work from wait loop or microtasks
-            let has_scheduled_timers = {
-                let timer_manager = crate::event_loop::get_async_timer_manager();
-                let has_scheduled_timers = timer_manager.has_scheduled_timers();
-                (has_scheduled_timers
-                    && (crate::nodejs_core::timers::has_pending_zero_delay_timers()
-                        || crate::web_api::background_sync::has_pending_wait_until()
-                        || crate::web_api::events::has_pending_wait_until()))
-                    || crate::nodejs_core::timers::has_pending_drainable_timers(
-                        remaining_timer_drain_ms(timer_drain_started_at, timer_drain_limit_ms),
-                    )
-            };
-            let has_active_workers = crate::web_api::worker_host::WorkerHost::has_active_workers();
-            let has_pending_child =
-                crate::nodejs_core::child_process::has_pending_child_process_work();
-            // v0.3.339: Don't include has_pending_work in break condition since it's a stored value
-            // that may be stale. Instead, check the actual state of timers and nextTicks.
-            let has_pending_sw_fetches = sw_has_pending_intercepted_fetches(scope);
-            let has_pending_host_io = crate::host_io::has_pending(scope)
-                && remaining_timer_drain_ms(timer_drain_started_at, timer_drain_limit_ms) > 0;
-            if !has_pending_next_ticks_now
-                && !has_new_timers
-                && !has_scheduled_timers
-                && !has_pending_immediates()
-                && !has_active_workers
-                && !has_pending_sw_fetches
-                && !has_pending_host_io
-                && !crate::web_api::websocket::has_pending_websocket_work()
-                && !has_pending_child
-                && !crate::nodejs_core::process::has_pending_stdin_work()
-                && !Self::has_pending_dynamic_imports()
-            {
-                // Run any remaining microtasks before exiting
-                scope.perform_microtask_checkpoint();
-                Self::flush_pending_dynamic_imports(scope);
-                break;
-            }
-
-            // v0.3.261: If there are fired timers, check if any are valid
-            // Timer IDs now include epoch offset, so stale timers have different IDs
-            if has_new_timers {
-                let fired_timers =
-                    crate::nodejs_core::timers::poll_fired_timers_for_current_thread();
-
-                // Execute only valid timer callbacks (check if callback exists)
-                for timer_id in fired_timers {
-                    let _ = crate::nodejs_core::timers::execute_timer_callback(scope, timer_id);
-                }
-
-                // v0.3.339: Process microtasks after timer execution
-                // This handles Promises resolved by timer callbacks
-                scope.perform_microtask_checkpoint();
-            }
-        }
-
-        // Final cleanup: drain remaining work until every queue is empty.
-        // Leftover immediate callbacks hold V8 Global handles tied to this
-        // execution; leaving them queued would leak them into the next
-        // execute_code call (or past isolate disposal in tests).
-        loop {
-            execute_next_tick_callbacks(scope);
-            scope.perform_microtask_checkpoint();
-            unmark_immediate_callbacks_deferred();
-            execute_immediate_callbacks(scope);
-            mark_immediate_callbacks_deferred();
-            if !has_pending_next_ticks() && !has_pending_immediates() {
-                break;
-            }
-        }
-        uncaught::check_all(scope)?;
-
-        // CLI `amber run` keeps the process alive while HTTP servers listen.
-        // Tests leave `http_server_keep_alive` false so listen() returns.
-        if http_server_keep_alive {
-            crate::nodejs_core::http::register_http_dispatch_thread(std::thread::current());
-            // Post-startup compilation memory compaction (purge require/AST leftovers before load)
-            scope.low_memory_notification();
-            #[cfg(target_os = "macos")]
-            unsafe {
-                extern "C" {
-                    fn malloc_zone_pressure_relief(
-                        zone: *mut std::ffi::c_void,
-                        goal: usize,
-                    ) -> usize;
-                    fn malloc_default_zone() -> *mut std::ffi::c_void;
-                }
-                let zone = malloc_default_zone();
-                if !zone.is_null() {
-                    malloc_zone_pressure_relief(zone, 0);
-                }
-            }
-            let mut last_trim_time = std::time::Instant::now();
-            loop {
-                crate::tooling::inspector::service_pending_evaluations(scope);
-                let (pumped, websocket_events) = {
-                    let p = crate::nodejs_core::http::pump_pending_http_requests_in_scope(
-                        scope, &context,
-                    );
-                    let net_p = crate::nodejs_core::net::pump_pending_net_connections_in_scope(
-                        scope, &context,
-                    );
-                    let sock_p = crate::nodejs_core::net::pump_pending_socket_events_in_scope(
-                        scope, &context,
-                    );
-                    let fs_watch_p =
-                        crate::nodejs_core::fs_watch::pump_pending_fs_watch_events_in_scope(
-                            scope, &context,
-                        );
-                    let stdin_p = crate::nodejs_core::process::pump_pending_stdin_events_in_scope(
-                        scope, &context,
-                    );
-                    let websocket_events = crate::web_api::websocket::pump_websocket_events(scope);
-                    let host_io_p = crate::host_io::pump(scope);
-                    execute_next_tick_callbacks(scope);
-                    scope.perform_microtask_checkpoint();
-                    execute_fired_timers(scope);
-                    unmark_immediate_callbacks_deferred();
-                    execute_immediate_callbacks(scope);
-                    mark_immediate_callbacks_deferred();
-                    execute_next_tick_callbacks(scope);
-                    scope.perform_microtask_checkpoint();
-                    (
-                        p + net_p + sock_p + fs_watch_p + stdin_p + host_io_p,
-                        websocket_events,
-                    )
-                };
                 uncaught::settle(scope);
                 uncaught::check_all(scope)?;
 
-                let listening = crate::nodejs_core::http::has_listening_http_servers()
-                    || crate::nodejs_core::net::has_listening_net_servers()
-                    || crate::nodejs_core::fs_watch::has_active_fs_watchers();
-                let pending_req = crate::nodejs_core::http::has_pending_http_requests();
-                let pending_async = crate::nodejs_core::http::has_pending_async_http_responses();
-                let pending_net = crate::nodejs_core::net::has_pending_net_connections();
-                let active_clients = crate::nodejs_core::net::has_active_net_client_sockets();
-                let pending_sock = crate::nodejs_core::net::has_pending_socket_events();
-                let pending_fs_watch = crate::nodejs_core::fs_watch::has_pending_fs_watch_events();
-                if !listening
-                    && !pending_req
-                    && !pending_async
-                    && !pending_net
-                    && !active_clients
-                    && !pending_sock
-                    && !pending_fs_watch
-                    && !has_pending_next_ticks()
-                    && !has_pending_immediates()
-                    && !crate::web_api::websocket::has_pending_websocket_work()
-                    && !crate::nodejs_core::process::has_pending_stdin_work()
-                    && !crate::host_io::has_pending(scope)
+                // v0.3.261: Only yield if no immediate work has arrived, avoiding unnecessary 5ms delay
+                let has_immediate_work = {
+                    crate::nodejs_core::timers::has_fired_timers_for_current_thread()
+                        || has_pending_next_ticks()
+                        || has_pending_immediates()
+                };
+                if !has_immediate_work {
+                    std::thread::yield_now();
+                }
+
+                // v0.3.261: Execute nextTick callbacks FIRST (before timers and microtasks)
+                // This ensures nextTick has highest priority after sync code completes
+                execute_next_tick_callbacks(scope);
+
+                // Process microtasks (Promises, queueMicrotask callbacks)
+                // nextTick callbacks were already executed, now process Promises
+                scope.perform_microtask_checkpoint();
+                Self::flush_pending_dynamic_imports(scope);
+                scope.perform_microtask_checkpoint();
+                uncaught::check_all(scope)?;
+                scope.reset();
+
+                // Deliver async child_process callbacks completed on host threads.
+                if crate::nodejs_core::child_process::pump_pending_child_process_jobs(scope) > 0 {
+                    execute_next_tick_callbacks(scope);
+                    scope.perform_microtask_checkpoint();
+                }
+
+                // Pump WorkerHost before fired timers when SW work may be in flight.
+                // Otherwise a safety setTimeout → unregister can rejectAllPendingFetches
+                // or clear active/controller before an already-queued fetchResponse/
+                // fetchPass/reply is delivered (empty active.state contract flake).
+                if sw_has_pending_intercepted_fetches(scope)
+                    || crate::web_api::worker_host::WorkerHost::has_parent_messages()
+                    || crate::web_api::worker_host::WorkerHost::has_active_workers()
                 {
+                    crate::web_api::worker_host::WorkerHost::pump_parent_messages(scope);
+                    execute_next_tick_callbacks(scope);
+                    scope.perform_microtask_checkpoint();
+                }
+
+                // Execute all currently fired timers (setTimeout/setInterval with delay > 0)
+                execute_fired_timers(scope);
+                crate::web_api::worker_host::WorkerHost::pump_parent_messages(scope);
+
+                // Timer callbacks may have queued nextTick callbacks; those have
+                // higher priority than the check phase (setImmediate) below.
+                execute_next_tick_callbacks(scope);
+
+                // v0.3.339: Process microtasks after timer execution
+                // Timer callbacks may resolve Promises (e.g., setTimeout callbacks that call resolve())
+                // These Promises need to be processed before continuing
+                scope.perform_microtask_checkpoint();
+
+                // Check phase: run setImmediate callbacks every iteration, not only
+                // after the loop. Otherwise a pending immediate would be stuck behind
+                // a later timer (e.g. a 50ms timeout), which violates Node semantics.
+                // Callbacks registered during this phase are deferred to the next
+                // iteration via mark_immediate_callbacks_deferred.
+                execute_immediate_callbacks(scope);
+                mark_immediate_callbacks_deferred();
+
+                // Immediate callbacks may also queue nextTicks; drain them before
+                // the loop evaluates whether work remains.
+                execute_next_tick_callbacks(scope);
+                scope.perform_microtask_checkpoint();
+                uncaught::settle(scope);
+                uncaught::check_all(scope)?;
+
+                // The check phase above runs setImmediate callbacks inside the loop,
+                // so a pending immediate is never stuck behind a later timer.
+
+                // v0.3.261: Check if there are still pending nextTicks in the queue
+                // (could be added during callback execution)
+                let has_pending_next_ticks_now = has_pending_next_ticks();
+
+                // Check if new timers fired during callback execution
+                let has_new_timers =
+                    { crate::nodejs_core::timers::has_fired_timers_for_current_thread() };
+
+                // v0.3.261: Continue if there are pending nextTicks or fired timers
+                // Note: setImmediate callbacks are executed AFTER the loop (outside the wait condition)
+                // We only wait inside the loop for nextTicks and timers with valid metadata
+                // v0.3.270: With MicrotasksPolicy::Explicit, run microtasks before breaking
+                // v0.3.339: Only break if there's truly no work left. Check actual state:
+                // - No pending nextTicks
+                // - No newly fired timers
+                // - No scheduled timers waiting to fire
+                // - No pending work from wait loop or microtasks
+                let has_scheduled_timers = {
+                    let timer_manager = crate::event_loop::get_async_timer_manager();
+                    let has_scheduled_timers = timer_manager.has_scheduled_timers();
+                    (has_scheduled_timers
+                        && (crate::nodejs_core::timers::has_pending_zero_delay_timers()
+                            || crate::web_api::background_sync::has_pending_wait_until()
+                            || crate::web_api::events::has_pending_wait_until()))
+                        || crate::nodejs_core::timers::has_pending_drainable_timers(
+                            remaining_timer_drain_ms(timer_drain_started_at, timer_drain_limit_ms),
+                        )
+                };
+                let has_active_workers =
+                    crate::web_api::worker_host::WorkerHost::has_active_workers();
+                let has_pending_child =
+                    crate::nodejs_core::child_process::has_pending_child_process_work();
+                // v0.3.339: Don't include has_pending_work in break condition since it's a stored value
+                // that may be stale. Instead, check the actual state of timers and nextTicks.
+                let has_pending_sw_fetches = sw_has_pending_intercepted_fetches(scope);
+                let has_pending_host_io = crate::host_io::has_pending(scope)
+                    && remaining_timer_drain_ms(timer_drain_started_at, timer_drain_limit_ms) > 0;
+                if !has_pending_next_ticks_now
+                    && !has_new_timers
+                    && !has_scheduled_timers
+                    && !has_pending_immediates()
+                    && !has_active_workers
+                    && !has_pending_sw_fetches
+                    && !has_pending_host_io
+                    && !crate::web_api::websocket::has_pending_websocket_work()
+                    && !has_pending_child
+                    && !crate::nodejs_core::process::has_pending_stdin_work()
+                    && !Self::has_pending_dynamic_imports()
+                {
+                    // Run any remaining microtasks before exiting
+                    scope.perform_microtask_checkpoint();
+                    Self::flush_pending_dynamic_imports(scope);
                     break;
                 }
-                if pumped > 0
-                    || pending_req
-                    || pending_async
-                    || pending_net
-                    || active_clients
-                    || pending_sock
-                    || pending_fs_watch
-                    || websocket_events
-                {
-                    // Active traffic: keep pumping without delay while there is work
-                    continue;
-                } else {
-                    // One compaction per 30s of quiet idle. The old gate (50×1 ms
-                    // ticks, then every 250 ms, three low_memory_notification
-                    // calls, plus malloc_trim) ran inside the 1 ms park and
-                    // accounted for hundreds of madvise calls per 3 s sample.
-                    if last_trim_time.elapsed() >= std::time::Duration::from_secs(30) {
-                        scope.low_memory_notification();
-                        #[cfg(target_os = "macos")]
-                        unsafe {
-                            extern "C" {
-                                fn malloc_zone_pressure_relief(
-                                    zone: *mut std::ffi::c_void,
-                                    goal: usize,
-                                ) -> usize;
-                                fn malloc_default_zone() -> *mut std::ffi::c_void;
-                            }
-                            let zone = malloc_default_zone();
-                            if !zone.is_null() {
-                                malloc_zone_pressure_relief(zone, 0);
-                            }
-                        }
-                        #[cfg(target_os = "linux")]
-                        unsafe {
-                            libc::malloc_trim(0);
-                        }
-                        last_trim_time = std::time::Instant::now();
+
+                // v0.3.261: If there are fired timers, check if any are valid
+                // Timer IDs now include epoch offset, so stale timers have different IDs
+                if has_new_timers {
+                    let fired_timers =
+                        crate::nodejs_core::timers::poll_fired_timers_for_current_thread();
+
+                    // Execute only valid timer callbacks (check if callback exists)
+                    for timer_id in fired_timers {
+                        let _ = crate::nodejs_core::timers::execute_timer_callback(scope, timer_id);
                     }
-                    std::thread::park_timeout(http_keepalive_idle_park());
+
+                    // v0.3.339: Process microtasks after timer execution
+                    // This handles Promises resolved by timer callbacks
+                    scope.perform_microtask_checkpoint();
                 }
             }
+
+            // Final cleanup: drain remaining work until every queue is empty.
+            // Leftover immediate callbacks hold V8 Global handles tied to this
+            // execution; leaving them queued would leak them into the next
+            // execute_code call (or past isolate disposal in tests).
+            loop {
+                execute_next_tick_callbacks(scope);
+                scope.perform_microtask_checkpoint();
+                unmark_immediate_callbacks_deferred();
+                execute_immediate_callbacks(scope);
+                mark_immediate_callbacks_deferred();
+                if !has_pending_next_ticks() && !has_pending_immediates() {
+                    break;
+                }
+            }
+            uncaught::check_all(scope)?;
+
+            // CLI `amber run` keeps the process alive while HTTP servers listen.
+            // Tests leave `http_server_keep_alive` false so listen() returns.
+            if http_server_keep_alive {
+                crate::nodejs_core::http::register_http_dispatch_thread(std::thread::current());
+                // Post-startup compilation memory compaction (purge require/AST leftovers before load)
+                scope.low_memory_notification();
+                #[cfg(target_os = "macos")]
+                unsafe {
+                    extern "C" {
+                        fn malloc_zone_pressure_relief(
+                            zone: *mut std::ffi::c_void,
+                            goal: usize,
+                        ) -> usize;
+                        fn malloc_default_zone() -> *mut std::ffi::c_void;
+                    }
+                    let zone = malloc_default_zone();
+                    if !zone.is_null() {
+                        malloc_zone_pressure_relief(zone, 0);
+                    }
+                }
+                let mut last_trim_time = std::time::Instant::now();
+                loop {
+                    crate::tooling::inspector::service_pending_evaluations(scope);
+                    let (pumped, websocket_events) = {
+                        let p = crate::nodejs_core::http::pump_pending_http_requests_in_scope(
+                            scope, &context,
+                        );
+                        let net_p = crate::nodejs_core::net::pump_pending_net_connections_in_scope(
+                            scope, &context,
+                        );
+                        let sock_p = crate::nodejs_core::net::pump_pending_socket_events_in_scope(
+                            scope, &context,
+                        );
+                        let fs_watch_p =
+                            crate::nodejs_core::fs_watch::pump_pending_fs_watch_events_in_scope(
+                                scope, &context,
+                            );
+                        let stdin_p =
+                            crate::nodejs_core::process::pump_pending_stdin_events_in_scope(
+                                scope, &context,
+                            );
+                        let websocket_events =
+                            crate::web_api::websocket::pump_websocket_events(scope);
+                        let host_io_p = crate::host_io::pump(scope);
+                        execute_next_tick_callbacks(scope);
+                        scope.perform_microtask_checkpoint();
+                        execute_fired_timers(scope);
+                        unmark_immediate_callbacks_deferred();
+                        execute_immediate_callbacks(scope);
+                        mark_immediate_callbacks_deferred();
+                        execute_next_tick_callbacks(scope);
+                        scope.perform_microtask_checkpoint();
+                        (
+                            p + net_p + sock_p + fs_watch_p + stdin_p + host_io_p,
+                            websocket_events,
+                        )
+                    };
+                    uncaught::settle(scope);
+                    uncaught::check_all(scope)?;
+
+                    let listening = crate::nodejs_core::http::has_listening_http_servers()
+                        || crate::nodejs_core::net::has_listening_net_servers()
+                        || crate::nodejs_core::fs_watch::has_active_fs_watchers();
+                    let pending_req = crate::nodejs_core::http::has_pending_http_requests();
+                    let pending_async =
+                        crate::nodejs_core::http::has_pending_async_http_responses();
+                    let pending_net = crate::nodejs_core::net::has_pending_net_connections();
+                    let active_clients = crate::nodejs_core::net::has_active_net_client_sockets();
+                    let pending_sock = crate::nodejs_core::net::has_pending_socket_events();
+                    let pending_fs_watch =
+                        crate::nodejs_core::fs_watch::has_pending_fs_watch_events();
+                    if !listening
+                        && !pending_req
+                        && !pending_async
+                        && !pending_net
+                        && !active_clients
+                        && !pending_sock
+                        && !pending_fs_watch
+                        && !has_pending_next_ticks()
+                        && !has_pending_immediates()
+                        && !crate::web_api::websocket::has_pending_websocket_work()
+                        && !crate::nodejs_core::process::has_pending_stdin_work()
+                        && !crate::host_io::has_pending(scope)
+                    {
+                        break;
+                    }
+                    if pumped > 0
+                        || pending_req
+                        || pending_async
+                        || pending_net
+                        || active_clients
+                        || pending_sock
+                        || pending_fs_watch
+                        || websocket_events
+                    {
+                        // Active traffic: keep pumping without delay while there is work
+                        continue;
+                    } else {
+                        // One compaction per 30s of quiet idle. The old gate (50×1 ms
+                        // ticks, then every 250 ms, three low_memory_notification
+                        // calls, plus malloc_trim) ran inside the 1 ms park and
+                        // accounted for hundreds of madvise calls per 3 s sample.
+                        if last_trim_time.elapsed() >= std::time::Duration::from_secs(30) {
+                            scope.low_memory_notification();
+                            #[cfg(target_os = "macos")]
+                            unsafe {
+                                extern "C" {
+                                    fn malloc_zone_pressure_relief(
+                                        zone: *mut std::ffi::c_void,
+                                        goal: usize,
+                                    ) -> usize;
+                                    fn malloc_default_zone() -> *mut std::ffi::c_void;
+                                }
+                                let zone = malloc_default_zone();
+                                if !zone.is_null() {
+                                    malloc_zone_pressure_relief(zone, 0);
+                                }
+                            }
+                            #[cfg(target_os = "linux")]
+                            unsafe {
+                                libc::malloc_trim(0);
+                            }
+                            last_trim_time = std::time::Instant::now();
+                        }
+                        std::thread::park_timeout(http_keepalive_idle_park());
+                    }
+                }
+            }
+
+            if process_lifetime_events && !crate::nodejs_core::process::process_exit_requested() {
+                if let Err(message) = crate::nodejs_core::process::emit_before_exit_event(scope) {
+                    crate::nodejs_core::process::set_exit_code(1);
+                    let _ = crate::nodejs_core::process::emit_exit_event(scope);
+                    return Err(anyhow::anyhow!("{message}"));
+                }
+                execute_next_tick_callbacks(scope);
+                scope.perform_microtask_checkpoint();
+                Self::flush_pending_dynamic_imports(scope);
+                scope.perform_microtask_checkpoint();
+                uncaught::settle(scope);
+                uncaught::check_all(scope)?;
+                if Self::lifetime_has_pending_work(
+                    scope,
+                    timer_drain_started_at,
+                    timer_drain_limit_ms,
+                    http_server_keep_alive,
+                ) {
+                    continue 'process_lifetime;
+                }
+                if let Err(message) = crate::nodejs_core::process::emit_exit_event(scope) {
+                    return Err(anyhow::anyhow!("{message}"));
+                }
+                if crate::nodejs_core::process::process_exit_requested() {
+                    std::process::exit(crate::nodejs_core::process::get_exit_code());
+                }
+            }
+
+            break 'process_lifetime;
         }
 
         // Return the original script completion value. Do not recompile or rerun
@@ -9595,6 +9666,39 @@ impl MinimalRuntime {
         crate::web_api::background_sync::reset_pending_wait_until();
         let result_str = value_to_string_after_microtasks(scope, result)?;
         Ok(result_str)
+    }
+
+    fn lifetime_has_pending_work(
+        scope: &mut v8::PinScope,
+        timer_drain_started_at: std::time::Instant,
+        timer_drain_limit_ms: u64,
+        http_server_keep_alive: bool,
+    ) -> bool {
+        let remaining_ms = remaining_timer_drain_ms(timer_drain_started_at, timer_drain_limit_ms);
+        let timer_manager = crate::event_loop::get_async_timer_manager();
+        let has_scheduled_timers = timer_manager.has_scheduled_timers();
+        has_pending_next_ticks()
+            || has_pending_immediates()
+            || crate::nodejs_core::timers::has_fired_timers_for_current_thread()
+            || (has_scheduled_timers && crate::nodejs_core::timers::has_pending_zero_delay_timers())
+            || crate::nodejs_core::timers::has_pending_drainable_timers(remaining_ms)
+            || (timer_drain_limit_ms == u64::MAX
+                && crate::nodejs_core::timers::has_pending_refed_timers())
+            || crate::web_api::background_sync::has_pending_wait_until()
+            || crate::web_api::events::has_pending_wait_until()
+            || Self::has_pending_dynamic_imports()
+            || crate::web_api::worker_host::WorkerHost::has_active_workers()
+            || sw_has_pending_intercepted_fetches(scope)
+            || crate::web_api::websocket::has_pending_websocket_work()
+            || crate::nodejs_core::child_process::has_pending_child_process_work()
+            || crate::nodejs_core::process::has_pending_stdin_work()
+            || crate::host_io::has_pending(scope)
+            || crate::nodejs_core::http::has_pending_http_requests()
+            || crate::nodejs_core::net::has_pending_net_connections()
+            || (http_server_keep_alive
+                && (crate::nodejs_core::http::has_listening_http_servers()
+                    || crate::nodejs_core::net::has_listening_net_servers()
+                    || crate::nodejs_core::fs_watch::has_active_fs_watchers()))
     }
 
     fn publish_tool_exports<'scope>(

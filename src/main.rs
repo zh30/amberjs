@@ -732,9 +732,11 @@ fn finalize_agent_os_sandbox(options: &PermissionCliOptions, file: &Path) -> Res
     finalize_os_sandbox(options, &refs)
 }
 
-/// Print a failed script run and exit 1. An uncaught exception already carries
-/// its complete report.
-fn script_cli_fail(err: &anyhow::Error) -> ! {
+/// Emit `'exit'` (not `'beforeExit'`) on a fatal path, then terminate.
+fn script_cli_fail_after_exit(
+    runtime: Option<&mut amberjs::runtime_minimal::MinimalRuntime>,
+    err: &anyhow::Error,
+) -> ! {
     let mut code = 1;
     if let Some(uncaught) = err.downcast_ref::<amberjs::nodejs_core::uncaught::UncaughtException>()
     {
@@ -745,6 +747,12 @@ fn script_cli_fail(err: &anyhow::Error) -> ! {
         }
     } else {
         eprintln!("Error: {err}");
+    }
+    if let Some(runtime) = runtime {
+        amberjs::nodejs_core::process::set_exit_code(code);
+        if runtime.emit_process_exit_event().is_err() {
+            code = 1;
+        }
     }
     std::process::exit(code);
 }
@@ -1131,6 +1139,7 @@ fn run_watched_entry(file: &Path, preloads: &[String], args: &[String]) -> Resul
             .map_err(|e| anyhow!("Preload '{preload}' failed: {e}"))?;
     }
 
+    runtime.set_process_lifetime_events(true);
     match runtime.execute_code(&code) {
         Ok(_result) => {
             println!("✅ Executed successfully");
@@ -4864,10 +4873,12 @@ fn run_standalone_payload(standalone_script: &str) -> Result<()> {
     argv.push(exe_str);
     argv.extend(std::env::args().skip(1));
     runtime.set_process_argv(argv);
+    runtime.set_process_lifetime_events(true);
     if let Err(err) = runtime.execute_code(standalone_script) {
         if err.is::<amberjs::nodejs_core::uncaught::UncaughtException>() {
-            script_cli_fail(&err);
+            script_cli_fail_after_exit(Some(&mut runtime), &err);
         }
+        let _ = runtime.emit_process_exit_event();
         eprintln!("error: amber standalone: {err}");
         std::process::exit(1);
     }
@@ -5139,6 +5150,7 @@ fn main() -> Result<()> {
                                     }
                                 }
 
+                                runtime.set_process_lifetime_events(true);
                                 if let Err(e) = runtime.execute_code(&code_clone) {
                                     eprintln!("[Worker {} Error] {}", worker_id, e);
                                 }
@@ -5161,8 +5173,9 @@ fn main() -> Result<()> {
                         }
                     }
 
+                    runtime.set_process_lifetime_events(true);
                     if let Err(e) = runtime.execute_code(&code) {
-                        script_cli_fail(&e);
+                        script_cli_fail_after_exit(Some(&mut runtime), &e);
                     }
 
                     for handle in worker_handles {
@@ -5221,6 +5234,8 @@ fn main() -> Result<()> {
                     }
                 }
 
+                runtime.set_process_lifetime_events(true);
+
                 let _inspect_user_script = inspector
                     .as_ref()
                     .map(|inspector| inspector.enter_user_script());
@@ -5265,7 +5280,7 @@ fn main() -> Result<()> {
                                 std::process::exit(1);
                             }
                         }
-                        script_cli_fail(&e);
+                        script_cli_fail_after_exit(Some(&mut runtime), &e);
                     }
                 }
                 exit_with_script_code();
@@ -5298,6 +5313,7 @@ fn main() -> Result<()> {
                 runtime.set_main_module_path(cwd.join("eval.js"));
             }
 
+            runtime.set_process_lifetime_events(true);
             match runtime.execute_code(&code) {
                 Ok(result) => {
                     startup_mark(startup_t0, "script_executed");
@@ -5308,7 +5324,7 @@ fn main() -> Result<()> {
                 }
                 Err(e) => {
                     startup_mark(startup_t0, "script_executed");
-                    script_cli_fail(&e);
+                    script_cli_fail_after_exit(Some(&mut runtime), &e);
                 }
             }
             exit_with_script_code();
