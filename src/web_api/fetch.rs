@@ -582,6 +582,9 @@ fn apply_response_mode(response: &mut FetchResponse, mode: &str) {
 }
 
 fn check_fetch_permission(url: &str) -> Result<()> {
+    if is_local_fetch_url(url) {
+        return Ok(());
+    }
     if crate::permissions::has_restrictions() {
         crate::permissions::check_global_permission(
             crate::permissions::PermissionKind::Network,
@@ -591,6 +594,115 @@ fn check_fetch_permission(url: &str) -> Result<()> {
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     }
     Ok(())
+}
+
+fn is_local_fetch_url(url: &str) -> bool {
+    let lower = url.trim_start().to_ascii_lowercase();
+    lower.starts_with("data:") || lower.starts_with("blob:")
+}
+
+fn percent_decode_bytes(input: &str) -> Vec<u8> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = &input[i + 1..i + 3];
+            if let Ok(value) = u8::from_str_radix(hex, 16) {
+                out.push(value);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+fn parse_data_url(url: &str) -> Result<(Vec<u8>, String)> {
+    let rest = url
+        .trim()
+        .get(5..)
+        .ok_or_else(|| anyhow::anyhow!("invalid data URL"))?;
+    let comma = rest
+        .find(',')
+        .ok_or_else(|| anyhow::anyhow!("invalid data URL"))?;
+    let meta = &rest[..comma];
+    let payload = &rest[comma + 1..];
+    let mut mime = "text/plain;charset=US-ASCII".to_string();
+    let mut base64 = false;
+    if !meta.is_empty() {
+        let mut parts: Vec<&str> = meta.split(';').collect();
+        if parts
+            .last()
+            .is_some_and(|part| part.eq_ignore_ascii_case("base64"))
+        {
+            base64 = true;
+            parts.pop();
+        }
+        if !parts.is_empty() && !parts[0].is_empty() {
+            mime = parts.join(";");
+        } else if parts.len() > 1 {
+            mime = format!("text/plain;{}", parts[1..].join(";"));
+        }
+    }
+    let bytes = if base64 {
+        use base64::Engine as _;
+        let cleaned: String = payload
+            .chars()
+            .filter(|ch| !ch.is_ascii_whitespace())
+            .collect();
+        base64::engine::general_purpose::STANDARD
+            .decode(cleaned)
+            .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(payload))
+            .map_err(|error| anyhow::anyhow!("invalid data URL base64: {error}"))?
+    } else {
+        percent_decode_bytes(payload)
+    };
+    Ok((bytes, mime))
+}
+
+fn local_fetch_response(url: &str, integrity: &str, mode: &str) -> Result<FetchResponse> {
+    let lower = url.trim_start().to_ascii_lowercase();
+    let (bytes, mime, status, status_text, ok) = if lower.starts_with("data:") {
+        let (bytes, mime) = parse_data_url(url.trim())?;
+        (bytes, mime, 200u16, "OK".to_string(), true)
+    } else if lower.starts_with("blob:") {
+        match crate::web_api::object_url::lookup_blob_url(url.trim()) {
+            Some((bytes, mime)) => (bytes, mime, 200u16, "OK".to_string(), true),
+            None => (
+                Vec::new(),
+                String::new(),
+                404u16,
+                "Not Found".to_string(),
+                false,
+            ),
+        }
+    } else {
+        return Err(anyhow::anyhow!("not a local fetch URL"));
+    };
+    if !integrity_is_absent(integrity) {
+        check_body_integrity(&bytes, integrity)?;
+    }
+    let mut headers = Vec::new();
+    if !mime.is_empty() {
+        headers.push(("content-type".to_string(), mime));
+    }
+    headers.push(("content-length".to_string(), bytes.len().to_string()));
+    let mut built = FetchResponse {
+        url: url.trim().to_string(),
+        status,
+        status_text,
+        ok,
+        headers,
+        body: SharedBody::from_bytes(bytes),
+        body_used: false,
+        redirected: false,
+        response_type: "basic".to_string(),
+    };
+    apply_response_mode(&mut built, mode);
+    Ok(built)
 }
 
 /// Fetch API configuration
@@ -1214,6 +1326,10 @@ async fn execute_fetch(plan: FetchPlan) -> Result<FetchResponse> {
     let mut current_url = url;
     let mut redirected = false;
     let mut followed = 0u32;
+
+    if is_local_fetch_url(&current_url) {
+        return local_fetch_response(&current_url, &integrity, &mode);
+    }
 
     loop {
         check_fetch_permission(&current_url)?;

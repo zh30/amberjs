@@ -18,7 +18,7 @@ Algorithms: `SHA-1`, `SHA-256`, `SHA-384`, `SHA-512`. The algorithm is a string 
 
 ## `CryptoKey`
 
-A key is a plain object. There is no `CryptoKey` constructor, and `instanceof CryptoKey` is not part of this contract.
+A key is an object with the fields below. The `CryptoKey` and `SubtleCrypto` constructors are Preview. `instanceof CryptoKey` is not part of this contract.
 
 | Field | Value |
 | :--- | :--- |

@@ -9193,6 +9193,8 @@ impl MinimalRuntime {
         use crate::web_api::custom_event::setup_custom_event_api;
         setup_custom_event_api(scope, context);
 
+        crate::web_api::message_event::setup_message_event_api(scope, context);
+
         use crate::web_api::dom_parser::setup_dom_parser_api;
         setup_dom_parser_api(scope, context)?;
 

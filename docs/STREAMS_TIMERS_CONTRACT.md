@@ -71,7 +71,7 @@ Formats are `gzip`, `deflate`, and `deflate-raw`. Any other string throws `Range
 
 ## performance
 
-`globalThis.performance` is the object installed from `src/nodejs_core/performance.rs` (re-exported by `src/web_api/performance.rs`). There is no `Performance` constructor.
+`globalThis.performance` is the object installed from `src/nodejs_core/performance.rs` (re-exported by `src/web_api/performance.rs`). The `Performance` and `PerformanceEntry` constructors are Preview and are not part of this contract.
 
 - `performance.now()` returns milliseconds since the process clock started. It is a finite number `>= 0`. A later call is `>=` an earlier call in the same process. With `--freeze-time`, `now()` stays `0`.
 - `performance.timeOrigin` is the Unix epoch in milliseconds captured when the clock was created, or the frozen time when `--freeze-time` is set.
@@ -92,7 +92,7 @@ Marks and measures are process-global. This is not a per-document timeline, and 
 - `response.body` as a `ReadableStream`. See [`docs/FETCH_CONTRACT.md`](FETCH_CONTRACT.md).
 - `setImmediate` and Node `require('timers')`. Those surfaces have their own Stable module contract in [`docs/TIMERS_MODULE_CONTRACT.md`](TIMERS_MODULE_CONTRACT.md) (**G42**). This page does not graduate the module bag.
 - Node `require('stream')`. That module has its own Stable subset contract in [`docs/NODE_STREAM_CONTRACT.md`](NODE_STREAM_CONTRACT.md) (**G24**). This page does not graduate it.
-- A `Performance` constructor or resource timing. `PerformanceObserver` and `performance.timerify` graduated on the `perf_hooks` module page instead ([`docs/PERF_HOOKS_CONTRACT.md`](PERF_HOOKS_CONTRACT.md), **G74**).
+- Resource timing. The Preview `Performance` / `PerformanceEntry` constructors are outside this contract. `PerformanceObserver` and `performance.timerify` graduated on the `perf_hooks` module page instead ([`docs/PERF_HOOKS_CONTRACT.md`](PERF_HOOKS_CONTRACT.md), **G74**).
 - Node `zlib` (`require('zlib')`). That module has its own Stable sync contract in [`docs/ZLIB_CONTRACT.md`](ZLIB_CONTRACT.md) and async callback contract in [`docs/ZLIB_ASYNC_CONTRACT.md`](ZLIB_ASYNC_CONTRACT.md) (G48 gzip/gunzip + G58 deflate/inflate(+Raw)). This page does not graduate it.
 
 ## Tests

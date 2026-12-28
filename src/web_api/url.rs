@@ -182,7 +182,7 @@ impl UrlSearchParams {
 /// Setup URL API in V8 context
 pub fn setup_url_api(
     scope: &mut v8::ContextScope<v8::HandleScope>,
-    _context: &v8::Local<v8::Context>,
+    context: &v8::Local<v8::Context>,
 ) -> Result<()> {
     // rusty_v8 does not expose WHATWG URL on the global. Install a JIT-friendly
     // JS implementation. Do not wrap it again in BeeURL (see runtime_minimal).
@@ -192,6 +192,7 @@ pub fn setup_url_api(
             let _ = script.run(scope);
         }
     }
+    crate::web_api::object_url::setup_object_url_api(scope, context)?;
     Ok(())
 }
 /// URL constructor callback
