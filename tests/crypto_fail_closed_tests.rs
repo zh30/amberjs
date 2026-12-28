@@ -803,9 +803,13 @@ fn test_create_ecdh_set_private_key_recomputes_public_key() {
         const alicePrivateKey = alice.getPrivateKey();
         const alicePublicKey = alice.getPublicKey();
 
+        const bytesEqual = (left, right) =>
+            left.length === right.length &&
+            left.every((byte, index) => byte === right[index]);
+
         bob.setPrivateKey(alicePrivateKey);
-        bob.getPrivateKey() === alicePrivateKey &&
-            bob.getPublicKey() === alicePublicKey;
+        bytesEqual(bob.getPrivateKey(), alicePrivateKey) &&
+            bytesEqual(bob.getPublicKey(), alicePublicKey);
     "#;
     let result = runtime.execute_code(code);
     assert!(result.is_ok());
