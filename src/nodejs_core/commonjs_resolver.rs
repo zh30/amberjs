@@ -101,6 +101,7 @@ const BUILTIN_MODULES: &[&str] = &[
     "vfs",
     "buffer",
     "child_process",
+    "constants",
     "crypto",
     "diagnostics_channel",
     "dns",

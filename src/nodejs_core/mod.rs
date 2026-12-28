@@ -8,6 +8,7 @@ pub mod child_process_fork;
 mod child_process_options;
 mod child_process_pipes;
 pub mod commonjs_resolver;
+pub mod constants; // require('constants') / node:constants
 pub mod crypto;
 pub(crate) mod crypto_dh;
 pub(crate) mod crypto_kdf;
@@ -72,6 +73,7 @@ pub fn setup_nodejs_core_apis(
     buffer::setup_buffer_api(scope, context)?;
     path::setup_path_api(scope, context)?;
     os::setup_os_api(scope, context)?;
+    constants::setup_constants_api(scope, context)?;
     util::setup_util_api(scope, context)?;
     url::setup_url_api(scope, context)?;
     querystring::setup_querystring_api(scope, context)?;
