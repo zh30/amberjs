@@ -694,6 +694,82 @@ pub fn setup_require_api(
                         return;
                     }
                 }
+                "constants" => {
+                    let context = scope.get_current_context();
+                    let mut cs = v8::ContextScope::new(scope, context);
+                    if let Err(err) =
+                        crate::nodejs_core::constants::ensure_constants_api(&mut cs, &context)
+                    {
+                        let error_msg = err.to_string();
+                        let error_str = v8::String::new(&mut cs, &error_msg).unwrap();
+                        let error_obj = v8::Exception::error(&mut cs, error_str);
+                        cs.throw_exception(error_obj.into());
+                        return;
+                    }
+                    let global = context.global(&mut cs);
+                    let module_key = v8::String::new(&mut cs, "constants").unwrap().into();
+                    if let Some(module_val) = global.get(&mut cs, module_key) {
+                        retval.set(module_val);
+                        return;
+                    }
+                    let error_msg = format!("Cannot find module '{}'", module_id_str);
+                    let error_str = v8::String::new(&mut cs, &error_msg).unwrap();
+                    let error_obj = v8::Exception::error(&mut cs, error_str);
+                    cs.throw_exception(error_obj.into());
+                    return;
+                }
+                "zlib" => {
+                    let context = scope.get_current_context();
+                    let mut cs = v8::ContextScope::new(scope, context);
+                    if let Err(err) =
+                        crate::nodejs_core::zlib::ensure_zlib_preview_api(&mut cs, &context)
+                    {
+                        let error_msg = err.to_string();
+                        let error_str = v8::String::new(&mut cs, &error_msg).unwrap();
+                        let error_obj = v8::Exception::error(&mut cs, error_str);
+                        cs.throw_exception(error_obj.into());
+                        return;
+                    }
+                    let global = context.global(&mut cs);
+                    let module_key = v8::String::new(&mut cs, "zlib").unwrap().into();
+                    if let Some(module_val) = global.get(&mut cs, module_key) {
+                        retval.set(module_val);
+                        return;
+                    }
+                    let error_msg = format!("Cannot find module '{}'", module_id_str);
+                    let error_str = v8::String::new(&mut cs, &error_msg).unwrap();
+                    let error_obj = v8::Exception::error(&mut cs, error_str);
+                    cs.throw_exception(error_obj.into());
+                    return;
+                }
+                id if crate::nodejs_core::node_subpaths::is_lazy_subpath_builtin(id) => {
+                    let context = scope.get_current_context();
+                    let mut cs = v8::ContextScope::new(scope, context);
+                    if let Err(err) =
+                        crate::nodejs_core::node_subpaths::ensure_node_subpath_modules(
+                            &mut cs, &context,
+                        )
+                    {
+                        let error_msg = err.to_string();
+                        let error_str = v8::String::new(&mut cs, &error_msg).unwrap();
+                        let error_obj = v8::Exception::error(&mut cs, error_str);
+                        cs.throw_exception(error_obj.into());
+                        return;
+                    }
+                    let global = context.global(&mut cs);
+                    let module_key = v8::String::new(&mut cs, id).unwrap().into();
+                    if let Some(module_val) = global.get(&mut cs, module_key) {
+                        if !module_val.is_undefined() && !module_val.is_null() {
+                            retval.set(module_val);
+                            return;
+                        }
+                    }
+                    let error_msg = format!("Cannot find module '{}'", module_id_str);
+                    let error_str = v8::String::new(&mut cs, &error_msg).unwrap();
+                    let error_obj = v8::Exception::error(&mut cs, error_str);
+                    cs.throw_exception(error_obj.into());
+                    return;
+                }
                 "ai" | "string_decoder" | "perf_hooks" => {
                     // Get the global object and directly return the module from it
                     let global = scope.get_current_context().global(scope);

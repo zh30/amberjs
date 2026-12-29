@@ -5273,6 +5273,31 @@ fn ensure_secure_transport_for_require(scope: &mut v8::PinScope, module_id: &str
     true
 }
 
+/// Lazy built-ins moved off cold startup (#398 / #402 preview / #404 subpaths).
+fn ensure_deferred_node_builtin_for_require(scope: &mut v8::PinScope, module_id: &str) -> bool {
+    let clean = module_id.strip_prefix("node:").unwrap_or(module_id);
+    let context = scope.get_current_context();
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let install = match clean {
+        "constants" => crate::nodejs_core::constants::ensure_constants_api(scope, &context),
+        "zlib" => crate::nodejs_core::zlib::ensure_zlib_preview_api(scope, &context),
+        id if crate::nodejs_core::node_subpaths::is_lazy_subpath_builtin(id) => {
+            crate::nodejs_core::node_subpaths::ensure_node_subpath_modules(scope, &context)
+        }
+        _ => Ok(()),
+    };
+    if let Err(err) = install {
+        let message = err.to_string();
+        let text = v8::String::new(scope, &message).unwrap_or_else(|| {
+            v8::String::new(scope, "failed to install deferred builtin module").unwrap()
+        });
+        let exception = v8::Exception::error(scope, text);
+        scope.throw_exception(exception);
+        return false;
+    }
+    true
+}
+
 /// A minimal runtime that only provides basic JavaScript execution
 /// This version avoids complex dependencies for faster startup
 /// v0.3.93: 添加 Context 存储以支持跨 Context 共享数据
@@ -9188,7 +9213,7 @@ impl MinimalRuntime {
         // G64: fs.watch / watchFile after EventEmitter + fs object exist.
         crate::nodejs_core::fs_watch::install_fs_watch_api(scope, context)?;
         crate::nodejs_core::os::setup_os_api(scope, context)?;
-        crate::nodejs_core::constants::setup_constants_api(scope, context)?;
+        // `constants` (#398) installs on first `require('constants')`.
         crate::nodejs_core::child_process::setup_child_process_api(scope, context)?;
         crate::nodejs_core::stream::setup_stream_api(scope, context)?;
 
@@ -9306,7 +9331,7 @@ impl MinimalRuntime {
         crate::web_api::navigator::setup_navigator_api(scope, context)?;
         crate::web_api::url_pattern::setup_url_pattern_api(scope, context)?;
         crate::web_api::sockets::setup_sockets_api(scope, context)?;
-        crate::nodejs_core::node_subpaths::setup_node_subpath_modules(scope, context)?;
+        // Node slash builtins (#404) install on first `require()` of those names.
 
         let wintertc_helpers_js = r#"
         (function() {
@@ -17062,6 +17087,9 @@ impl MinimalRuntime {
         if !ensure_product_module_for_require(scope, module_id_str) {
             return;
         }
+        if !ensure_deferred_node_builtin_for_require(scope, module_id_str) {
+            return;
+        }
         let result_obj = v8::Object::new(scope);
         match module_id_str {
             "buffer" => {
@@ -18336,6 +18364,9 @@ impl MinimalRuntime {
             Ok(crate::nodejs_core::commonjs_resolver::ResolvedModule::File(path)) => path,
             Ok(crate::nodejs_core::commonjs_resolver::ResolvedModule::Builtin(name)) => {
                 if !ensure_product_module_for_require(scope, &name) {
+                    return None;
+                }
+                if !ensure_deferred_node_builtin_for_require(scope, &name) {
                     return None;
                 }
                 let clean = name.strip_prefix("amber:").unwrap_or(&name);
