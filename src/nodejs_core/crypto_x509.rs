@@ -12,13 +12,7 @@ fn parse_x509_from_buffer(bytes: &[u8]) -> Result<X509, String> {
 
 fn dn_string(name: &openssl::x509::X509NameRef) -> String {
     name.entries()
-        .map(|entry| {
-            entry
-                .data()
-                .as_utf8()
-                .map(|s| s.to_string())
-                .unwrap_or_default()
-        })
+        .map(|entry| entry.data().to_string())
         .collect::<Vec<_>>()
         .join(", ")
 }

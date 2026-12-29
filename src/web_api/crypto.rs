@@ -5703,7 +5703,7 @@ fn derive_key_callback(
             };
 
             let base_key_obj = base_key_value.to_object(scope).unwrap();
-            if get_key_algorithm_name(scope, base_key_obj).to_ascii_uppercase() != "X25519" {
+            if !is_x25519_algorithm_name(&get_key_algorithm_name(scope, base_key_obj)) {
                 let error =
                     v8::String::new(scope, "deriveKey: baseKey must be an X25519 private key")
                         .unwrap();
@@ -6055,7 +6055,7 @@ fn derive_bits_callback(
 
             let base_key_obj = base_key_value.to_object(scope).unwrap();
             let base_key_algo = get_key_algorithm_name(scope, base_key_obj);
-            if base_key_algo.to_ascii_uppercase() != "X25519" {
+            if !is_x25519_algorithm_name(&base_key_algo) {
                 let error =
                     v8::String::new(scope, "deriveBits: baseKey must be an X25519 private key")
                         .unwrap();
