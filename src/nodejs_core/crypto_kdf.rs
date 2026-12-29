@@ -247,6 +247,16 @@ fn pbkdf2(
     Ok(key)
 }
 
+pub(crate) fn hkdf_derive_bytes(
+    digest: MessageDigest,
+    ikm: &[u8],
+    salt: &[u8],
+    info: &[u8],
+    keylen: usize,
+) -> Result<Vec<u8>, String> {
+    hkdf(digest, ikm, salt, info, keylen).map_err(|error| error.message)
+}
+
 fn hkdf(
     digest: MessageDigest,
     ikm: &[u8],

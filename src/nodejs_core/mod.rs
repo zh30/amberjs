@@ -12,6 +12,7 @@ pub mod constants; // require('constants') / node:constants
 pub mod crypto;
 pub(crate) mod crypto_dh;
 pub(crate) mod crypto_kdf;
+pub(crate) mod crypto_x509;
 pub mod diagnostics_channel;
 pub mod dns; // v0.3.67: DNS lookup and resolve API
 pub mod events;

@@ -239,21 +239,17 @@ fn test_subtle_import_key_rejects_invalid_raw_aes_key_length() {
 
 #[test]
 #[serial]
-fn test_unsupported_rsa_generate_key_algorithm_rejects() {
+fn test_rsa_pss_generate_key_algorithm_resolves() {
     let mut runtime = MinimalRuntime::new().unwrap();
     let code = r#"
         (async () => {
-            try {
-                await crypto.subtle.generateKey(
-                    { name: 'RSA-PSS', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
-                    true,
-                    []
-                );
-                return false;
-            } catch (error) {
-                const message = String(error && error.message ? error.message : error);
-                return message.includes('unsupported algorithm') || message.includes('not implemented');
-            }
+            const pair = await crypto.subtle.generateKey(
+                { name: 'RSA-PSS', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+                true,
+                ['sign', 'verify']
+            );
+            return pair.publicKey.algorithm.name === 'RSA-PSS'
+                && pair.privateKey.algorithm.name === 'RSA-PSS';
         })();
     "#;
     let result = runtime.execute_code(code);
