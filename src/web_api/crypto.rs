@@ -15,7 +15,7 @@ use openssl::hash::MessageDigest;
 use openssl::nid::Nid;
 use openssl::pkey::{Id, PKey, Private, Public};
 use openssl::rsa::{Padding, Rsa};
-use openssl::sign::{Signer, Verifier};
+use openssl::sign::{RsaPssSaltlen, Signer, Verifier};
 use openssl::symm::{
     decrypt as openssl_decrypt, encrypt as openssl_encrypt, Cipher as OpensslCipher, Crypter, Mode,
 };
@@ -637,6 +637,10 @@ fn is_rsassa_algorithm_name(algorithm_name: &str) -> bool {
     algorithm_name.to_ascii_uppercase() == "RSASSA-PKCS1-V1_5"
 }
 
+fn is_rsa_pss_algorithm_name(algorithm_name: &str) -> bool {
+    algorithm_name.to_ascii_uppercase() == "RSA-PSS"
+}
+
 fn rsa_hash_name_for_operation(
     scope: &mut v8::PinScope,
     algo_value: v8::Local<v8::Value>,
@@ -718,6 +722,106 @@ fn rsa_verify_result(
     verifier
         .verify(signature)
         .map_err(|error| format!("RSA: verification failed: {}", error))
+}
+
+fn rsa_pss_salt_length(hash_name: &str) -> Result<u32, String> {
+    Ok(openssl_message_digest(hash_name)?.size() as u32)
+}
+
+fn rsa_pss_sign_result(
+    private_key: &[u8],
+    hash_name: &str,
+    data: &[u8],
+    salt_length: u32,
+) -> Result<Vec<u8>, String> {
+    let digest = openssl_message_digest(hash_name)?;
+    let key = PKey::private_key_from_pem(private_key)
+        .map_err(|error| format!("RSA-PSS: invalid private key: {}", error))?;
+    if key.id() != Id::RSA {
+        return Err("RSA-PSS: private key is not an RSA key".to_string());
+    }
+
+    let mut signer = Signer::new(digest, &key)
+        .map_err(|error| format!("RSA-PSS: signer setup failed: {}", error))?;
+    signer
+        .set_rsa_padding(Padding::PKCS1_PSS)
+        .map_err(|error| format!("RSA-PSS: padding setup failed: {}", error))?;
+    signer
+        .set_rsa_pss_saltlen(RsaPssSaltlen::custom(salt_length as i32))
+        .map_err(|error| format!("RSA-PSS: saltLength setup failed: {}", error))?;
+    signer
+        .set_rsa_mgf1_md(digest)
+        .map_err(|error| format!("RSA-PSS: MGF1 setup failed: {}", error))?;
+    signer
+        .update(data)
+        .map_err(|error| format!("RSA-PSS: signer update failed: {}", error))?;
+    signer
+        .sign_to_vec()
+        .map_err(|error| format!("RSA-PSS: signing failed: {}", error))
+}
+
+fn rsa_pss_verify_result(
+    public_key: &[u8],
+    hash_name: &str,
+    signature: &[u8],
+    data: &[u8],
+    salt_length: u32,
+) -> Result<bool, String> {
+    let digest = openssl_message_digest(hash_name)?;
+    let key = PKey::public_key_from_pem(public_key)
+        .map_err(|error| format!("RSA-PSS: invalid public key: {}", error))?;
+    if key.id() != Id::RSA {
+        return Err("RSA-PSS: public key is not an RSA key".to_string());
+    }
+
+    let mut verifier = Verifier::new(digest, &key)
+        .map_err(|error| format!("RSA-PSS: verifier setup failed: {}", error))?;
+    verifier
+        .set_rsa_padding(Padding::PKCS1_PSS)
+        .map_err(|error| format!("RSA-PSS: padding setup failed: {}", error))?;
+    verifier
+        .set_rsa_pss_saltlen(RsaPssSaltlen::custom(salt_length as i32))
+        .map_err(|error| format!("RSA-PSS: saltLength setup failed: {}", error))?;
+    verifier
+        .set_rsa_mgf1_md(digest)
+        .map_err(|error| format!("RSA-PSS: MGF1 setup failed: {}", error))?;
+    verifier
+        .update(data)
+        .map_err(|error| format!("RSA-PSS: verifier update failed: {}", error))?;
+    verifier
+        .verify(signature)
+        .map_err(|error| format!("RSA-PSS: verification failed: {}", error))
+}
+
+fn x25519_generate_key_pair() -> Result<(Vec<u8>, Vec<u8>), String> {
+    let key = PKey::generate_x25519()
+        .map_err(|error| format!("X25519: key generation failed: {}", error))?;
+    let private_key = key
+        .raw_private_key()
+        .map_err(|error| format!("X25519: private key export failed: {}", error))?;
+    let public_key = key
+        .raw_public_key()
+        .map_err(|error| format!("X25519: public key export failed: {}", error))?;
+    Ok((private_key, public_key))
+}
+
+fn x25519_derive_shared_secret(private_key: &[u8], public_key: &[u8]) -> Result<Vec<u8>, String> {
+    let private = PKey::private_key_from_raw_bytes(private_key, Id::X25519)
+        .map_err(|error| format!("X25519: invalid private key: {}", error))?;
+    let public = PKey::public_key_from_raw_bytes(public_key, Id::X25519)
+        .map_err(|error| format!("X25519: invalid public key: {}", error))?;
+    let mut deriver =
+        Deriver::new(&private).map_err(|error| format!("X25519: deriver failed: {}", error))?;
+    deriver
+        .set_peer(&public)
+        .map_err(|error| format!("X25519: peer setup failed: {}", error))?;
+    deriver
+        .derive_to_vec()
+        .map_err(|error| format!("X25519: derive failed: {}", error))
+}
+
+fn is_x25519_algorithm_name(algorithm_name: &str) -> bool {
+    algorithm_name.to_ascii_uppercase() == "X25519"
 }
 
 fn is_rsa_oaep_algorithm_name(algorithm_name: &str) -> bool {
@@ -1366,7 +1470,10 @@ fn raw_export_rejection(algo_name: &str, key_type: &str) -> Option<String> {
             algo_name
         ));
     }
-    if is_rsa_oaep_algorithm_name(algo_name) || is_rsassa_algorithm_name(algo_name) {
+    if is_rsa_oaep_algorithm_name(algo_name)
+        || is_rsassa_algorithm_name(algo_name)
+        || is_rsa_pss_algorithm_name(algo_name)
+    {
         return Some(format!("raw export is not supported for {}", algo_name));
     }
     None
@@ -1830,6 +1937,23 @@ fn import_key_callback(
                     // PBKDF2 uses password as key material (imported as raw)
                     // The length is derived from the key data
                     ("secret".to_string(), (key_data.len() * 8) as i32)
+                }
+                "HKDF" => ("secret".to_string(), (key_data.len() * 8) as i32),
+                "X25519" => {
+                    if key_data.len() != 32 {
+                        let error =
+                            v8::String::new(scope, "importKey: X25519 key length must be 32 bytes")
+                                .unwrap();
+                        let error_obj = v8::Exception::type_error(scope, error);
+                        scope.throw_exception(error_obj.into());
+                        return;
+                    }
+                    let key_type_label = if usages.iter().any(|usage| usage == "verify") {
+                        "public"
+                    } else {
+                        "private"
+                    };
+                    (key_type_label.to_string(), 256)
                 }
                 _ => {
                     let error_msg =
@@ -2552,8 +2676,8 @@ fn is_key_usage_allowed_for_algorithm(algorithm_name: &str, usage: &str) -> bool
             matches!(usage, "encrypt" | "decrypt" | "wrapKey" | "unwrapKey")
         }
         "AES-KW" => matches!(usage, "wrapKey" | "unwrapKey"),
-        "PBKDF2" | "ECDH" => matches!(usage, "deriveKey" | "deriveBits"),
-        "ECDSA" | "RSASSA-PKCS1-V1_5" | "ED25519" | "ED448" => {
+        "PBKDF2" | "ECDH" | "HKDF" | "X25519" => matches!(usage, "deriveKey" | "deriveBits"),
+        "ECDSA" | "RSASSA-PKCS1-V1_5" | "RSA-PSS" | "ED25519" | "ED448" => {
             matches!(usage, "sign" | "verify")
         }
         "RSA-OAEP" => matches!(usage, "encrypt" | "decrypt" | "wrapKey" | "unwrapKey"),
@@ -2791,6 +2915,70 @@ fn hmac_sign_callback(
         resolver.resolve(scope, array_buffer.into());
         let promise = resolver.get_promise(scope);
         retval.set(promise.into());
+    } else if is_rsa_pss_algorithm_name(&algo_name) || is_rsa_pss_algorithm_name(&key_algorithm) {
+        if key_type != "private" {
+            let error = v8::String::new(scope, "sign: RSA-PSS requires a private key").unwrap();
+            let error_obj = v8::Exception::type_error(scope, error);
+            scope.throw_exception(error_obj.into());
+            return;
+        }
+        let private_key_data = match get_key_data(scope, key_obj) {
+            Some(data) => data,
+            None => {
+                let error =
+                    v8::String::new(scope, "sign: RSA-PSS key data is unavailable").unwrap();
+                let error_obj = v8::Exception::error(scope, error);
+                scope.throw_exception(error_obj.into());
+                return;
+            }
+        };
+        let hash_name = rsa_hash_name_for_operation(scope, algo_value, key_obj);
+        let salt_length = if algo_value.is_object() {
+            let algo_obj = algo_value.to_object(scope).unwrap();
+            let salt_key = v8::String::new(scope, "saltLength").unwrap();
+            if let Some(val) = algo_obj.get(scope, salt_key.into()) {
+                val.integer_value(scope).unwrap_or(0) as u32
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        let salt_length = if salt_length == 0 {
+            match rsa_pss_salt_length(&hash_name) {
+                Ok(len) => len,
+                Err(error_message) => {
+                    let error =
+                        v8::String::new(scope, &format!("sign: {}", error_message)).unwrap();
+                    let error_obj = v8::Exception::error(scope, error);
+                    scope.throw_exception(error_obj.into());
+                    return;
+                }
+            }
+        } else {
+            salt_length
+        };
+        let signature = match rsa_pss_sign_result(&private_key_data, &hash_name, &data, salt_length)
+        {
+            Ok(signature) => signature,
+            Err(error_message) => {
+                let error = v8::String::new(scope, &format!("sign: {}", error_message)).unwrap();
+                let error_obj = v8::Exception::error(scope, error);
+                scope.throw_exception(error_obj.into());
+                return;
+            }
+        };
+
+        let array_buffer = v8::ArrayBuffer::new(scope, signature.len());
+        let backing_store = array_buffer.get_backing_store();
+        for (i, &byte) in signature.iter().enumerate() {
+            backing_store[i].set(byte);
+        }
+
+        let resolver = v8::PromiseResolver::new(scope).unwrap();
+        resolver.resolve(scope, array_buffer.into());
+        let promise = resolver.get_promise(scope);
+        retval.set(promise.into());
     } else if key_type == "private" || algo_name.starts_with("RSA") {
         let error = v8::String::new(scope, "sign: RSA algorithm is not implemented").unwrap();
         let error_obj = v8::Exception::error(scope, error);
@@ -2978,6 +3166,65 @@ fn hmac_verify_callback(
         };
         let hash_name = rsa_hash_name_for_operation(scope, algo_value, key_obj);
         let verified = match rsa_verify_result(&public_key_data, &hash_name, &signature, &data) {
+            Ok(verified) => verified,
+            Err(error_message) => {
+                let error = v8::String::new(scope, &format!("verify: {}", error_message)).unwrap();
+                let error_obj = v8::Exception::error(scope, error);
+                scope.throw_exception(error_obj.into());
+                return;
+            }
+        };
+        v8::Boolean::new(scope, verified)
+    } else if is_rsa_pss_algorithm_name(&algo_name) || is_rsa_pss_algorithm_name(&key_algorithm) {
+        if key_type != "public" {
+            let error = v8::String::new(scope, "verify: RSA-PSS requires a public key").unwrap();
+            let error_obj = v8::Exception::type_error(scope, error);
+            scope.throw_exception(error_obj.into());
+            return;
+        }
+        let public_key_data = match get_key_data(scope, key_obj) {
+            Some(data) => data,
+            None => {
+                let error =
+                    v8::String::new(scope, "verify: RSA-PSS key data is unavailable").unwrap();
+                let error_obj = v8::Exception::error(scope, error);
+                scope.throw_exception(error_obj.into());
+                return;
+            }
+        };
+        let hash_name = rsa_hash_name_for_operation(scope, algo_value, key_obj);
+        let salt_length = if algo_value.is_object() {
+            let algo_obj = algo_value.to_object(scope).unwrap();
+            let salt_key = v8::String::new(scope, "saltLength").unwrap();
+            if let Some(val) = algo_obj.get(scope, salt_key.into()) {
+                val.integer_value(scope).unwrap_or(0) as u32
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        let salt_length = if salt_length == 0 {
+            match rsa_pss_salt_length(&hash_name) {
+                Ok(len) => len,
+                Err(error_message) => {
+                    let error =
+                        v8::String::new(scope, &format!("verify: {}", error_message)).unwrap();
+                    let error_obj = v8::Exception::error(scope, error);
+                    scope.throw_exception(error_obj.into());
+                    return;
+                }
+            }
+        } else {
+            salt_length
+        };
+        let verified = match rsa_pss_verify_result(
+            &public_key_data,
+            &hash_name,
+            &signature,
+            &data,
+            salt_length,
+        ) {
             Ok(verified) => verified,
             Err(error_message) => {
                 let error = v8::String::new(scope, &format!("verify: {}", error_message)).unwrap();
@@ -4604,6 +4851,125 @@ fn generate_key_callback(
             let promise = resolver.get_promise(scope);
             retval.set(promise.into());
         }
+        "RSA-PSS" => {
+            let Some(algo_obj) = algorithm_value.to_object(scope) else {
+                let error =
+                    v8::String::new(scope, "generateKey: RSA-PSS requires parameters").unwrap();
+                let error_obj = v8::Exception::type_error(scope, error);
+                scope.throw_exception(error_obj.into());
+                return;
+            };
+
+            let modulus_key = v8::String::new(scope, "modulusLength").unwrap();
+            let modulus_length = match algo_obj
+                .get(scope, modulus_key.into())
+                .and_then(|value| value.is_number().then(|| value.integer_value(scope)))
+            {
+                Some(Some(value)) if value > 0 && value <= u32::MAX as i64 => value as u32,
+                _ => {
+                    let error = v8::String::new(
+                        scope,
+                        "generateKey: RSA-PSS modulusLength must be a positive number",
+                    )
+                    .unwrap();
+                    let error_obj = v8::Exception::type_error(scope, error);
+                    scope.throw_exception(error_obj.into());
+                    return;
+                }
+            };
+
+            let exponent_key = v8::String::new(scope, "publicExponent").unwrap();
+            let public_exponent = match algo_obj
+                .get(scope, exponent_key.into())
+                .and_then(|value| get_array_buffer_data(scope, value))
+            {
+                Some(exponent) => exponent,
+                None => {
+                    let error = v8::String::new(
+                        scope,
+                        "generateKey: RSA-PSS publicExponent must be a Uint8Array",
+                    )
+                    .unwrap();
+                    let error_obj = v8::Exception::type_error(scope, error);
+                    scope.throw_exception(error_obj.into());
+                    return;
+                }
+            };
+
+            let hash_name_raw = get_algorithm_hash_name(scope, algorithm_value);
+            let Some(hash_name) = normalize_hmac_hash_name(&hash_name_raw) else {
+                let error = v8::String::new(
+                    scope,
+                    &format!(
+                        "generateKey: unsupported RSA hash algorithm '{}'",
+                        hash_name_raw
+                    ),
+                )
+                .unwrap();
+                let error_obj = v8::Exception::type_error(scope, error);
+                scope.throw_exception(error_obj.into());
+                return;
+            };
+
+            let (private_key_data, public_key_data) =
+                match rsa_generate_key_pair(modulus_length, &public_exponent) {
+                    Ok(pair) => pair,
+                    Err(error_message) => {
+                        let error =
+                            v8::String::new(scope, &format!("generateKey: {}", error_message))
+                                .unwrap();
+                        let error_obj = v8::Exception::error(scope, error);
+                        scope.throw_exception(error_obj.into());
+                        return;
+                    }
+                };
+
+            let private_usages: Vec<&str> = usages
+                .iter()
+                .filter_map(|usage| match usage.as_str() {
+                    "sign" => Some("sign"),
+                    _ => None,
+                })
+                .collect();
+            let public_usages: Vec<&str> = usages
+                .iter()
+                .filter_map(|usage| match usage.as_str() {
+                    "verify" => Some("verify"),
+                    _ => None,
+                })
+                .collect();
+
+            let private_key = create_crypto_key(
+                scope,
+                "private",
+                extractable,
+                &algorithm_name,
+                modulus_length as i32,
+                private_usages,
+            );
+            let public_key = create_crypto_key(
+                scope,
+                "public",
+                extractable,
+                &algorithm_name,
+                modulus_length as i32,
+                public_usages,
+            );
+            set_crypto_key_hmac_hash(scope, private_key, hash_name);
+            set_crypto_key_hmac_hash(scope, public_key, hash_name);
+            set_key_data(scope, private_key, &private_key_data);
+            set_key_data(scope, public_key, &public_key_data);
+
+            let resolver = v8::PromiseResolver::new(scope).unwrap();
+            let keypair_obj = v8::Object::new(scope);
+            let public_key_key = v8::String::new(scope, "publicKey").unwrap();
+            let private_key_key = v8::String::new(scope, "privateKey").unwrap();
+            keypair_obj.set(scope, public_key_key.into(), public_key.into());
+            keypair_obj.set(scope, private_key_key.into(), private_key.into());
+            resolver.resolve(scope, keypair_obj.into());
+            let promise = resolver.get_promise(scope);
+            retval.set(promise.into());
+        }
         "ED25519" | "ED448" => {
             let (private_key_data, public_key_data, canonical_name) =
                 match eddsa_generate_key_pair(&algorithm_name) {
@@ -4827,6 +5193,87 @@ fn generate_key_callback(
             let promise = resolver.get_promise(scope);
             retval.set(promise.into());
         }
+        "HKDF" => {
+            let mut key_data = vec![0u8; 32];
+            let rng = ring::rand::SystemRandom::new();
+            if ring::rand::SecureRandom::fill(&rng, &mut key_data).is_err() {
+                let error =
+                    v8::String::new(scope, "generateKey: HKDF random material failed").unwrap();
+                let error_obj = v8::Exception::error(scope, error);
+                scope.throw_exception(error_obj.into());
+                return;
+            }
+
+            let crypto_key = create_crypto_key(
+                scope,
+                "secret",
+                extractable,
+                "HKDF",
+                256,
+                usages.iter().map(|s| s.as_str()).collect(),
+            );
+            set_key_data(scope, crypto_key, &key_data);
+
+            let resolver = v8::PromiseResolver::new(scope).unwrap();
+            resolver.resolve(scope, crypto_key.into());
+            let promise = resolver.get_promise(scope);
+            retval.set(promise.into());
+        }
+        "X25519" => {
+            let (private_key_data, public_key_data) = match x25519_generate_key_pair() {
+                Ok(pair) => pair,
+                Err(error_message) => {
+                    let error = v8::String::new(scope, &error_message).unwrap();
+                    let error_obj = v8::Exception::error(scope, error);
+                    scope.throw_exception(error_obj.into());
+                    return;
+                }
+            };
+            let private_key_size = (private_key_data.len() * 8) as i32;
+            let private_usages: Vec<&str> = usages
+                .iter()
+                .filter_map(|usage| match usage.as_str() {
+                    "deriveKey" | "deriveBits" => Some(usage.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let public_usages: Vec<&str> = usages
+                .iter()
+                .filter_map(|usage| match usage.as_str() {
+                    "deriveKey" | "deriveBits" => Some(usage.as_str()),
+                    _ => None,
+                })
+                .collect();
+
+            let private_key = create_crypto_key(
+                scope,
+                "private",
+                extractable,
+                "X25519",
+                private_key_size,
+                private_usages,
+            );
+            let public_key = create_crypto_key(
+                scope,
+                "public",
+                extractable,
+                "X25519",
+                private_key_size,
+                public_usages,
+            );
+            set_key_data(scope, private_key, &private_key_data);
+            set_key_data(scope, public_key, &public_key_data);
+
+            let resolver = v8::PromiseResolver::new(scope).unwrap();
+            let keypair_obj = v8::Object::new(scope);
+            let public_key_key = v8::String::new(scope, "publicKey").unwrap();
+            let private_key_key = v8::String::new(scope, "privateKey").unwrap();
+            keypair_obj.set(scope, public_key_key.into(), public_key.into());
+            keypair_obj.set(scope, private_key_key.into(), private_key.into());
+            resolver.resolve(scope, keypair_obj.into());
+            let promise = resolver.get_promise(scope);
+            retval.set(promise.into());
+        }
         _ => {
             let error_msg = format!("generateKey: unsupported algorithm '{}'", algorithm_name);
             let error = v8::String::new(scope, &error_msg).unwrap();
@@ -4867,6 +5314,46 @@ fn parse_pbkdf2_params(
     let hash_name = get_algorithm_hash_name(scope, algo_value);
 
     Some((salt, hash_name, iterations))
+}
+
+fn parse_hkdf_params(
+    scope: &mut v8::PinScope,
+    algo_value: v8::Local<v8::Value>,
+) -> Option<(Vec<u8>, String, Vec<u8>)> {
+    if !algo_value.is_object() {
+        return None;
+    }
+
+    let algo_obj = algo_value.to_object(scope).unwrap();
+
+    let salt_key = v8::String::new(scope, "salt").unwrap();
+    let salt = if let Some(salt_val) = algo_obj.get(scope, salt_key.into()) {
+        get_array_buffer_data(scope, salt_val).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let info_key = v8::String::new(scope, "info").unwrap();
+    let info = if let Some(info_val) = algo_obj.get(scope, info_key.into()) {
+        get_array_buffer_data(scope, info_val).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let hash_name = get_algorithm_hash_name(scope, algo_value);
+    Some((salt, hash_name, info))
+}
+
+fn derive_hkdf_bits(
+    ikm: &[u8],
+    salt: &[u8],
+    hash_name: &str,
+    info: &[u8],
+    length_bits: usize,
+) -> Result<Vec<u8>, String> {
+    let digest = openssl_message_digest(hash_name)?;
+    let keylen = (length_bits + 7) / 8;
+    crate::nodejs_core::crypto_kdf::hkdf_derive_bytes(digest, ikm, salt, info, keylen)
 }
 
 /// Derive bits using PBKDF2
@@ -5131,9 +5618,148 @@ fn derive_key_callback(
             let promise = resolver.get_promise(scope);
             retval.set(promise.into());
         }
+        "HKDF" => {
+            let (salt, hash_name, info) = match parse_hkdf_params(scope, algorithm_value) {
+                Some(params) => params,
+                None => {
+                    let error =
+                        v8::String::new(scope, "deriveKey: invalid HKDF parameters").unwrap();
+                    let error_obj = v8::Exception::type_error(scope, error);
+                    scope.throw_exception(error_obj.into());
+                    return;
+                }
+            };
+
+            let derived_algo_name = get_algorithm_name(scope, derived_algorithm_value);
+            let key_length = get_algorithm_length(scope, derived_algorithm_value, 256);
+            let length_bits = key_length as usize;
+
+            match derive_hkdf_bits(&key_data, &salt, &hash_name, &info, length_bits) {
+                Ok(derived_key_data) => {
+                    let extractable = get_bool_value(scope, extractable_value);
+                    let usages = get_key_usages(scope, usages_value);
+                    let crypto_key = create_crypto_key(
+                        scope,
+                        "secret",
+                        extractable,
+                        &derived_algo_name,
+                        key_length as i32,
+                        usages.iter().map(|s| s.as_str()).collect(),
+                    );
+                    set_key_data(scope, crypto_key, &derived_key_data);
+
+                    let resolver = v8::PromiseResolver::new(scope).unwrap();
+                    resolver.resolve(scope, crypto_key.into());
+                    let promise = resolver.get_promise(scope);
+                    retval.set(promise.into());
+                }
+                Err(error_message) => {
+                    let error = v8::String::new(scope, &error_message).unwrap();
+                    let error_obj = v8::Exception::error(scope, error);
+                    scope.throw_exception(error_obj.into());
+                }
+            }
+        }
+        "X25519" => {
+            if !algorithm_value.is_object() {
+                let error = v8::String::new(
+                    scope,
+                    "deriveKey: X25519 requires an algorithm object with 'public' key",
+                )
+                .unwrap();
+                let error_obj = v8::Exception::type_error(scope, error);
+                scope.throw_exception(error_obj.into());
+                return;
+            }
+
+            let algo_obj = algorithm_value.to_object(scope).unwrap();
+            let public_key_key = v8::String::new(scope, "public").unwrap();
+            let public_key_value = match algo_obj.get(scope, public_key_key.into()) {
+                Some(pk) => pk,
+                None => {
+                    let error = v8::String::new(
+                        scope,
+                        "deriveKey: X25519 requires 'public' key in algorithm",
+                    )
+                    .unwrap();
+                    let error_obj = v8::Exception::type_error(scope, error);
+                    scope.throw_exception(error_obj.into());
+                    return;
+                }
+            };
+            let public_key_obj = public_key_value.to_object(scope).unwrap();
+            let public_key_data = match get_key_data(scope, public_key_obj) {
+                Some(data) => data,
+                None => {
+                    let error = v8::String::new(
+                        scope,
+                        "deriveKey: X25519 public key material is unavailable",
+                    )
+                    .unwrap();
+                    let error_obj = v8::Exception::type_error(scope, error);
+                    scope.throw_exception(error_obj.into());
+                    return;
+                }
+            };
+
+            let base_key_obj = base_key_value.to_object(scope).unwrap();
+            if get_key_algorithm_name(scope, base_key_obj).to_ascii_uppercase() != "X25519" {
+                let error =
+                    v8::String::new(scope, "deriveKey: baseKey must be an X25519 private key")
+                        .unwrap();
+                let error_obj = v8::Exception::type_error(scope, error);
+                scope.throw_exception(error_obj.into());
+                return;
+            }
+
+            let derived_algo_name = get_algorithm_name(scope, derived_algorithm_value);
+            let key_length = get_algorithm_length(scope, derived_algorithm_value, 256);
+            let length_bits = key_length as usize;
+
+            let derived_key_data = match x25519_derive_shared_secret(&key_data, &public_key_data) {
+                Ok(shared) => {
+                    let out_len = (length_bits + 7) / 8;
+                    if out_len > shared.len() {
+                        let error = v8::String::new(
+                            scope,
+                            "deriveKey: requested bits exceeds shared secret length",
+                        )
+                        .unwrap();
+                        let error_obj = v8::Exception::range_error(scope, error);
+                        scope.throw_exception(error_obj.into());
+                        return;
+                    }
+                    shared[..out_len].to_vec()
+                }
+                Err(error_message) => {
+                    let error =
+                        v8::String::new(scope, &format!("deriveKey: {}", error_message)).unwrap();
+                    let error_obj = v8::Exception::error(scope, error);
+                    scope.throw_exception(error_obj.into());
+                    return;
+                }
+            };
+
+            let extractable = get_bool_value(scope, extractable_value);
+            let usages = get_key_usages(scope, usages_value);
+            let crypto_key = create_crypto_key(
+                scope,
+                "secret",
+                extractable,
+                &derived_algo_name,
+                key_length as i32,
+                usages.iter().map(|s| s.as_str()).collect(),
+            );
+            set_key_data(scope, crypto_key, &derived_key_data);
+
+            let resolver = v8::PromiseResolver::new(scope).unwrap();
+            resolver.resolve(scope, crypto_key.into());
+            let promise = resolver.get_promise(scope);
+            retval.set(promise.into());
+        }
         _ => {
             let error_msg = format!(
-                "deriveKey: unsupported algorithm '{}'. Currently supported: 'PBKDF2', 'ECDH'",
+                "deriveKey: unsupported algorithm '{}'. Currently supported: 'PBKDF2', 'ECDH', 'HKDF', 'X25519'",
                 algorithm_name
             );
             let error = v8::String::new(scope, &error_msg).unwrap();
@@ -5352,9 +5978,129 @@ fn derive_bits_callback(
             let promise = resolver.get_promise(scope);
             retval.set(promise.into());
         }
+        "HKDF" => {
+            let (salt, hash_name, info) = match parse_hkdf_params(scope, algorithm_value) {
+                Some(params) => params,
+                None => {
+                    let error =
+                        v8::String::new(scope, "deriveBits: invalid HKDF parameters").unwrap();
+                    let error_obj = v8::Exception::type_error(scope, error);
+                    scope.throw_exception(error_obj.into());
+                    return;
+                }
+            };
+
+            match derive_hkdf_bits(&key_data, &salt, &hash_name, &info, length_bits) {
+                Ok(bits) => {
+                    let array_buffer = v8::ArrayBuffer::new(scope, bits.len());
+                    let backing_store = array_buffer.get_backing_store();
+                    for (i, byte) in bits.iter().enumerate() {
+                        backing_store[i].set(*byte);
+                    }
+
+                    let resolver = v8::PromiseResolver::new(scope).unwrap();
+                    resolver.resolve(scope, array_buffer.into());
+                    let promise = resolver.get_promise(scope);
+                    retval.set(promise.into());
+                }
+                Err(error_message) => {
+                    let error = v8::String::new(scope, &error_message).unwrap();
+                    let error_obj = v8::Exception::error(scope, error);
+                    scope.throw_exception(error_obj.into());
+                }
+            }
+        }
+        "X25519" => {
+            if !algorithm_value.is_object() {
+                let error = v8::String::new(
+                    scope,
+                    "deriveBits: X25519 requires an algorithm object with 'public' key",
+                )
+                .unwrap();
+                let error_obj = v8::Exception::type_error(scope, error);
+                scope.throw_exception(error_obj.into());
+                return;
+            }
+
+            let algo_obj = algorithm_value.to_object(scope).unwrap();
+            let public_key_key = v8::String::new(scope, "public").unwrap();
+            let public_key_value = match algo_obj.get(scope, public_key_key.into()) {
+                Some(pk) => pk,
+                None => {
+                    let error = v8::String::new(
+                        scope,
+                        "deriveBits: X25519 requires 'public' key in algorithm",
+                    )
+                    .unwrap();
+                    let error_obj = v8::Exception::type_error(scope, error);
+                    scope.throw_exception(error_obj.into());
+                    return;
+                }
+            };
+
+            let public_key_obj = public_key_value.to_object(scope).unwrap();
+            let public_key_data = match get_key_data(scope, public_key_obj) {
+                Some(data) => data,
+                None => {
+                    let error = v8::String::new(
+                        scope,
+                        "deriveBits: X25519 public key material is unavailable",
+                    )
+                    .unwrap();
+                    let error_obj = v8::Exception::type_error(scope, error);
+                    scope.throw_exception(error_obj.into());
+                    return;
+                }
+            };
+
+            let base_key_obj = base_key_value.to_object(scope).unwrap();
+            let base_key_algo = get_key_algorithm_name(scope, base_key_obj);
+            if base_key_algo.to_ascii_uppercase() != "X25519" {
+                let error =
+                    v8::String::new(scope, "deriveBits: baseKey must be an X25519 private key")
+                        .unwrap();
+                let error_obj = v8::Exception::type_error(scope, error);
+                scope.throw_exception(error_obj.into());
+                return;
+            }
+
+            let bits = match x25519_derive_shared_secret(&key_data, &public_key_data) {
+                Ok(shared) => {
+                    let out_len = (length_bits + 7) / 8;
+                    if out_len > shared.len() {
+                        let error = v8::String::new(
+                            scope,
+                            "deriveBits: requested bits exceeds shared secret length",
+                        )
+                        .unwrap();
+                        let error_obj = v8::Exception::range_error(scope, error);
+                        scope.throw_exception(error_obj.into());
+                        return;
+                    }
+                    shared[..out_len].to_vec()
+                }
+                Err(error_message) => {
+                    let error =
+                        v8::String::new(scope, &format!("deriveBits: {}", error_message)).unwrap();
+                    let error_obj = v8::Exception::error(scope, error);
+                    scope.throw_exception(error_obj.into());
+                    return;
+                }
+            };
+            let array_buffer = v8::ArrayBuffer::new(scope, bits.len());
+            let backing_store = array_buffer.get_backing_store();
+            for (i, byte) in bits.iter().enumerate() {
+                backing_store[i].set(*byte);
+            }
+
+            let resolver = v8::PromiseResolver::new(scope).unwrap();
+            resolver.resolve(scope, array_buffer.into());
+            let promise = resolver.get_promise(scope);
+            retval.set(promise.into());
+        }
         _ => {
             let error_msg = format!(
-                "deriveBits: unsupported algorithm '{}'. Currently supported: 'PBKDF2', 'ECDH'",
+                "deriveBits: unsupported algorithm '{}'. Currently supported: 'PBKDF2', 'ECDH', 'HKDF', 'X25519'",
                 algorithm_name
             );
             let error = v8::String::new(scope, &error_msg).unwrap();

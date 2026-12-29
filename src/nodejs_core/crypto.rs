@@ -9,6 +9,9 @@ use base64::{
     },
     Engine,
 };
+use openssl::hash::{Hasher, MessageDigest};
+use openssl::pkey::PKey;
+use openssl::sign::Signer;
 use openssl::symm::{Cipher, Crypter, Mode};
 use rusty_v8 as v8;
 use sha1::{Digest, Sha1};
@@ -60,8 +63,50 @@ fn normalize_hash_algorithm(algorithm: &str) -> String {
 fn is_supported_hash_algorithm(algorithm: &str) -> bool {
     matches!(
         algorithm,
-        "sha256" | "sha384" | "sha1" | "sha512" | "md5" | "blake3"
+        "sha256"
+            | "sha384"
+            | "sha1"
+            | "sha512"
+            | "sha224"
+            | "ripemd160"
+            | "sha3256"
+            | "sha3384"
+            | "sha3512"
+            | "md5"
+            | "blake3"
     )
+}
+
+fn message_digest_for_hash_algorithm(algorithm: &str) -> Option<MessageDigest> {
+    match algorithm {
+        "sha224" => Some(MessageDigest::sha224()),
+        "ripemd160" => Some(MessageDigest::ripemd160()),
+        "sha3256" => MessageDigest::from_name("sha3-256"),
+        "sha3384" => MessageDigest::from_name("sha3-384"),
+        "sha3512" => MessageDigest::from_name("sha3-512"),
+        _ => None,
+    }
+}
+
+fn openssl_hash_digest(algorithm: &str, data: &[u8]) -> Option<Vec<u8>> {
+    let md = message_digest_for_hash_algorithm(algorithm)?;
+    let mut hasher = Hasher::new(md).ok()?;
+    hasher.update(data).ok()?;
+    hasher.finish().ok().map(|digest| digest.to_vec())
+}
+
+fn openssl_hmac_digest(algorithm: &str, key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+    let md = message_digest_for_hash_algorithm(algorithm)?;
+    let pkey = PKey::hmac(key).ok()?;
+    let mut signer = Signer::new(md, &pkey).ok()?;
+    signer.update(data).ok()?;
+    signer.sign_to_vec().ok()
+}
+
+#[derive(Clone)]
+struct OpenSslBufferedHash {
+    algorithm: String,
+    data: Vec<u8>,
 }
 
 #[allow(dead_code)]
@@ -191,6 +236,7 @@ enum StreamingHasher {
     Sha1(sha1::Sha1),
     Md5(md5::Context),
     Blake3(blake3::Hasher),
+    OpenSsl(OpenSslBufferedHash),
 }
 
 impl StreamingHasher {
@@ -208,6 +254,12 @@ impl StreamingHasher {
             "sha1" => Some(StreamingHasher::Sha1(sha1::Sha1::new())),
             "md5" => Some(StreamingHasher::Md5(md5::Context::new())),
             "blake3" => Some(StreamingHasher::Blake3(blake3::Hasher::new())),
+            algo if message_digest_for_hash_algorithm(algo).is_some() => {
+                Some(StreamingHasher::OpenSsl(OpenSslBufferedHash {
+                    algorithm: algo.to_string(),
+                    data: Vec::new(),
+                }))
+            }
             _ => None,
         }
     }
@@ -221,6 +273,7 @@ impl StreamingHasher {
             StreamingHasher::Blake3(hasher) => {
                 hasher.update(data);
             }
+            StreamingHasher::OpenSsl(buffered) => buffered.data.extend_from_slice(data),
         }
     }
 
@@ -249,6 +302,13 @@ impl StreamingHasher {
                 out[..32].copy_from_slice(res.as_bytes());
                 32
             }
+            StreamingHasher::OpenSsl(buffered) => {
+                let digest =
+                    openssl_hash_digest(&buffered.algorithm, &buffered.data).unwrap_or_default();
+                let len = digest.len().min(64);
+                out[..len].copy_from_slice(&digest[..len]);
+                len
+            }
         }
     }
 
@@ -259,6 +319,9 @@ impl StreamingHasher {
             StreamingHasher::Sha1(hasher) => hasher.finalize().to_vec(),
             StreamingHasher::Md5(ctx) => ctx.finalize().0.to_vec(),
             StreamingHasher::Blake3(hasher) => hasher.finalize().as_bytes().to_vec(),
+            StreamingHasher::OpenSsl(buffered) => {
+                openssl_hash_digest(&buffered.algorithm, &buffered.data).unwrap_or_default()
+            }
         }
     }
 }
@@ -315,6 +378,9 @@ impl StreamingHmac {
                     key_32[..self.key_bytes.len()].copy_from_slice(&self.key_bytes);
                 }
                 blake3::keyed_hash(&key_32, &self.data).as_bytes().to_vec()
+            }
+            algo if message_digest_for_hash_algorithm(algo).is_some() => {
+                openssl_hmac_digest(algo, &self.key_bytes, &self.data).unwrap_or_default()
             }
             _ => Vec::new(),
         }
@@ -389,6 +455,21 @@ fn parse_hash_algorithm(
         }
         if slice.eq_ignore_ascii_case(b"blake3") {
             return Ok("blake3".to_string());
+        }
+        if slice.eq_ignore_ascii_case(b"sha224") || slice.eq_ignore_ascii_case(b"sha-224") {
+            return Ok("sha224".to_string());
+        }
+        if slice.eq_ignore_ascii_case(b"ripemd160") || slice.eq_ignore_ascii_case(b"ripemd-160") {
+            return Ok("ripemd160".to_string());
+        }
+        if slice.eq_ignore_ascii_case(b"sha3-256") {
+            return Ok("sha3256".to_string());
+        }
+        if slice.eq_ignore_ascii_case(b"sha3-384") {
+            return Ok("sha3384".to_string());
+        }
+        if slice.eq_ignore_ascii_case(b"sha3-512") {
+            return Ok("sha3512".to_string());
         }
     }
     let lossy = s.to_rust_string_lossy(scope);
@@ -977,6 +1058,13 @@ pub fn setup_crypto_api(
 
     install_key_object_class(scope, crypto_obj);
 
+    let random_int_func: _ = v8::FunctionTemplate::new(scope, random_int_callback);
+    let random_int_instance: _ = random_int_func.get_function(scope).unwrap();
+    let random_int_key: _ = v8::String::new(scope, "randomInt").unwrap();
+    crypto_obj.set(scope, random_int_key.into(), random_int_instance.into());
+
+    super::crypto_x509::install_x509_certificate(scope, crypto_obj);
+
     // 设置crypto对象到全局
     global.set(scope, crypto_key.into(), crypto_obj.into());
     Ok(())
@@ -1499,6 +1587,116 @@ fn random_bytes_callback(
     }
 }
 
+fn random_int_uniform(min: u64, max: u64) -> u64 {
+    debug_assert!(min < max);
+    let range = max - min;
+    if range == 1 {
+        return min;
+    }
+    let bit_len = 64 - range.leading_zeros() as usize;
+    let mask = if bit_len == 64 {
+        u64::MAX
+    } else {
+        (1u64 << bit_len) - 1
+    };
+    loop {
+        let mut bytes = [0u8; 8];
+        fill_secure_random(&mut bytes);
+        let value = u64::from_be_bytes(bytes) & mask;
+        if value < range {
+            return min + value;
+        }
+    }
+}
+
+fn random_int_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut retval: v8::ReturnValue,
+) {
+    if args.length() == 0 {
+        let message =
+            v8::String::new(scope, "The \"max\" argument must be of type number").unwrap();
+        let error = v8::Exception::type_error(scope, message);
+        scope.throw_exception(error);
+        return;
+    }
+
+    let (min, max, callback_index) = {
+        let mut callback_index = None;
+        if args.length() >= 2 && args.get(1).is_function() {
+            let max = match args.get(0).integer_value(scope).and_then(|n| {
+                if n >= 1 {
+                    Some(n as u64)
+                } else {
+                    None
+                }
+            }) {
+                Some(max) => max,
+                None => {
+                    let message = v8::String::new(scope, "\"max\" must be greater than 0").unwrap();
+                    let error = v8::Exception::range_error(scope, message);
+                    scope.throw_exception(error);
+                    return;
+                }
+            };
+            callback_index = Some(1);
+            (0_u64, max, callback_index)
+        } else if args.length() >= 2 {
+            let min = args.get(0).integer_value(scope).unwrap_or(0) as u64;
+            let max = match args.get(1).integer_value(scope) {
+                Some(n) if n > min as i64 => n as u64,
+                _ => {
+                    let message = v8::String::new(
+                        scope,
+                        "\"min\" must be less than \"max\" and all arguments must be of type number",
+                    )
+                    .unwrap();
+                    let error = v8::Exception::range_error(scope, message);
+                    scope.throw_exception(error);
+                    return;
+                }
+            };
+            if args.length() >= 3 && args.get(2).is_function() {
+                callback_index = Some(2);
+            }
+            (min, max, callback_index)
+        } else {
+            let max = match args.get(0).integer_value(scope).and_then(|n| {
+                if n >= 1 {
+                    Some(n as u64)
+                } else {
+                    None
+                }
+            }) {
+                Some(max) => max,
+                None => {
+                    let message = v8::String::new(scope, "\"max\" must be greater than 0").unwrap();
+                    let error = v8::Exception::range_error(scope, message);
+                    scope.throw_exception(error);
+                    return;
+                }
+            };
+            (0_u64, max, callback_index)
+        }
+    };
+
+    let value = random_int_uniform(min, max);
+
+    if let Some(index) = callback_index {
+        let callback = args.get(index);
+        if let Ok(cb_func) = v8::Local::<v8::Function>::try_from(callback) {
+            let null_val = v8::null(scope).into();
+            let undefined_val = v8::undefined(scope).into();
+            let int_val = v8::Integer::new_from_unsigned(scope, value as u32);
+            let cb_args: &[v8::Local<v8::Value>] = &[null_val, int_val.into()];
+            cb_func.call(scope, undefined_val, cb_args);
+        }
+    }
+
+    retval.set(v8::Integer::new_from_unsigned(scope, value as u32).into());
+}
+
 fn random_bytes_sync_callback(
     scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,
@@ -1569,6 +1767,7 @@ fn get_cipher(algorithm: &str) -> Option<Cipher> {
         "aes-128-gcm" | "aes128-gcm" => Some(Cipher::aes_128_gcm()),
         "aes-192-gcm" | "aes192-gcm" => Some(Cipher::aes_192_gcm()),
         "aes-256-gcm" | "aes256-gcm" => Some(Cipher::aes_256_gcm()),
+        "chacha20-poly1305" => Some(Cipher::chacha20_poly1305()),
         _ => None,
     }
 }
@@ -1579,6 +1778,7 @@ fn expected_cipher_key_len(algorithm: &str) -> Option<usize> {
         value if value.starts_with("aes-128-") || value.starts_with("aes128-") => Some(16),
         value if value.starts_with("aes-192-") || value.starts_with("aes192-") => Some(24),
         value if value.starts_with("aes-256-") || value.starts_with("aes256-") => Some(32),
+        "chacha20-poly1305" => Some(32),
         _ => None,
     }
 }
@@ -1594,7 +1794,7 @@ fn expected_cipher_iv_len(algorithm: &str) -> Option<usize> {
         {
             Some(16)
         }
-        value if value.contains("-gcm") => Some(12),
+        value if value.contains("-gcm") || value == "chacha20-poly1305" => Some(12),
         value if value.contains("-ecb") => Some(0),
         _ => None,
     }
@@ -1604,8 +1804,13 @@ fn is_ctr_cipher(algorithm: &str) -> bool {
     normalize_cipher_algorithm(algorithm).contains("ctr")
 }
 
+fn is_aead_cipher(algorithm: &str) -> bool {
+    let algorithm = normalize_cipher_algorithm(algorithm);
+    algorithm.contains("-gcm") || algorithm == "chacha20-poly1305"
+}
+
 fn is_gcm_cipher(algorithm: &str) -> bool {
-    normalize_cipher_algorithm(algorithm).contains("-gcm")
+    is_aead_cipher(algorithm)
 }
 
 /// 创建加密/解密器辅助函数
@@ -1714,7 +1919,7 @@ fn cipher_set_auth_tag_callback(
     };
 
     if tag.is_empty() || tag.len() > 16 {
-        throw_crypto_error(scope, "invalid auth tag length");
+        throw_crypto_error(scope, "invalid authentication tag length");
         return;
     }
 
@@ -2884,7 +3089,7 @@ fn cipher_final_callback(
             if !is_encrypt {
                 let tag = object_array_buffer_property(scope, this, "_authTag");
                 if tag.is_empty() {
-                    throw_crypto_error(scope, "auth tag is required for AES-GCM");
+                    throw_crypto_error(scope, "auth tag is required for AEAD cipher");
                     return;
                 }
                 if let Err(error) = crypter.set_tag(&tag) {
