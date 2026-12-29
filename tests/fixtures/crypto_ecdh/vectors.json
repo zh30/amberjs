@@ -1,0 +1,11 @@
+{
+  "generatedWith": "node v24.22.1",
+  "prime256v1": {
+    "curve": "prime256v1",
+    "alicePrivateHex": "c968139f8a4c099e5c2afc7a8031a0eefdb84d3d3cf4eb195d927e4e9cb58f72",
+    "bobPrivateHex": "8f4c8b69612dd966f9624aa4d4bf74670410d9a145a947c268a4e6c82b1f30",
+    "alicePublicHex": "0459a402b1c93c15308bc80fc60ed1e0c751137ea5ed0fad43ee2a3e863575c3c3b097ed7e2d93aa69ee6f888d7fb8a6cbe0a725024a798fa3009396172b5b50de",
+    "bobPublicHex": "048f5c2f419c1f6696fd3c49c677e86263225137334dfce7a22a0886cd432448ed94a2ad42cbc0f22573c4b051d0166d2a0136df5c57e1d98072caf954a926dd82",
+    "secretHex": "4263f9cbcb859e31ef2a3163ce32ee0d20eed72e89ab7ea66fffbc3abb8879dc"
+  }
+}
