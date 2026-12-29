@@ -53,6 +53,19 @@ fn run_js_test_with_stderr(code: &str) -> (String, String) {
     (stdout_lines.join("\n"), stderr)
 }
 
+/// Every console.log line must be `PASS` — a single PASS with trailing FAIL used to pass.
+fn assert_all_pass(output: &str, context: &str) {
+    let lines: Vec<&str> = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    assert!(!lines.is_empty(), "{context}: no output");
+    for line in &lines {
+        assert_eq!(*line, "PASS", "{context}: unexpected line {line:?}");
+    }
+}
+
 // ==================== pbkdf2Sync Tests ====================
 
 #[test]
@@ -78,11 +91,7 @@ console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 32 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected SHA256 PBKDF2 to work: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }
 
 #[test]
@@ -94,11 +103,7 @@ console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 64 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected SHA512 PBKDF2 to work: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }
 
 #[test]
@@ -110,11 +115,7 @@ console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 16 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected MD5 PBKDF2 to work: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }
 
 #[test]
@@ -126,11 +127,7 @@ console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 20 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected SHA1 PBKDF2 to work: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }
 
 #[test]
@@ -141,11 +138,7 @@ const result = crypto.pbkdf2Sync('password', 'salt', 10000, 32, 'sha256');
 console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected default iterations to work: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }
 
 #[test]
@@ -158,11 +151,7 @@ const areDifferent = result1.some((b, i) => b !== result2[i]);
 console.log(areDifferent ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected different salts to produce different results: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }
 
 #[test]
@@ -175,11 +164,7 @@ const areDifferent = result1.some((b, i) => b !== result2[i]);
 console.log(areDifferent ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected different passwords to produce different results: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }
 
 #[test]
@@ -194,11 +179,7 @@ console.log(result32.length === 32 ? 'PASS' : 'FAIL');
 console.log(result64.length === 64 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected correct key lengths: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }
 
 #[test]
@@ -209,11 +190,7 @@ const result = crypto.pbkdf2Sync('password', 'salt', 1000, 32, 'sha256');
 console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected Buffer return: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }
 
 #[test]
@@ -226,11 +203,7 @@ const areDifferent = result1.some((b, i) => b !== result2[i]);
 console.log(areDifferent ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected iterations to affect result: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }
 
 #[test]
@@ -242,11 +215,7 @@ console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 32 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected empty password to work: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }
 
 #[test]
@@ -258,11 +227,7 @@ console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 32 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected empty salt to work: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }
 
 #[test]
@@ -288,11 +253,7 @@ console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 256 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected large keylen to work: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }
 
 // ==================== pbkdf2 (Async) Tests ====================
@@ -319,11 +280,7 @@ const result = crypto.pbkdf2('password', 'salt', 1, 32, 'sha256');
 console.log(result instanceof Promise ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected pbkdf2 to return Promise: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }
 
 #[test]
@@ -338,11 +295,7 @@ crypto.pbkdf2('password', 'salt', 1, 32, 'sha256').then(result => {
 });
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected async PBKDF2 to resolve: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }
 
 #[test]
@@ -356,11 +309,7 @@ crypto.pbkdf2('password', 'salt', 1, 32, 'sha256').then(result => {
 });
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected async SHA256 PBKDF2 to work: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }
 
 #[test]
@@ -375,11 +324,7 @@ crypto.pbkdf2('password', 'salt', 1, 64, 'sha512').then(result => {
 });
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected async SHA512 PBKDF2 to work: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }
 
 #[test]
@@ -393,11 +338,7 @@ crypto.pbkdf2('password', 'salt', 1, 16, 'md5').then(result => {
 });
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected async MD5 PBKDF2 to work: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }
 
 #[test]
@@ -411,11 +352,7 @@ fn test_pbkdf2_async_await() {
 })();
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected async/await PBKDF2 to work: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }
 
 #[test]
@@ -430,11 +367,7 @@ fn test_pbkdf2_async_consistent_with_sync() {
 })();
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected async and sync to produce same result: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }
 
 // ==================== Edge Cases ====================
@@ -462,11 +395,7 @@ crypto.pbkdf2('password', 'salt', 1, 32, 'unsupported').catch(err => {
 });
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected async error for unsupported algorithm: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }
 
 #[test]
@@ -477,11 +406,7 @@ const result = crypto.pbkdf2Sync('密码', 'salt', 1, 32, 'sha256');
 console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected UTF-8 password to work: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }
 
 #[test]
@@ -492,11 +417,7 @@ const result = crypto.pbkdf2Sync('password', '盐', 1, 32, 'sha256');
 console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected UTF-8 salt to work: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }
 
 // ==================== Known Test Vectors ====================
@@ -513,15 +434,9 @@ const result = crypto.pbkdf2Sync('password', 'salt', 1, 32, 'sha256');
 // Convert Uint8Array to hex string using Array.from for amberjs compatibility
 const resultHex = Array.from(result).map(b => b.toString(16).padStart(2, '0')).join('');
 console.log(resultHex === expected ? 'PASS' : 'FAIL');
-console.log('Expected: ' + expected);
-console.log('Got: ' + resultHex);
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected known test vector to match: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }
 
 #[test]
@@ -534,9 +449,5 @@ console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 32 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected high iteration count to work: {}",
-        output
-    );
+    assert_all_pass(&output, "pbkdf2");
 }

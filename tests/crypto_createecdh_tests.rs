@@ -32,6 +32,18 @@ fn run_js_test(code: &str) -> String {
     lines.join("\n")
 }
 
+fn assert_all_pass(output: &str, context: &str) {
+    let lines: Vec<&str> = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    assert!(!lines.is_empty(), "{context}: no output");
+    for line in &lines {
+        assert_eq!(*line, "PASS", "{context}: unexpected line {line:?}");
+    }
+}
+
 // ==================== createECDH Tests ====================
 
 #[test]
@@ -56,11 +68,7 @@ const ecdh = crypto.createECDH('prime256v1');
 console.log(typeof ecdh === 'object' && ecdh !== null ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected createECDH to return object: {}",
-        output
-    );
+    assert_all_pass(&output, "ecdh");
 }
 
 #[test]
@@ -87,11 +95,7 @@ console.log(hasSetPublicKey ? 'PASS' : 'FAIL');
 console.log(hasSetPrivateKey ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected all ECDH properties to exist: {}",
-        output
-    );
+    assert_all_pass(&output, "ecdh");
 }
 
 #[test]
@@ -103,11 +107,7 @@ console.log(ecdh.privateKey.length > 0 ? 'PASS' : 'FAIL');
 console.log(ecdh.publicKey.length > 0 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected ECDH with prime256v1: {}",
-        output
-    );
+    assert_all_pass(&output, "ecdh");
 }
 
 #[test]
@@ -119,11 +119,7 @@ console.log(ecdh.privateKey.length > 0 ? 'PASS' : 'FAIL');
 console.log(ecdh.publicKey.length > 0 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected ECDH with secp256r1: {}",
-        output
-    );
+    assert_all_pass(&output, "ecdh");
 }
 
 #[test]
@@ -135,11 +131,7 @@ console.log(ecdh.privateKey.length > 0 ? 'PASS' : 'FAIL');
 console.log(ecdh.publicKey.length > 0 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected ECDH with secp384r1: {}",
-        output
-    );
+    assert_all_pass(&output, "ecdh");
 }
 
 #[test]
@@ -151,11 +143,7 @@ console.log(ecdh.privateKey.length > 0 ? 'PASS' : 'FAIL');
 console.log(ecdh.publicKey.length > 0 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected ECDH with secp521r1: {}",
-        output
-    );
+    assert_all_pass(&output, "ecdh");
 }
 
 #[test]
@@ -174,11 +162,7 @@ console.log(bobSecret.length > 0 ? 'PASS' : 'FAIL');
 console.log(aliceSecret.length === bobSecret.length ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected computeSecret to work: {}",
-        output
-    );
+    assert_all_pass(&output, "ecdh");
 }
 
 #[test]
@@ -195,11 +179,7 @@ console.log(typeof aliceSecret === 'string' ? 'PASS' : 'FAIL');
 console.log(aliceSecret.length > 0 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected computeSecret with hex encoding: {}",
-        output
-    );
+    assert_all_pass(&output, "ecdh");
 }
 
 #[test]
@@ -216,11 +196,7 @@ console.log(typeof aliceSecret === 'string' ? 'PASS' : 'FAIL');
 console.log(aliceSecret.length > 0 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected computeSecret with base64 encoding: {}",
-        output
-    );
+    assert_all_pass(&output, "ecdh");
 }
 
 #[test]
@@ -235,11 +211,7 @@ console.log(typeof keys.publicKey === 'string' ? 'PASS' : 'FAIL');
 console.log(keys.publicKey.length > 0 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected generateKeys to work: {}",
-        output
-    );
+    assert_all_pass(&output, "ecdh");
 }
 
 #[test]
@@ -253,11 +225,7 @@ console.log(Buffer.isBuffer(publicKey) ? 'PASS' : 'FAIL');
 console.log(publicKey.length === 65 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected getPublicKey to work: {}",
-        output
-    );
+    assert_all_pass(&output, "ecdh");
 }
 
 #[test]
@@ -271,11 +239,7 @@ console.log(Buffer.isBuffer(privateKey) ? 'PASS' : 'FAIL');
 console.log(privateKey.length === 32 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected getPrivateKey to work: {}",
-        output
-    );
+    assert_all_pass(&output, "ecdh");
 }
 
 #[test]
@@ -298,11 +262,7 @@ const pubMatch = copied.length === originalPublicKey.length &&
 console.log(pubMatch ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected setPublicKey to work: {}",
-        output
-    );
+    assert_all_pass(&output, "ecdh");
 }
 
 #[test]
@@ -325,11 +285,7 @@ const privMatch = copiedPrivate.length === originalPrivateKey.length &&
 console.log(privMatch ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected setPrivateKey to work: {}",
-        output
-    );
+    assert_all_pass(&output, "ecdh");
 }
 
 #[test]
@@ -344,11 +300,7 @@ console.log(privateKeyHex ? 'PASS' : 'FAIL');
 console.log(publicKeyHex ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected keys to be hex strings: {}",
-        output
-    );
+    assert_all_pass(&output, "ecdh");
 }
 
 #[test]
@@ -362,11 +314,7 @@ console.log(ecdh1.privateKey !== ecdh2.privateKey ? 'PASS' : 'FAIL');
 console.log(ecdh1.publicKey !== ecdh2.publicKey ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected different instances to have different keys: {}",
-        output
-    );
+    assert_all_pass(&output, "ecdh");
 }
 
 #[test]
@@ -384,11 +332,7 @@ console.log(Buffer.isBuffer(aliceSecret) ? 'PASS' : 'FAIL');
 console.log(aliceSecret.length > 0 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected computeSecret with buffer: {}",
-        output
-    );
+    assert_all_pass(&output, "ecdh");
 }
 
 #[test]
@@ -418,11 +362,7 @@ console.log(equal ? 'PASS' : 'FAIL');
 console.log(aliceShared.length === 32 ? 'PASS' : 'FAIL'); // 256-bit / 32 bytes
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected key exchange roundtrip: {}",
-        output
-    );
+    assert_all_pass(&output, "ecdh");
 }
 
 #[test]
@@ -439,11 +379,7 @@ try {
 }
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected error for invalid curve: {}",
-        output
-    );
+    assert_all_pass(&output, "ecdh");
 }
 
 #[test]
@@ -469,9 +405,5 @@ try {
 }
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected computeSecret to reject missing or invalid peer key: {}",
-        output
-    );
+    assert_all_pass(&output, "ecdh");
 }

@@ -2,6 +2,10 @@
 use amberjs::runtime_minimal::MinimalRuntime;
 use serial_test::serial;
 
+// RFC 5869 appendix A.1 (sha256) — wrong HKDF must not pass on length alone.
+const RFC5869_A1_KEY: &str =
+    "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865";
+
 #[test]
 #[serial]
 fn test_hkdf_exists() {
@@ -186,4 +190,37 @@ fn test_hkdf_large_keylen() {
     let result = runtime.execute_code(code);
     assert!(result.is_ok());
     assert_eq!(result.unwrap().trim(), "true");
+}
+
+#[test]
+#[serial]
+fn test_hkdf_sync_rfc5869_a1_vector() {
+    let mut runtime = MinimalRuntime::new().unwrap();
+    let code = r#"
+        const ikm = Buffer.from('0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b', 'hex');
+        const salt = Buffer.from('000102030405060708090a0b0c', 'hex');
+        const info = Buffer.from('f0f1f2f3f4f5f6f7f8f9', 'hex');
+        const result = crypto.hkdfSync('sha256', ikm, salt, info, 42);
+        result.toString('hex');
+    "#;
+    let result = runtime.execute_code(code);
+    assert!(result.is_ok(), "{:?}", result);
+    assert_eq!(result.unwrap().trim(), RFC5869_A1_KEY);
+}
+
+#[test]
+#[serial]
+fn test_hkdf_sync_rfc5869_a3_empty_salt_info_vector() {
+    let mut runtime = MinimalRuntime::new().unwrap();
+    let code = r#"
+        const ikm = Buffer.from('0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b', 'hex');
+        const result = crypto.hkdfSync('sha256', ikm, '', '', 42);
+        result.toString('hex');
+    "#;
+    let result = runtime.execute_code(code);
+    assert!(result.is_ok(), "{:?}", result);
+    assert_eq!(
+        result.unwrap().trim(),
+        "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8"
+    );
 }

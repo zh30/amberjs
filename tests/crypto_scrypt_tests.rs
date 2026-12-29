@@ -33,6 +33,19 @@ fn run_js_test(code: &str) -> String {
     lines.join("\n")
 }
 
+/// Every console.log line must be `PASS` — a single PASS with trailing FAIL used to pass.
+fn assert_all_pass(output: &str, context: &str) {
+    let lines: Vec<&str> = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    assert!(!lines.is_empty(), "{context}: no output");
+    for line in &lines {
+        assert_eq!(*line, "PASS", "{context}: unexpected line {line:?}");
+    }
+}
+
 // ==================== scryptSync Tests ====================
 
 #[test]
@@ -58,11 +71,7 @@ console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 32 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected basic scryptSync to work: {}",
-        output
-    );
+    assert_all_pass(&output, "scrypt");
 }
 
 #[test]
@@ -75,11 +84,7 @@ const hex = Array.from(result, b => b.toString(16).padStart(2, '0')).join('');
 console.log(hex === expected ? 'PASS' : hex);
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected scryptSync to match RFC 7914 vector: {}",
-        output
-    );
+    assert_all_pass(&output, "scrypt");
 }
 
 #[test]
@@ -92,11 +97,7 @@ console.log(result16.length === 16 ? 'PASS' : 'FAIL');
 console.log(result64.length === 64 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected custom keylen to work: {}",
-        output
-    );
+    assert_all_pass(&output, "scrypt");
 }
 
 #[test]
@@ -112,11 +113,7 @@ console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 32 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected scryptSync with options to work: {}",
-        output
-    );
+    assert_all_pass(&output, "scrypt");
 }
 
 #[test]
@@ -129,11 +126,7 @@ const areDifferent = result1.some((b, i) => b !== result2[i]);
 console.log(areDifferent ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected different salts to produce different results: {}",
-        output
-    );
+    assert_all_pass(&output, "scrypt");
 }
 
 #[test]
@@ -146,11 +139,7 @@ const areDifferent = result1.some((b, i) => b !== result2[i]);
 console.log(areDifferent ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected different passwords to produce different results: {}",
-        output
-    );
+    assert_all_pass(&output, "scrypt");
 }
 
 #[test]
@@ -162,11 +151,7 @@ console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 32 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected empty password to work: {}",
-        output
-    );
+    assert_all_pass(&output, "scrypt");
 }
 
 #[test]
@@ -178,11 +163,7 @@ console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 32 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected empty salt to work: {}",
-        output
-    );
+    assert_all_pass(&output, "scrypt");
 }
 
 #[test]
@@ -193,11 +174,7 @@ const result = crypto.scryptSync('password', 'salt', 64);
 console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected Buffer return: {}",
-        output
-    );
+    assert_all_pass(&output, "scrypt");
 }
 
 #[test]
@@ -209,11 +186,7 @@ console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 256 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected max keylen to work: {}",
-        output
-    );
+    assert_all_pass(&output, "scrypt");
 }
 
 // ==================== scrypt (Async) Tests ====================
@@ -240,11 +213,7 @@ const result = crypto.scrypt('password', 'salt', 32);
 console.log(result instanceof Promise ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected scrypt to return Promise: {}",
-        output
-    );
+    assert_all_pass(&output, "scrypt");
 }
 
 #[test]
@@ -259,11 +228,7 @@ crypto.scrypt('password', 'salt', 32).then(result => {
 });
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected async scrypt to resolve: {}",
-        output
-    );
+    assert_all_pass(&output, "scrypt");
 }
 
 #[test]
@@ -278,11 +243,7 @@ fn test_scrypt_async_known_rfc7914_vector() {
 })();
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected async scrypt to match RFC 7914 vector: {}",
-        output
-    );
+    assert_all_pass(&output, "scrypt");
 }
 
 #[test]
@@ -296,11 +257,7 @@ crypto.scrypt('password', 'salt', 32).then(result => {
 });
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected async scrypt to work: {}",
-        output
-    );
+    assert_all_pass(&output, "scrypt");
 }
 
 #[test]
@@ -315,11 +272,7 @@ crypto.scrypt('password', 'salt', 32, { N: 1024, r: 8, p: 1 }).then(result => {
 });
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected async scrypt with options to work: {}",
-        output
-    );
+    assert_all_pass(&output, "scrypt");
 }
 
 #[test]
@@ -333,11 +286,7 @@ fn test_scrypt_async_await() {
 })();
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected async/await scrypt to work: {}",
-        output
-    );
+    assert_all_pass(&output, "scrypt");
 }
 
 #[test]
@@ -352,11 +301,7 @@ fn test_scrypt_async_consistent_with_sync() {
 })();
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected async and sync to produce same result: {}",
-        output
-    );
+    assert_all_pass(&output, "scrypt");
 }
 
 // ==================== Callback Pattern Tests ====================
@@ -374,11 +319,7 @@ crypto.scrypt('password', 'salt', 32, function(err, result) {
 });
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected callback pattern to work: {}",
-        output
-    );
+    assert_all_pass(&output, "scrypt");
 }
 
 #[test]
@@ -394,11 +335,7 @@ crypto.scrypt('password', 'salt', 32, { N: 1024 }, function(err, result) {
 });
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected callback with options to work: {}",
-        output
-    );
+    assert_all_pass(&output, "scrypt");
 }
 
 // ==================== Edge Cases ====================
@@ -411,11 +348,7 @@ const result = crypto.scryptSync('密码', 'salt', 32);
 console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected UTF-8 password to work: {}",
-        output
-    );
+    assert_all_pass(&output, "scrypt");
 }
 
 #[test]
@@ -426,11 +359,7 @@ const result = crypto.scryptSync('password', '盐', 32);
 console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected UTF-8 salt to work: {}",
-        output
-    );
+    assert_all_pass(&output, "scrypt");
 }
 
 #[test]
@@ -442,11 +371,7 @@ console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 128 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected large keylen to work: {}",
-        output
-    );
+    assert_all_pass(&output, "scrypt");
 }
 
 #[test]
@@ -458,11 +383,7 @@ console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 32 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected default parameters to work: {}",
-        output
-    );
+    assert_all_pass(&output, "scrypt");
 }
 
 // ==================== Performance Note Tests ====================
@@ -477,9 +398,5 @@ console.log(Buffer.isBuffer(result) ? 'PASS' : 'FAIL');
 console.log(result.length === 16 ? 'PASS' : 'FAIL');
 "#;
     let output = run_js_test(code);
-    assert!(
-        output.contains("PASS"),
-        "Expected low cost parameters for fast testing: {}",
-        output
-    );
+    assert_all_pass(&output, "scrypt");
 }
