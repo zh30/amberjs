@@ -156,6 +156,49 @@ fn incomplete_utf8_tail(bytes: &[u8]) -> usize {
     }
 }
 
+fn normalize_decoder_encoding(encoding: &str) -> Option<&'static str> {
+    match encoding {
+        "utf-8" | "utf8" | "unicode-1-1-utf-8" => Some("utf-8"),
+        "utf-16le" | "utf-16-le" => Some("utf-16le"),
+        "utf-16be" | "utf-16-be" => Some("utf-16be"),
+        "utf-16" => Some("utf-16"),
+        _ => encoding_rs::Encoding::for_label(encoding.as_bytes()).and_then(|enc| {
+            if enc == encoding_rs::UTF_8 {
+                Some("utf-8")
+            } else if enc == encoding_rs::UTF_16LE {
+                Some("utf-16le")
+            } else if enc == encoding_rs::UTF_16BE {
+                Some("utf-16be")
+            } else {
+                None
+            }
+        }),
+    }
+}
+
+fn incomplete_decoder_tail(encoding: &str, bytes: &[u8]) -> usize {
+    if encoding == "utf-16le" || encoding == "utf-16be" || encoding == "utf-16" {
+        return bytes.len() % 2;
+    }
+    incomplete_utf8_tail(bytes)
+}
+
+fn decode_text_decoder_bytes(encoding: &str, bytes: &[u8], fatal: bool) -> Result<String, ()> {
+    let enc = match encoding {
+        "utf-8" => encoding_rs::UTF_8,
+        "utf-16le" | "utf-16" => encoding_rs::UTF_16LE,
+        "utf-16be" => encoding_rs::UTF_16BE,
+        _ => return Err(()),
+    };
+    if fatal {
+        enc.decode_without_bom_handling_and_without_replacement(bytes)
+            .ok_or(())
+            .map(|cow| cow.into_owned())
+    } else {
+        Ok(enc.decode_without_bom_handling(bytes).0.into_owned())
+    }
+}
+
 fn read_bytes(scope: &mut v8::PinScope, input: v8::Local<v8::Value>) -> Result<Vec<u8>, ()> {
     if input.is_uint8_array() {
         let array = v8::Local::<v8::Uint8Array>::try_from(input).map_err(|_| ())?;
@@ -309,20 +352,18 @@ fn text_decoder_constructor(
             .map(|s| s.to_rust_string_lossy(scope).to_lowercase())
             .unwrap_or_else(|| "utf-8".to_string())
     };
-    // Validate encoding
-    let valid_encodings: _ = ["utf-8", "utf8", "unicode-1-1-utf-8"];
-    let normalized_encoding: _ = if valid_encodings.contains(&encoding_str.as_str()) {
-        "utf-8"
-    } else {
-        // For now, only support UTF-8
-        let error: _ = v8::String::new(
-            scope,
-            &format!("TextDecoder: unsupported encoding '{}'", encoding_str),
-        )
-        .unwrap();
-        let error_obj: _ = v8::Exception::range_error(scope, error);
-        scope.throw_exception(error_obj.into());
-        return;
+    let normalized_encoding = match normalize_decoder_encoding(&encoding_str) {
+        Some(label) => label,
+        None => {
+            let error: _ = v8::String::new(
+                scope,
+                &format!("TextDecoder: unsupported encoding '{}'", encoding_str),
+            )
+            .unwrap();
+            let error_obj: _ = v8::Exception::range_error(scope, error);
+            scope.throw_exception(error_obj.into());
+            return;
+        }
     };
     if !require_construct_call(scope, &args, "TextDecoder") {
         return;
@@ -405,34 +446,50 @@ fn text_decoder_decode(
         }
     };
     pending.extend(incoming);
+    let encoding_key = v8::String::new(scope, "encoding").unwrap();
+    let encoding_label = this_obj
+        .get(scope, encoding_key.into())
+        .and_then(|v| v.to_string(scope))
+        .map(|s| s.to_rust_string_lossy(scope))
+        .unwrap_or_else(|| "utf-8".to_string());
     let tail = if stream {
-        incomplete_utf8_tail(&pending)
+        incomplete_decoder_tail(&encoding_label, &pending)
     } else {
         0
     };
-    let split = pending.len() - tail;
+    let split = pending.len().saturating_sub(tail);
     let body = pending[..split].to_vec();
     let kept = pending[split..].to_vec();
     let already_saw_bom = bom_seen(scope, this_obj);
     let mut decode_from = body.as_slice();
     let mut mark_bom = already_saw_bom;
-    if !ignore_bom && !already_saw_bom && decode_from.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        decode_from = &decode_from[3..];
-        mark_bom = true;
+    if !ignore_bom && !already_saw_bom {
+        if encoding_label == "utf-8" && decode_from.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            decode_from = &decode_from[3..];
+            mark_bom = true;
+        } else if (encoding_label == "utf-16le" || encoding_label == "utf-16")
+            && decode_from.starts_with(&[0xFF, 0xFE])
+        {
+            decode_from = &decode_from[2..];
+            mark_bom = true;
+        } else if encoding_label == "utf-16be" && decode_from.starts_with(&[0xFE, 0xFF]) {
+            decode_from = &decode_from[2..];
+            mark_bom = true;
+        } else if !already_saw_bom && (!decode_from.is_empty() || !stream) {
+            mark_bom = true;
+        }
     } else if !already_saw_bom && (!decode_from.is_empty() || !stream) {
         mark_bom = true;
     }
-    let utf8 = encoding_rs::Encoding::for_label(b"utf-8").unwrap();
-    let decoded = if fatal {
-        match utf8.decode_without_bom_handling_and_without_replacement(decode_from) {
-            Some(decoded) => decoded.into_owned(),
-            None => {
-                throw_type_error(scope, "The encoded data was not valid UTF-8");
-                return;
-            }
+    let decoded = match decode_text_decoder_bytes(&encoding_label, decode_from, fatal) {
+        Ok(decoded) => decoded,
+        Err(()) => {
+            throw_type_error(
+                scope,
+                &format!("The encoded data was not valid for encoding {encoding_label}"),
+            );
+            return;
         }
-    } else {
-        utf8.decode_without_bom_handling(decode_from).0.into_owned()
     };
     write_pending(scope, this_obj, &kept);
     set_bom_seen(scope, this_obj, mark_bom);

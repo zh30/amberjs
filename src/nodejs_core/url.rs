@@ -868,6 +868,7 @@ pub fn create_require_url_module<'s>(
                 if let Some(futp) = obj.get(scope, futp_key.into()) {
                     if futp.is_function() {
                         attach_legacy_url_helpers(scope, obj);
+                        attach_url_to_http_options_helper(scope, obj);
                         return obj;
                     }
                 }
@@ -891,6 +892,7 @@ pub fn create_require_url_module<'s>(
     url_module.set(scope, futp_key.into(), file_url_to_path.into());
     url_module.set(scope, ptfu_key.into(), path_to_file_url.into());
     attach_legacy_url_helpers(scope, url_module);
+    attach_url_to_http_options_helper(scope, url_module);
 
     let cache_key = v8::String::new(scope, "__amber_node_url").unwrap();
     global.set(scope, cache_key.into(), url_module.into());
@@ -914,6 +916,41 @@ fn attach_legacy_url_helpers(scope: &mut v8::PinScope, url_module: v8::Local<v8:
     url_module.set(scope, parse_key.into(), parse_fn.into());
     url_module.set(scope, format_key.into(), format_fn.into());
     url_module.set(scope, resolve_key.into(), resolve_fn.into());
+}
+
+fn attach_url_to_http_options_helper(scope: &mut v8::PinScope, url_module: v8::Local<v8::Object>) {
+    let helper_key = v8::String::new(scope, "urlToHttpOptions").unwrap();
+    if url_module
+        .get(scope, helper_key.into())
+        .map(|v| v.is_function())
+        .unwrap_or(false)
+    {
+        return;
+    }
+    let source = v8::String::new(
+        scope,
+        r#"(function(url) {
+            const URLCtor = globalThis.URL;
+            if (!(url instanceof URLCtor)) {
+                throw new TypeError('The "url" argument must be an instance of URL');
+            }
+            const path = url.pathname + url.search;
+            return {
+                protocol: url.protocol,
+                hostname: url.hostname,
+                hash: url.hash,
+                search: url.search,
+                pathname: url.pathname,
+                path: path || '/',
+                href: url.href,
+            };
+        })"#,
+    )
+    .unwrap();
+    let script = v8::Script::compile(scope, source, None).unwrap();
+    let factory = script.run(scope).unwrap();
+    let factory_fn = v8::Local::<v8::Function>::try_from(factory).unwrap();
+    url_module.set(scope, helper_key.into(), factory_fn.into());
 }
 
 fn throw_file_url_error(scope: &mut v8::PinScope, err: &FileUrlError) {

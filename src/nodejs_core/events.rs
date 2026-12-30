@@ -901,6 +901,88 @@ pub fn setup_events_api(
             return typeof emitter.listenerCount === 'function' ? emitter.listenerCount(type) : 0;
         };
 
+        EventEmitter.errorMonitor = Symbol.for('events.errorMonitor');
+
+        EventEmitter.addAbortListener = function(signal, listener) {
+            if (signal == null) {
+                throw new TypeError('The "signal" argument must be an AbortSignal');
+            }
+            if (typeof listener !== 'function') {
+                throw new TypeError('The "listener" argument must be a function');
+            }
+            if (signal.aborted) {
+                listener();
+                return function removeAbortListener() {};
+            }
+            signal.addEventListener('abort', listener);
+            return function removeAbortListener() {
+                signal.removeEventListener('abort', listener);
+            };
+        };
+
+        EventEmitter.on = function(emitter, eventName, options) {
+            if (emitter == null || typeof emitter.on !== 'function') {
+                throw new TypeError('The "emitter" argument must be an instance of EventEmitter');
+            }
+            const signal = options && options.signal;
+            async function* eventsOn() {
+                const queue = [];
+                let resume;
+                const notify = () => {
+                    if (resume) {
+                        const r = resume;
+                        resume = undefined;
+                        r();
+                    }
+                };
+                const listener = (...args) => {
+                    queue.push(args);
+                    notify();
+                };
+                const errorListener = (err) => {
+                    queue.push(Promise.reject(err));
+                    notify();
+                };
+                emitter.on(eventName, listener);
+                if (eventName !== 'error') {
+                    emitter.on('error', errorListener);
+                }
+                const onAbort = () => notify();
+                if (signal) {
+                    if (signal.aborted) {
+                        return;
+                    }
+                    signal.addEventListener('abort', onAbort);
+                }
+                try {
+                    while (true) {
+                        while (queue.length === 0) {
+                            if (signal && signal.aborted) {
+                                return;
+                            }
+                            await new Promise((resolve) => {
+                                resume = resolve;
+                            });
+                        }
+                        const next = queue.shift();
+                        if (next && typeof next.then === 'function') {
+                            throw await next;
+                        }
+                        yield next;
+                    }
+                } finally {
+                    emitter.removeListener(eventName, listener);
+                    if (eventName !== 'error') {
+                        emitter.removeListener('error', errorListener);
+                    }
+                    if (signal) {
+                        signal.removeEventListener('abort', onAbort);
+                    }
+                }
+            }
+            return eventsOn();
+        };
+
         EventEmitter.once = function(emitter, type, options) {
             const signal = options && options.signal;
             return new Promise((resolve, reject) => {

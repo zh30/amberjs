@@ -333,6 +333,49 @@ pub fn setup_util_api(
             '(?:\\u0007|\\u001B\\u005C|\\u009C))' +
             '|(?:(?:\\d{1,4}(?:;\\d{0,4})*)?' +
             '[\\dA-PR-TZcf-ntqry=><~]))', 'g');
+        util.isDeepStrictEqual = function isDeepStrictEqual(a, b) {
+            const seen = new WeakMap();
+            function inner(x, y) {
+                if (x === y) return true;
+                if (x === null || y === null) return x === y;
+                if (typeof x !== typeof y) return false;
+                if (Array.isArray(x)) {
+                    if (!Array.isArray(y) || x.length !== y.length) return false;
+                    let map = seen.get(x);
+                    if (map && map.has(y)) return true;
+                    if (!map) {
+                        map = new WeakSet();
+                        seen.set(x, map);
+                    }
+                    map.add(y);
+                    for (let i = 0; i < x.length; i++) {
+                        if (!inner(x[i], y[i])) return false;
+                    }
+                    return true;
+                }
+                if (typeof x === 'object') {
+                    if (typeof y !== 'object') return false;
+                    let map = seen.get(x);
+                    if (map && map.has(y)) return true;
+                    if (!map) {
+                        map = new WeakSet();
+                        seen.set(x, map);
+                    }
+                    map.add(y);
+                    const keysX = Object.keys(x);
+                    const keysY = Object.keys(y);
+                    if (keysX.length !== keysY.length) return false;
+                    for (const key of keysX) {
+                        if (!Object.prototype.hasOwnProperty.call(y, key)) return false;
+                        if (!inner(x[key], y[key])) return false;
+                    }
+                    return true;
+                }
+                return false;
+            }
+            return inner(a, b);
+        };
+
         util.stripVTControlCharacters = function stripVTControlCharacters(str) {
             if (typeof str !== 'string') {
                 const error = new TypeError('The "str" argument must be of type string');

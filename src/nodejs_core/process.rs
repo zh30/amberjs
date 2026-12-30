@@ -958,6 +958,17 @@ fn create_process_env_object<'scope>(
         env_obj.set(scope, key_value.into(), env_value.into());
     }
 
+    // esbuild uses worker_threads + Atomics.wait when this is unset; Amber's
+    // MessagePort transfer path is not complete yet — force the execFileSync path.
+    let wt_key = v8::String::new(scope, "ESBUILD_WORKER_THREADS").unwrap();
+    let inject_esbuild_worker_threads = env_obj
+        .get(scope, wt_key.into())
+        .is_none_or(|value| value.is_undefined());
+    if inject_esbuild_worker_threads {
+        let wt_val = v8::String::new(scope, "0").unwrap();
+        env_obj.set(scope, wt_key.into(), wt_val.into());
+    }
+
     let is_sandbox = crate::permissions::sandbox_strict_env();
     wrap_process_env_proxy(scope, env_obj, is_sandbox)
 }

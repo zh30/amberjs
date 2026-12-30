@@ -64,6 +64,20 @@ fn spawn_sync_honors_input() {
 
 #[test]
 #[serial]
+fn spawn_sync_with_input_returns_buffer_stdout_without_encoding() {
+    let (ok, stdout, combined) = run_eval(
+        r#"
+        const cp = require('child_process');
+        const res = cp.spawnSync('/bin/bash', ['-c', 'printf ok'], { input: Buffer.alloc(0) });
+        console.log([Buffer.isBuffer(res.stdout), res.stdout.toString()].join('|'));
+        "#,
+    );
+    assert!(ok, "spawnSync input buffer stdout failed: {combined}");
+    assert_eq!(stdout, "true|ok");
+}
+
+#[test]
+#[serial]
 fn exec_file_sync_runs_with_options() {
     let (ok, stdout, combined) = run_eval(
         r#"

@@ -46,7 +46,7 @@ Summary: **30 PASS**, **9 FAIL**, **0 EXEMPT**, **0 ERROR** (total 39).
 | glob | 15.0.16 | PASS |  |
 | node-fetch | 3.3.2 | PASS |  |
 | got | 16.3.2 | FAIL | exit node=0 amber=1 |
-| esbuild | 0.28.2 | FAIL | exit node=0 amber=124 |
+| esbuild | 0.28.2 | PASS | |
 | rxjs | 7.8.2 | PASS |  |
 | typescript | 7.1.2 | PASS |  |
 | pino | 10.4.0 | FAIL | exit node=0 amber=1 |

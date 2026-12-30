@@ -953,6 +953,39 @@ pub fn setup_http_api(
             511: 'Network Authentication Required'
         };
 
+        http.validateHeaderName = function(name, label) {
+            if (name === undefined || name === null) {
+                throw new TypeError('Header name must be a non-empty string');
+            }
+            const s = String(name);
+            if (s.length === 0) {
+                throw new TypeError('Header name must be a non-empty string');
+            }
+            for (let i = 0; i < s.length; i++) {
+                const c = s.charCodeAt(i);
+                if (c < 33 || c > 126 || c === 58) {
+                    const err = new TypeError(`Invalid character in header name [${s}]`);
+                    err.code = 'ERR_INVALID_HTTP_TOKEN';
+                    throw err;
+                }
+            }
+        };
+
+        http.validateHeaderValue = function(name, value) {
+            if (value === undefined || value === null) {
+                return;
+            }
+            const s = String(value);
+            for (let i = 0; i < s.length; i++) {
+                const c = s.charCodeAt(i);
+                if (c === 0 || c === 10 || c === 13) {
+                    const err = new TypeError(`Invalid character in header content [${name}]`);
+                    err.code = 'ERR_INVALID_HTTP_TOKEN';
+                    throw err;
+                }
+            }
+        };
+
         const EE = globalThis.EventEmitter || function() {};
         const proto = (EE.prototype || Object.prototype);
 
