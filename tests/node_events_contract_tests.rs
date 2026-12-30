@@ -150,8 +150,7 @@ fn event_emitter_once_promise_and_abort_signal() {
 #[test]
 #[serial]
 fn node_events_exports_used_by_got_and_friends() {
-    let out = run(
-        r#"
+    let out = run(r#"
         const events = require('events');
         [
           typeof events.on,
@@ -159,8 +158,7 @@ fn node_events_exports_used_by_got_and_friends() {
           typeof events.errorMonitor,
           events.errorMonitor === Symbol.for('events.errorMonitor')
         ].join('|');
-        "#,
-    );
+        "#);
     assert_eq!(out, "function|function|symbol|true");
 }
 

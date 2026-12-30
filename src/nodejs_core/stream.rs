@@ -2801,6 +2801,41 @@ pub fn setup_stream_api(
             }
         }
 
+        function installDestroy(proto) {
+            if (!proto || typeof proto.destroy === 'function') {
+                return;
+            }
+            proto.destroy = function destroy(err) {
+                if (this.destroyed) {
+                    return this;
+                }
+                this.destroyed = true;
+                if (err) {
+                    this.errored = err;
+                }
+                const done = (error) => {
+                    const emitErr = error || err;
+                    if (emitErr && typeof this.emit === 'function') {
+                        this.emit('error', emitErr);
+                    }
+                    if (typeof this.emit === 'function') {
+                        this.emit('close');
+                    }
+                };
+                if (typeof this._destroy === 'function') {
+                    try {
+                        this._destroy(err, done);
+                    } catch (error) {
+                        done(error);
+                    }
+                } else {
+                    done();
+                }
+                return this;
+            };
+        }
+        installDestroy(Stream.prototype);
+
         function finished(stream, options, callback) {
             if (typeof options === 'function') {
                 callback = options;

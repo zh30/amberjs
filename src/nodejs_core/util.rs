@@ -411,6 +411,7 @@ pub fn setup_util_api(
         types.isTypedArray = types.isTypedArray || (v => ArrayBuffer.isView(v) && !(v instanceof DataView));
         types.isWeakMap = types.isWeakMap || (v => v instanceof WeakMap);
         types.isWeakSet = types.isWeakSet || (v => v instanceof WeakSet);
+        types.isProxy = types.isProxy || (() => false);
     })();
     "#;
     if let Some(code) = v8::String::new(scope, util_script) {

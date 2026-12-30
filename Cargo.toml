@@ -130,7 +130,7 @@ crossbeam = "0.8"
 memmap2 = "0.9"
 
 # HTTP Server for Server mode
-tiny_http = "0.12"
+tiny_http = "0.12.2"
 
 # Embedded SQLite for amber:db
 rusqlite = { version = "0.43", features = ["bundled", "hooks"] }

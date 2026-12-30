@@ -161,7 +161,8 @@ fn normalize_decoder_encoding(encoding: &str) -> Option<&'static str> {
         "utf-8" | "utf8" | "unicode-1-1-utf-8" => Some("utf-8"),
         "utf-16le" | "utf-16-le" => Some("utf-16le"),
         "utf-16be" | "utf-16-be" => Some("utf-16be"),
-        "utf-16" => Some("utf-16"),
+        // Per Web/Node contract: bare `utf-16` without endianness is rejected at construction.
+        "utf-16" => None,
         _ => encoding_rs::Encoding::for_label(encoding.as_bytes()).and_then(|enc| {
             if enc == encoding_rs::UTF_8 {
                 Some("utf-8")
@@ -177,7 +178,7 @@ fn normalize_decoder_encoding(encoding: &str) -> Option<&'static str> {
 }
 
 fn incomplete_decoder_tail(encoding: &str, bytes: &[u8]) -> usize {
-    if encoding == "utf-16le" || encoding == "utf-16be" || encoding == "utf-16" {
+    if encoding == "utf-16le" || encoding == "utf-16be" {
         return bytes.len() % 2;
     }
     incomplete_utf8_tail(bytes)
@@ -186,7 +187,7 @@ fn incomplete_decoder_tail(encoding: &str, bytes: &[u8]) -> usize {
 fn decode_text_decoder_bytes(encoding: &str, bytes: &[u8], fatal: bool) -> Result<String, ()> {
     let enc = match encoding {
         "utf-8" => encoding_rs::UTF_8,
-        "utf-16le" | "utf-16" => encoding_rs::UTF_16LE,
+        "utf-16le" => encoding_rs::UTF_16LE,
         "utf-16be" => encoding_rs::UTF_16BE,
         _ => return Err(()),
     };
@@ -467,9 +468,7 @@ fn text_decoder_decode(
         if encoding_label == "utf-8" && decode_from.starts_with(&[0xEF, 0xBB, 0xBF]) {
             decode_from = &decode_from[3..];
             mark_bom = true;
-        } else if (encoding_label == "utf-16le" || encoding_label == "utf-16")
-            && decode_from.starts_with(&[0xFF, 0xFE])
-        {
+        } else if encoding_label == "utf-16le" && decode_from.starts_with(&[0xFF, 0xFE]) {
             decode_from = &decode_from[2..];
             mark_bom = true;
         } else if encoding_label == "utf-16be" && decode_from.starts_with(&[0xFE, 0xFF]) {

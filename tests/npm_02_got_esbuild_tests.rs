@@ -29,20 +29,26 @@ fn npm_02_esbuild_transform_sync_matches_node() {
     let smoke = workspace.join("_smoke");
     std::fs::create_dir_all(&smoke).expect("smoke dir");
     let script = smoke.join("esbuild.cjs");
-    std::fs::copy(
-        root.join("tests/npm_smoke/scripts/esbuild.cjs"),
-        &script,
-    )
-    .expect("copy esbuild smoke script");
+    std::fs::copy(root.join("tests/npm_smoke/scripts/esbuild.cjs"), &script)
+        .expect("copy esbuild smoke script");
     let amber = amber_bin();
-    assert!(amber.is_file(), "amber binary missing at {}", amber.display());
+    assert!(
+        amber.is_file(),
+        "amber binary missing at {}",
+        amber.display()
+    );
 
     let node_out = Command::new("node")
         .arg(&script)
         .current_dir(&workspace)
         .output()
         .expect("node esbuild smoke");
-    assert_eq!(node_out.status.code(), Some(0), "node stderr: {:?}", node_out.stderr);
+    assert_eq!(
+        node_out.status.code(),
+        Some(0),
+        "node stderr: {:?}",
+        node_out.stderr
+    );
 
     let amber_out = Command::new(&amber)
         .args(["run", script.to_str().unwrap()])
