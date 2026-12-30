@@ -53,7 +53,7 @@ When `amber run --seed <u64>` is set, `randomBytes` / `randomBytesSync` fill fro
 
 ## Reachability
 
-The CLI `amber` binary installs this object from `src/runtime_minimal.rs` (`setup_legacy_web_apis` then `nodejs_core::crypto::setup_crypto_api`, then Web Crypto for `subtle` / `randomUUID` / `getRandomValues`). Library users reach `setup_crypto_api` through `amberjs::nodejs_core`. The contract is not feature-gated.
+The CLI `amber` binary installs this object from `nodejs_core::crypto::setup_crypto_api` on the global `crypto` object, with `timingSafeEqual` from `runtime_minimal::setup_legacy_web_apis`, then Web Crypto (`subtle` / `randomUUID` / `getRandomValues`) in `install_extended_apis`. Library users reach `setup_crypto_api` through `amberjs::nodejs_core`. The contract is not feature-gated.
 
 ## Tests
 
