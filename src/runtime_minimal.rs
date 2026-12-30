@@ -12325,11 +12325,9 @@ impl MinimalRuntime {
                     return;
                 }
 
-                let mut diff: u8 = 0;
-                for i in 0..bytes_a.len() {
-                    diff |= bytes_a[i] ^ bytes_b[i];
-                }
-                retval.set(v8::Boolean::new(scope, diff == 0).into());
+                retval.set(
+                    v8::Boolean::new(scope, constant_time_eq(&bytes_a, &bytes_b)).into(),
+                );
             },
         );
         let timing_safe_equal_fn = match timing_safe_equal_fn {
