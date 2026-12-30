@@ -953,6 +953,39 @@ pub fn setup_http_api(
             511: 'Network Authentication Required'
         };
 
+        http.validateHeaderName = function(name, label) {
+            if (name === undefined || name === null) {
+                throw new TypeError('Header name must be a non-empty string');
+            }
+            const s = String(name);
+            if (s.length === 0) {
+                throw new TypeError('Header name must be a non-empty string');
+            }
+            for (let i = 0; i < s.length; i++) {
+                const c = s.charCodeAt(i);
+                if (c < 33 || c > 126 || c === 58) {
+                    const err = new TypeError(`Invalid character in header name [${s}]`);
+                    err.code = 'ERR_INVALID_HTTP_TOKEN';
+                    throw err;
+                }
+            }
+        };
+
+        http.validateHeaderValue = function(name, value) {
+            if (value === undefined || value === null) {
+                return;
+            }
+            const s = String(value);
+            for (let i = 0; i < s.length; i++) {
+                const c = s.charCodeAt(i);
+                if (c === 0 || c === 10 || c === 13) {
+                    const err = new TypeError(`Invalid character in header content [${name}]`);
+                    err.code = 'ERR_INVALID_HTTP_TOKEN';
+                    throw err;
+                }
+            }
+        };
+
         const EE = globalThis.EventEmitter || function() {};
         const proto = (EE.prototype || Object.prototype);
 
@@ -1021,6 +1054,56 @@ pub fn setup_http_api(
             this._paused = false;
             return this;
         };
+        function bodyToBuffer(msg) {
+            if (msg._bodyBuffer) {
+                return msg._bodyBuffer;
+            }
+            const body = msg.body;
+            if (body === undefined || body === null) {
+                return null;
+            }
+            if (typeof Buffer !== 'undefined' && Buffer.isBuffer(body)) {
+                msg._bodyBuffer = body;
+                return body;
+            }
+            const enc = msg._encoding || msg.readableEncoding || 'utf8';
+            msg._bodyBuffer = Buffer.from(String(body), enc);
+            return msg._bodyBuffer;
+        }
+        IncomingMessage.prototype.read = function readChunk(size) {
+            const buf = bodyToBuffer(this);
+            if (!buf) {
+                this.readableEnded = true;
+                return null;
+            }
+            const pos = this._readPos || 0;
+            if (pos >= buf.length) {
+                this.readableEnded = true;
+                return null;
+            }
+            const end = (typeof size === 'number' && size > 0)
+                ? Math.min(pos + size, buf.length)
+                : buf.length;
+            const slice = buf.subarray(pos, end);
+            this._readPos = end;
+            if (this._readPos >= buf.length) {
+                this.readableEnded = true;
+            }
+            const enc = this._encoding || this.readableEncoding;
+            return enc ? slice.toString(enc) : slice;
+        };
+        Object.defineProperty(IncomingMessage.prototype, 'readableLength', {
+            get() {
+                const buf = bodyToBuffer(this);
+                if (!buf) {
+                    return 0;
+                }
+                return Math.max(0, buf.length - (this._readPos || 0));
+            },
+            configurable: true,
+            enumerable: true,
+        });
+        IncomingMessage.prototype.readable = true;
         http.IncomingMessage = IncomingMessage;
 
         function ServerResponse(req) {
@@ -2257,6 +2340,40 @@ fn install_http_event_methods(scope: &mut v8::PinScope, obj: &v8::Local<v8::Obje
 
 /// 安装 IncomingMessage.pipe(dest)：'data' → dest.write，'end' → dest.end()
 /// （与 stream pipe 同一转发器模型；chunk 用 utf8 编码实参）。
+/// Readable stream surface for client responses (got and other pull-mode consumers).
+fn install_http_res_readable(scope: &mut v8::PinScope, obj: &v8::Local<v8::Object>) {
+    let global = scope.get_current_context().global(scope);
+    let http_key = v8::String::new(scope, "http").unwrap();
+    let Some(http_val) = global.get(scope, http_key.into()) else {
+        return;
+    };
+    let Ok(http_obj) = v8::Local::<v8::Object>::try_from(http_val) else {
+        return;
+    };
+    let im_key = v8::String::new(scope, "IncomingMessage").unwrap();
+    let Some(im_val) = http_obj.get(scope, im_key.into()) else {
+        return;
+    };
+    let Ok(im_ctor) = v8::Local::<v8::Object>::try_from(im_val) else {
+        return;
+    };
+    let proto_key = v8::String::new(scope, "prototype").unwrap();
+    let Some(proto_val) = im_ctor.get(scope, proto_key.into()) else {
+        return;
+    };
+    let Ok(im_proto) = v8::Local::<v8::Object>::try_from(proto_val) else {
+        return;
+    };
+    let _ = obj.set_prototype(scope, im_proto.into());
+
+    let read_key = v8::String::new(scope, "read").unwrap();
+    if obj.get(scope, read_key.into()).is_none() {
+        if let Some(read_val) = im_proto.get(scope, read_key.into()) {
+            obj.set(scope, read_key.into(), read_val);
+        }
+    }
+}
+
 fn install_http_res_pipe(scope: &mut v8::PinScope, obj: &v8::Local<v8::Object>) {
     let pipe_func = v8::FunctionTemplate::new(
         scope,
@@ -2841,6 +2958,26 @@ fn create_response_object_with_data<'a>(
     let body_key: _ = v8::String::new(scope, "body").unwrap();
     let body_val = body_chunk_v8_value(scope, body);
     res_obj.set(scope, body_key.into(), body_val);
+
+    let read_pos_key = v8::String::new(scope, "_readPos").unwrap();
+    res_obj.set(
+        scope,
+        read_pos_key.into(),
+        v8::Integer::new(scope, 0).into(),
+    );
+    let readable_key = v8::String::new(scope, "readable").unwrap();
+    res_obj.set(
+        scope,
+        readable_key.into(),
+        v8::Boolean::new(scope, true).into(),
+    );
+    let ended_key = v8::String::new(scope, "readableEnded").unwrap();
+    res_obj.set(
+        scope,
+        ended_key.into(),
+        v8::Boolean::new(scope, false).into(),
+    );
+    install_http_res_readable(scope, &res_obj);
 
     // bodyLength
     let body_length_key: _ = v8::String::new(scope, "bodyLength").unwrap();

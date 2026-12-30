@@ -149,6 +149,47 @@ fn event_emitter_once_promise_and_abort_signal() {
 
 #[test]
 #[serial]
+fn node_events_exports_used_by_got_and_friends() {
+    let out = run(r#"
+        const events = require('events');
+        [
+          typeof events.on,
+          typeof events.addAbortListener,
+          typeof events.errorMonitor,
+          events.errorMonitor === Symbol.for('events.errorMonitor')
+        ].join('|');
+        "#);
+    assert_eq!(out, "function|function|symbol|true");
+}
+
+#[test]
+#[serial]
+fn esm_exports_on_and_add_abort_listener_from_node_events() {
+    let dir = TempDir::new().expect("temp dir");
+    let main_path = dir.path().join("main.mjs");
+    let mut rt = runtime();
+    rt.set_main_module_path(&main_path);
+    rt.execute_code(
+        r#"
+        import { on, addAbortListener, errorMonitor } from 'node:events';
+        export const forceNativeModule = true;
+        globalThis.__nodeEventsNamed = [
+          typeof on,
+          typeof addAbortListener,
+          typeof errorMonitor,
+          errorMonitor === Symbol.for('events.errorMonitor')
+        ].join('|');
+        "#,
+    )
+    .expect("esm execute");
+    let result = rt
+        .execute_code("globalThis.__nodeEventsNamed")
+        .expect("read esm result");
+    assert_eq!(result.trim(), "function|function|symbol|true");
+}
+
+#[test]
+#[serial]
 fn esm_named_and_default_export_event_emitter() {
     let dir = TempDir::new().expect("temp dir");
     let main_path = dir.path().join("main.mjs");

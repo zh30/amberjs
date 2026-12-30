@@ -652,6 +652,33 @@ pub fn setup_dns_api(
     .unwrap();
     dns_obj.set(scope, get_servers_key.into(), get_servers_instance.into());
 
+    // Resolver hint flags (Node dns constants)
+    let set_dns_flag = |name: &str, value: i32| {
+        let key = v8::String::new(scope, name).unwrap();
+        let val = v8::Integer::new(scope, value);
+        dns_obj.set(scope, key.into(), val.into());
+    };
+    set_dns_flag("ADDRCONFIG", 1024);
+    set_dns_flag("ALL", 256);
+    set_dns_flag("V4MAPPED", 2048);
+
+    let default_order_key = v8::String::new(scope, "getDefaultResultOrder").unwrap();
+    let default_order_instance = v8::FunctionTemplate::new(
+        scope,
+        |_scope: &mut v8::PinScope,
+         _args: v8::FunctionCallbackArguments,
+         mut retval: v8::ReturnValue| {
+            retval.set(v8::String::new(_scope, "verbatim").unwrap().into());
+        },
+    )
+    .get_function(scope)
+    .unwrap();
+    dns_obj.set(
+        scope,
+        default_order_key.into(),
+        default_order_instance.into(),
+    );
+
     // Set dns as global
     let dns_key = v8::String::new(scope, "dns").unwrap();
     global.set(scope, dns_key.into(), dns_obj.into());

@@ -237,6 +237,8 @@ tls.Server.prototype.unref
 http.Agent
 http.globalAgent.createConnection
 http.globalAgent.getPoolStats
+http.validateHeaderName
+http.validateHeaderValue
 https.Agent
 https.Agent.prototype._acquire
 https.Agent.prototype._activeCount
@@ -249,6 +251,7 @@ https.Agent.prototype.destroy
 https.Agent.prototype.getName
 
 dns.getServers
+dns.getDefaultResultOrder
 http2.getDefaultSettings
 http2.getPackedSettings
 http2.getUnpackedSettings
@@ -278,6 +281,7 @@ fs.write
 fs.writeSync
 
 # Own process, standard streams and host facts that no permission covers.
+os.endianness
 os.arch
 os.cpus
 os.freemem

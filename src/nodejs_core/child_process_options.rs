@@ -1,6 +1,5 @@
 //! Shared `child_process` option parsing and `std::process::Command` configuration.
 use rusty_v8 as v8;
-use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -223,8 +222,10 @@ pub fn cp_options_from_v8_object(
 
     let enc_key = v8::String::new(scope, "encoding").unwrap();
     if let Some(enc_v) = opts.get(scope, enc_key.into()) {
-        if let Some(s) = enc_v.to_string(scope) {
-            options.encoding = Some(s.to_rust_string_lossy(scope));
+        if !enc_v.is_undefined() && !enc_v.is_null() {
+            if let Some(s) = enc_v.to_string(scope) {
+                options.encoding = Some(s.to_rust_string_lossy(scope));
+            }
         }
     }
 
@@ -288,13 +289,16 @@ pub fn write_input_to_stdin(
     let Some(bytes) = input else {
         return Ok(());
     };
-    if bytes.is_empty() {
+    let Some(mut stdin) = child.stdin.take() else {
         return Ok(());
-    }
-    if let Some(stdin) = child.stdin.as_mut() {
+    };
+    if !bytes.is_empty() {
+        use std::io::Write;
         stdin.write_all(bytes)?;
         stdin.flush()?;
     }
+    // Drop closes the pipe so sync children waiting on stdin EOF can proceed.
+    drop(stdin);
     Ok(())
 }
 

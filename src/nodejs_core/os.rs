@@ -15,6 +15,11 @@ pub fn setup_os_api(
     let arch_instance: _ = arch_func.get_function(scope).unwrap();
     let arch_key: _ = v8::String::new(scope, "arch").unwrap();
     os_obj.set(scope, arch_key.into(), arch_instance.into());
+    // endianness
+    let endianness_func: _ = v8::FunctionTemplate::new(scope, os_endianness_callback);
+    let endianness_instance: _ = endianness_func.get_function(scope).unwrap();
+    let endianness_key: _ = v8::String::new(scope, "endianness").unwrap();
+    os_obj.set(scope, endianness_key.into(), endianness_instance.into());
     // platform
     let platform_func: _ = v8::FunctionTemplate::new(scope, os_platform_callback);
     let platform_instance: _ = platform_func.get_function(scope).unwrap();
@@ -285,6 +290,19 @@ pub fn setup_os_api(
     global.set(scope, os_key.into(), os_obj.into());
     Ok(())
 }
+fn os_endianness_callback(
+    scope: &mut v8::PinScope,
+    _args: v8::FunctionCallbackArguments,
+    mut retval: v8::ReturnValue,
+) {
+    let endianness = if cfg!(target_endian = "little") {
+        "LE"
+    } else {
+        "BE"
+    };
+    retval.set(v8::String::new(scope, endianness).unwrap().into());
+}
+
 fn os_arch_callback(
     scope: &mut v8::PinScope,
     _args: v8::FunctionCallbackArguments,
