@@ -7,7 +7,7 @@ Node 22 reference output. This table is **not** the Node conformance scorecard g
 
 Generated: 2026-12-28T03:42:09Z (UTC) · git `719f9e4d9a25` · runner `tests/npm_smoke/run_npm_smoke.sh`
 
-Summary: **30 PASS**, **9 FAIL**, **0 EXEMPT**, **0 ERROR** (total 39).
+Summary: **31 PASS**, **8 FAIL**, **0 EXEMPT**, **0 ERROR** (total 39).
 
 | Package | Version | Status | Notes |
 | --- | --- | --- | --- |
@@ -17,7 +17,7 @@ Summary: **30 PASS**, **9 FAIL**, **0 EXEMPT**, **0 ERROR** (total 39).
 | dayjs | 1.11.23 | PASS |  |
 | debug | 4.4.3 | PASS |  |
 | dotenv | 18.0.10 | PASS |  |
-| eslint | 10.17.0 | FAIL | exit node=0 amber=1 |
+| eslint | 10.17.0 | PASS |  |
 | iconv-lite | 0.7.3 | PASS |  |
 | inquirer | 16.0.3 | FAIL | exit node=0 amber=1 |
 | js-yaml | 5.6.1 | PASS |  |
