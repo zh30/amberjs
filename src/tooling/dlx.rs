@@ -3,6 +3,7 @@
 //! Fetches and executes packages from npm registry on the fly without local installation,
 //! caching binaries globally in `~/.amberjs/x_cache/` for instant subsequent execution.
 
+use crate::package_manager::{PackageManager, PackageManagerConfig};
 use anyhow::{anyhow, Result};
 use flate2::read::GzDecoder;
 use serde_json::Value;
@@ -10,6 +11,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use tar::Archive;
+
+const X_DEPS_INSTALLED_MARKER: &str = ".amberjs-x-deps-installed";
 
 /// Get the global cache directory for `amber x`
 pub fn get_x_cache_dir() -> PathBuf {
@@ -41,6 +44,45 @@ fn sanitize_cache_name(name: &str, version: &str) -> String {
     format!("{}@{}", clean_name, version)
 }
 
+fn x_registry_tarball_cache_dir() -> PathBuf {
+    get_x_cache_dir().join("registry_cache")
+}
+
+/// Populate `package_dir/node_modules` from the root package's `dependencies` field.
+fn ensure_transitive_dependencies_installed(package_dir: &Path) -> Result<()> {
+    let pkg_json_path = package_dir.join("package.json");
+    if !pkg_json_path.exists() {
+        return Ok(());
+    }
+
+    let content = fs::read_to_string(&pkg_json_path)?;
+    let pkg_info: Value = serde_json::from_str(&content)?;
+    let has_runtime_deps = pkg_info
+        .get("dependencies")
+        .and_then(|deps| deps.as_object())
+        .is_some_and(|deps| !deps.is_empty());
+    if !has_runtime_deps {
+        return Ok(());
+    }
+
+    let marker = package_dir.join(X_DEPS_INSTALLED_MARKER);
+    if marker.exists() {
+        return Ok(());
+    }
+
+    let node_modules = package_dir.join("node_modules");
+    let config = PackageManagerConfig {
+        registry_url: "https://registry.npmjs.org/".to_string(),
+        cache_dir: x_registry_tarball_cache_dir(),
+        node_modules_dir: node_modules,
+        timeout_secs: 120,
+    };
+    let pm = PackageManager::new(config)?;
+    pm.install_runtime_dependencies_for_package_dir(package_dir)?;
+    fs::write(&marker, "1")?;
+    Ok(())
+}
+
 /// Fetch and extract package to cache directory, returning the package root directory
 pub fn ensure_package_cached(pkg_spec: &str) -> Result<PathBuf> {
     let (name, ver_opt) = parse_pkg_spec(pkg_spec);
@@ -52,6 +94,7 @@ pub fn ensure_package_cached(pkg_spec: &str) -> Result<PathBuf> {
     let target_dir = cache_base.join(&folder_name);
 
     if target_dir.join("package.json").exists() {
+        ensure_transitive_dependencies_installed(&target_dir)?;
         return Ok(target_dir);
     }
 
@@ -117,6 +160,7 @@ pub fn ensure_package_cached(pkg_spec: &str) -> Result<PathBuf> {
         entry.unpack(dest_file)?;
     }
 
+    ensure_transitive_dependencies_installed(&target_dir)?;
     Ok(target_dir)
 }
 

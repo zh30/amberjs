@@ -1131,6 +1131,16 @@ impl PackageManager {
         }
         Ok(())
     }
+
+    /// Install runtime `dependencies` for a package tree already extracted on disk.
+    ///
+    /// Used by `amber x` after unpacking the top-level package into its cache folder;
+    /// dependencies are placed in `config.node_modules_dir` (typically `<pkg>/node_modules`).
+    pub fn install_runtime_dependencies_for_package_dir(&self, package_dir: &Path) -> Result<()> {
+        let mut seen = HashSet::new();
+        self.install_package_dependency_tree(package_dir, &mut seen)
+    }
+
     /// Parse package.json file
     pub fn parse_package_json(&self, path: &Path) -> Result<PackageJson> {
         check_fs_read_permission(path)?;

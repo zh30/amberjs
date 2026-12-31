@@ -3348,6 +3348,29 @@ fn fs_close_callback(
     retval.set(v8::undefined(scope).into());
 }
 
+fn fs_stat_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut retval: v8::ReturnValue,
+) {
+    let Some(callback) = require_callback(scope, &args, "stat") else {
+        return;
+    };
+    let path = arg_text(scope, args.get(0));
+    if !ensure_fs_permission(scope, PermissionAction::Read, &path) {
+        return;
+    }
+    enqueue_fs_job(
+        scope,
+        FsDelivery::Callback {
+            callback,
+            shape: FsCallbackShape::Value,
+        },
+        FsWork::Stat { path, follow: true },
+    );
+    retval.set(v8::undefined(scope).into());
+}
+
 fn fs_lstat_callback(
     scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,
@@ -3779,6 +3802,8 @@ fn install_stable_fs_methods(scope: &mut v8::PinScope, fs_obj: v8::Local<v8::Obj
         }};
     }
 
+    bind_fn!(fs_obj, "statSync", fs_stat_sync_callback);
+    bind_fn!(fs_obj, "stat", fs_stat_callback);
     bind_fn!(fs_obj, "lstatSync", fs_lstat_sync_callback);
     bind_fn!(fs_obj, "lstat", fs_lstat_callback);
     bind_fn!(fs_obj, "copyFileSync", fs_copy_file_sync_callback);
