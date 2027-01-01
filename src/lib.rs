@@ -269,11 +269,18 @@ pub struct TestSuite {
     pub file: Option<String>,
     pub total_duration: Option<std::time::Duration>,
 }
-/// HTTP 服务器类型（占位符）
+/// Legacy HTTP server placeholder (not wired to a listener).
+///
+/// Prefer `amber serve` / `nodejs_core::http` for real servers. Constructing this
+/// type does not open a port or accept connections.
+#[deprecated(
+    note = "amberjs::Server is not implemented; use https_serve or Node `http.createServer` via the CLI runtime"
+)]
 #[derive(Debug, Clone)]
 pub struct Server {
     port: u16,
 }
+#[allow(deprecated)]
 impl Server {
     /// 创建新的服务器实例
     pub fn new(port: u16) -> Self {

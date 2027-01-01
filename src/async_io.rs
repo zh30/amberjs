@@ -351,10 +351,8 @@ mod tests {
             assert!(result.content.is_ok());
         }
     }
-    // ✅ 已修复: V8 Once实例毒化问题已解决 (2025-12-18)
-    // 并发测试已在 tests/concurrent_execution_tests.rs 中通过 V8 可用性检查实现
     #[tokio::test]
-    #[ignore = "V8 Once实例毒化问题已修复，此测试已移至主测试套件"]
+    #[ignore = "spawns multiple amberjs::Runtime concurrently; hangs under default lib test (V8 isolate contention)"]
     async fn test_concurrent_script_execution() {
         let manager: _ = AsyncIoManager::new(5);
         // 创建多个脚本

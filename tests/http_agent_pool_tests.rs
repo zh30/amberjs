@@ -136,13 +136,20 @@ fn test_http_agent_create_connection() {
         const agent = http.globalAgent;
         typeof agent.createConnection === 'function';
         const socket = agent.createConnection();
-        typeof socket === 'object';
+        typeof socket === 'object' && typeof socket.connect === 'function';
+        let threw = false;
+        try {
+          socket.connect();
+        } catch (e) {
+          threw = e && String(e.message || e).includes('not implemented');
+        }
+        threw;
     "#;
     let result = runtime.execute_code(code).expect("Execution failed");
     assert_eq!(
         result.trim(),
         "true",
-        "Agent.createConnection should return a socket object"
+        "Agent.createConnection must fail closed instead of faking a connected socket"
     );
 }
 

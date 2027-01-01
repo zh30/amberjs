@@ -233,7 +233,7 @@ tls.Server.prototype.unref
 
 # HTTP/2 pushes and file responses go through `fs`; the rest works on an open stream.
 
-# The placeholder socket of `http.Agent` does not connect; `https.Agent` connects in the probed `createConnection`.
+# `http.Agent.createConnection` fails closed (api-02); `https.Agent` uses real TLS sockets when probed.
 http.Agent
 http.globalAgent.createConnection
 http.globalAgent.getPoolStats
