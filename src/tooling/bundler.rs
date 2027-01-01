@@ -56,10 +56,7 @@ pub const TREE_SHAKE_UNIMPLEMENTED_MSG: &str =
 
 /// Emits the contracted notice for an unimplemented `--tree-shake` (stdout is unchanged).
 pub fn emit_tree_shake_unimplemented_notice() {
-    eprintln!(
-        "{} {}",
-        BUNDLE_WARNING_PREFIX, TREE_SHAKE_UNIMPLEMENTED_MSG
-    );
+    eprintln!("{} {}", BUNDLE_WARNING_PREFIX, TREE_SHAKE_UNIMPLEMENTED_MSG);
 }
 
 const BUNDLED_EXTENSIONS: &[&str] = &["js", "mjs", "cjs", "jsx", "ts", "tsx", "mts", "cts", "json"];

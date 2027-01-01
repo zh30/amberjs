@@ -7651,8 +7651,7 @@ fn session_isolate_per_call_echoes_twice() {
     );
 }
 
-#[test]
-/// cli-06 (v1-closeout / decision D6): unimplemented flags must be visible to users.
+// cli-06 (v1-closeout / decision D6): unimplemented flags must be visible to users.
 #[test]
 fn bundle_tree_shake_emits_contracted_warning() {
     let dir = tempdir().expect("tempdir");
@@ -7685,7 +7684,10 @@ fn bundle_tree_shake_emits_contracted_warning() {
             && combined.contains("--tree-shake is not implemented"),
         "cli-06: expected tree-shake warning. output: {combined}"
     );
-    assert!(outfile.is_file(), "bundle outfile should exist. output: {combined}");
+    assert!(
+        outfile.is_file(),
+        "bundle outfile should exist. output: {combined}"
+    );
 }
 
 #[test]
@@ -7742,11 +7744,7 @@ fn replay_verify_flag_emits_unimplemented_warning() {
     .expect("write trace");
 
     let output = Command::new(amber_path())
-        .args([
-            "replay",
-            trace_path.to_str().unwrap(),
-            "--verify",
-        ])
+        .args(["replay", trace_path.to_str().unwrap(), "--verify"])
         .output()
         .expect("amber replay --verify");
 
@@ -7760,7 +7758,8 @@ fn replay_verify_flag_emits_unimplemented_warning() {
         "replay --verify should still exit 0 in V1. output: {combined}"
     );
     assert!(
-        combined.contains("warning: amber replay:") && combined.contains("--verify is not implemented"),
+        combined.contains("warning: amber replay:")
+            && combined.contains("--verify is not implemented"),
         "cli-06: expected --verify warning. output: {combined}"
     );
 }

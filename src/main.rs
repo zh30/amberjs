@@ -5965,7 +5965,10 @@ fn main() -> Result<()> {
                     runtime.set_main_module_path(&script_buf);
 
                     if let Err(e) = runtime.execute_code(&code) {
-                        eprintln!("\n❌ Script execution error while replay command was running: {}", e);
+                        eprintln!(
+                            "\n❌ Script execution error while replay command was running: {}",
+                            e
+                        );
                         std::process::exit(1);
                     }
                     println!(
