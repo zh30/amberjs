@@ -2592,7 +2592,22 @@ fn write_fd(fd: i32, position: Option<u64>, bytes: &[u8]) -> std::io::Result<usi
         if position.is_some_and(|pos| pos > 0) {
             return Err(std::io::Error::from_raw_os_error(libc::ESPIPE));
         }
-        let n = unsafe { libc::write(fd, bytes.as_ptr() as *const libc::c_void, bytes.len()) };
+        let n = unsafe {
+            #[cfg(windows)]
+            {
+                let count: libc::c_uint = bytes.len().try_into().map_err(|_| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "write buffer length exceeds platform limit",
+                    )
+                })?;
+                libc::write(fd, bytes.as_ptr() as *const libc::c_void, count)
+            }
+            #[cfg(not(windows))]
+            {
+                libc::write(fd, bytes.as_ptr() as *const libc::c_void, bytes.len())
+            }
+        };
         if n < 0 {
             return Err(std::io::Error::last_os_error());
         }
