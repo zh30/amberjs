@@ -15,6 +15,7 @@ pub fn setup_assert_api(
     let strict_equal_fn = v8::Function::new(scope, assert_strict_equal).unwrap();
     let not_strict_equal_fn = v8::Function::new(scope, assert_not_strict_equal).unwrap();
     let deep_fn = v8::Function::new(scope, assert_deep_strict_equal).unwrap();
+    let not_deep_fn = v8::Function::new(scope, assert_not_deep_strict_equal).unwrap();
     let throws_fn = v8::Function::new(scope, assert_throws).unwrap();
     let fail_fn = v8::Function::new(scope, assert_fail).unwrap();
     let if_error_fn = v8::Function::new(scope, assert_if_error).unwrap();
@@ -28,6 +29,7 @@ pub fn setup_assert_api(
         ("notStrictEqual", not_strict_equal_fn),
         ("deepEqual", deep_fn),
         ("deepStrictEqual", deep_fn),
+        ("notDeepStrictEqual", not_deep_fn),
         ("throws", throws_fn),
         ("fail", fail_fn),
         ("ifError", if_error_fn),
@@ -333,17 +335,14 @@ fn assert_not_strict_equal(
     throw_assertion(scope, &message);
 }
 
-fn assert_deep_strict_equal(
+fn deep_strict_equal(
     scope: &mut v8::PinScope,
-    args: v8::FunctionCallbackArguments,
-    _rv: v8::ReturnValue,
-) {
-    let a = args.get(0);
-    let b = args.get(1);
+    a: v8::Local<v8::Value>,
+    b: v8::Local<v8::Value>,
+) -> bool {
     if a.strict_equals(b) {
-        return;
+        return true;
     }
-    // JSON-based deep compare for plain objects/arrays
     let json_key = v8::String::new(scope, "JSON").unwrap();
     let global = scope.get_current_context().global(scope);
     if let Some(json_val) = global.get(scope, json_key.into()) {
@@ -354,17 +353,44 @@ fn assert_deep_strict_equal(
                     let a_json = stringify.call(scope, json_obj.into(), &[a]);
                     let b_json = stringify.call(scope, json_obj.into(), &[b]);
                     if let (Some(aj), Some(bj)) = (a_json, b_json) {
-                        if aj.strict_equals(bj) {
-                            return;
-                        }
+                        return aj.strict_equals(bj);
                     }
                 }
             }
         }
     }
+    false
+}
+
+fn assert_deep_strict_equal(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    _rv: v8::ReturnValue,
+) {
+    let a = args.get(0);
+    let b = args.get(1);
+    if deep_strict_equal(scope, a, b) {
+        return;
+    }
     throw_assertion(
         scope,
         "AssertionError [ERR_ASSERTION]: Expected values to be deeply equal",
+    );
+}
+
+fn assert_not_deep_strict_equal(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    _rv: v8::ReturnValue,
+) {
+    let a = args.get(0);
+    let b = args.get(1);
+    if !deep_strict_equal(scope, a, b) {
+        return;
+    }
+    throw_assertion(
+        scope,
+        "AssertionError [ERR_ASSERTION]: Expected \"actual\" not to be deeply equal to \"expected\"",
     );
 }
 
