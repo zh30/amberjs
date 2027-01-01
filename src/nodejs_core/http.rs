@@ -1824,12 +1824,34 @@ fn http_agent_create_connection_callback(
     _args: v8::FunctionCallbackArguments,
     mut retval: v8::ReturnValue,
 ) {
-    // 返回一个模拟的 socket 对象
-    let socket_obj: _ = v8::Object::new(scope);
-    let connect_key: _ = v8::String::new(scope, "connect").unwrap();
-    let connect_val: _ = v8::String::new(scope, "[Socket connected]").unwrap();
-    socket_obj.set(scope, connect_key.into(), connect_val.into());
-    retval.set(socket_obj.into());
+    // Fail-closed (api-02): do not return a fake connected socket. Real pooled
+    // Agent sockets are not wired; callers must use `http.request` / `https.request`
+    // which open their own transports.
+    let src = r#"(function () {
+  const err = () => {
+    throw new Error(
+      'http.Agent.createConnection is not implemented; use http.request/https.request or pass no custom agent'
+    );
+  };
+  return {
+    connect: err,
+    write: err,
+    end: err,
+    destroy: err,
+    on: err,
+    once: err,
+    removeListener: err,
+  };
+})()"#;
+    if let Some(code) = v8::String::new(scope, src) {
+        if let Some(script) = v8::Script::compile(scope, code, None) {
+            if let Some(val) = script.run(scope) {
+                retval.set(val);
+                return;
+            }
+        }
+    }
+    retval.set(v8::undefined(scope).into());
 }
 
 /// http.Server.close 回调 - v0.3.87 更新
