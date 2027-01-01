@@ -2299,26 +2299,20 @@ fn http_emit_event(
     }
 }
 
-/// Defer `readable`/`data`/`end` until after the current `response` listeners run
-/// (got and other pull-mode clients attach on `response`).
-fn deliver_incoming_message_body_callback(
+/// After `response` listeners run: emit `readable` → `data` → `end` on the same turn
+/// (G72 buffered client model). Pull-mode fields (`readableEnded`, `read()`) are set
+/// on the object before this runs.
+fn deliver_incoming_message_body(
     scope: &mut v8::PinScope,
-    args: v8::FunctionCallbackArguments,
-    _retval: v8::ReturnValue,
+    res_obj: &v8::Local<v8::Object>,
+    body: &[u8],
 ) {
-    let res = args.get(0);
-    let body_chunk = args.get(1);
-    let Ok(res_obj) = v8::Local::<v8::Object>::try_from(res) else {
-        return;
-    };
-    super::stream::stream_emit(scope, &res_obj, "readable", &[]);
-    http_emit_event(scope, &res_obj, "readable", &[]);
-    if !body_chunk.is_undefined() && !body_chunk.is_null() {
-        super::stream::stream_emit(scope, &res_obj, "data", &[body_chunk]);
-        http_emit_event(scope, &res_obj, "data", &[body_chunk]);
+    http_emit_event(scope, res_obj, "readable", &[]);
+    if !body.is_empty() {
+        let body_chunk = body_chunk_v8_value(scope, body);
+        http_emit_event(scope, res_obj, "data", &[body_chunk]);
     }
-    super::stream::stream_emit(scope, &res_obj, "end", &[]);
-    http_emit_event(scope, &res_obj, "end", &[]);
+    http_emit_event(scope, res_obj, "end", &[]);
     let complete_key = v8::String::new(scope, "complete").unwrap();
     res_obj.set(
         scope,
@@ -2330,29 +2324,6 @@ fn deliver_incoming_message_body_callback(
         scope,
         ended_key.into(),
         v8::Boolean::new(scope, true).into(),
-    );
-}
-
-fn schedule_incoming_message_body_delivery(
-    scope: &mut v8::PinScope,
-    res_obj: v8::Local<v8::Object>,
-    body: &[u8],
-) {
-    let deliver_fn = v8::Function::new(scope, deliver_incoming_message_body_callback).unwrap();
-    let body_val: v8::Local<v8::Value> = if body.is_empty() {
-        v8::undefined(scope).into()
-    } else {
-        body_chunk_v8_value(scope, body).into()
-    };
-    let deliver_val: v8::Local<v8::Value> = deliver_fn.into();
-    let deliver_global = v8::Global::new(scope, deliver_val);
-    let res_val: v8::Local<v8::Value> = res_obj.into();
-    crate::nodejs_core::process::push_next_tick_callback(
-        deliver_global,
-        vec![
-            v8::Global::new(scope, res_val),
-            v8::Global::new(scope, body_val),
-        ],
     );
 }
 
@@ -2914,8 +2885,8 @@ fn http_req_end_callback(
         }
     }
 
-    // IncomingMessage 缓冲投递：nextTick 上 `readable` → `data` → `end`（单块模型）
-    schedule_incoming_message_body_delivery(scope, res_obj, &resp.body);
+    // IncomingMessage 缓冲投递：`readable` → `data` → `end`（单块模型，见契约 Limits）
+    deliver_incoming_message_body(scope, &res_obj, &resp.body);
 
     retval.set(this.into());
 }
