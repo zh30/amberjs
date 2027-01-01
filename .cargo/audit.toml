@@ -8,24 +8,9 @@
 # without this file and compare the ids:
 #   mkdir -p /tmp/audit && cp Cargo.lock /tmp/audit/ && (cd /tmp/audit && cargo audit)
 #
-# Last checked 2026-12-22 (advisory-db 068bac9e): 7 of 7 entries match.
+# Last checked 2026-12-22 (advisory-db 068bac9e): 4 advisory ignores match Cargo.lock.
 [advisories]
 ignore = [
-    # rust-crypto 0.2.36: AES miscomputation. No patched release (unmaintained).
-    # Source: direct dependency in Cargo.toml.
-    # Remove when: rust-crypto is dropped from Cargo.toml.
-    "RUSTSEC-2022-0011",
-
-    # rustc-serialize 0.3.25: stack overflow on deeply nested JSON. No patched release.
-    # Source: rust-crypto 0.2.36.
-    # Remove when: rust-crypto is dropped from Cargo.toml.
-    "RUSTSEC-2022-0004",
-
-    # time 0.1.45: potential segfault. Fixed in >= 0.2.23, which rust-crypto cannot use.
-    # Source: rust-crypto 0.2.36.
-    # Remove when: rust-crypto is dropped from Cargo.toml.
-    "RUSTSEC-2020-0071",
-
     # time 0.3.44: stack exhaustion DoS. Fixed in >= 0.3.47.
     # Source: tracing-appender 0.2.5, plist 1.8.0 (syntect), simple_asn1 0.6.3 (jsonwebtoken).
     # Remove when: Cargo.lock has time >= 0.3.47.

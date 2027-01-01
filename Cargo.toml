@@ -250,15 +250,6 @@ tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
 # in zip >= 9, and the 0.6 API does not build against zip 9. The feature was
 # not CI-gated; src/ai_inference (the only caller) is not compiled.
 
-# Stage 88: Multi-language support
-pyo3 = { version = "0.30", features = ["auto-initialize"], optional = true }  # Python integration
-# go-vm = "0.5"  # Go VM integration (placeholder, not published yet)
-
-# Stage 89: V8 API 兼容性修复 - 启用前向兼容性
-# Matches pyo3 0.30. The previous direct pin was 0.24 while pyo3 already
-# pulled a newer pyo3-build-config; nothing in-tree calls this crate.
-pyo3-build-config = { version = "0.30", features = ["resolve-config"], optional = true }
-
 # Stage 91 Phase 4.2: Enhanced REPL dependencies
 rustyline = "14.0"  # Enhanced readline with tab completion and history
 syntect = "5.0"     # Syntax highlighting for code display
@@ -271,13 +262,12 @@ colored = "3.1"     # Terminal colors and formatting
 kube = { version = "4.2.1", default-features = false, features = ["client", "openssl-tls", "runtime", "derive"], optional = true }
 k8s-openapi = { version = "0.28", default-features = false, features = ["v1_32"], optional = true }
 kube-runtime = { version = "4.2.1", optional = true }
-# schemars stays on 0.8. Dependabot #266 is deferred for that reason.
-schemars = { version = "0.8", features = ["derive"], optional = true }
+# Align with kube-runtime 4.2.1 / kube-derive (schemars 1.x API). See #356.
+schemars = { version = "1.1", features = ["derive"], optional = true }
 elasticsearch = { version = "9.1.0-alpha.1", default-features = false, optional = true }
 git2 = { version = "0.21", optional = true }
 
 # Stage 84: Security & Compliance dependencies
-rust-crypto = "0.2"
 sha2 = "0.11"  # v0.3.354: SHA-256/384/512; 0.11 aligns digest with sha1 0.11
 ring = "0.17"
 untrusted = "0.9"  # For ring ECDSA verification
@@ -346,8 +336,7 @@ default = []
 # Debug-only: a few testing helper eprintln! branches. Not a product capability.
 verbose_logging = []
 # tch feature removed with the zip 0.6 dependency. See the comment above.
-multilang = ["dep:pyo3", "dep:pyo3-build-config"]
-cloudnative = ["dep:kube", "dep:kube-runtime", "dep:k8s-openapi"]
+cloudnative = ["dep:kube", "dep:kube-runtime", "dep:k8s-openapi", "dep:schemars"]
 enterprise = ["dep:elasticsearch", "dep:git2", "dep:schemars"]
 # Optional OTel/Prometheus deps only. src/observability and monitor stay commented
 # out in src/lib.rs (do not rustc). Kept for CI `cargo check --features observability`.

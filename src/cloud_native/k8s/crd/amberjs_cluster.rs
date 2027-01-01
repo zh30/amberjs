@@ -1,7 +1,7 @@
 // AmberCluster Custom Resource Definition
 /// Defines the cluster-level configuration for Amber runtime
 use kube::CustomResource;
-use schemars::{gen::SchemaGenerator, schema::Schema, JsonSchema};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 /// AmberCluster is the schema for the amberjscluster API

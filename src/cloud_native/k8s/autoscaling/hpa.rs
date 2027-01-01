@@ -2,10 +2,11 @@
 // Provides automatic scaling for workloads based on metrics
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
-// use tokio::time::{TokioDuration, TokioInstant}; // Removed - using std::time
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{debug, error, info, warn};
+
+use super::super::crd::HPAConfig;
 
 /// HPA Controller for managing automatic scaling
 pub struct HPAController {
@@ -221,7 +222,7 @@ impl MetricsCollector {
         // 2. Aggregating CPU and memory usage
         // 3. Calculating percentages
         // For now, return mock metrics
-        let metrics: _ = Arc::new(Mutex::new(Metrics {
+        let metrics = Arc::new(Metrics {
             current_replicas: 5,
             cpu_usage_percent: 75.0,
             memory_usage_percent: 60.0,
@@ -229,7 +230,7 @@ impl MetricsCollector {
             total_memory_gb: 20.0,
             custom_metrics: HashMap::new(),
             timestamp: Instant::now(),
-        }));
+        });
         self.latest_metrics = Some(metrics.clone());
         Ok(metrics)
     }

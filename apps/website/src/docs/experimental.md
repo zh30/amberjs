@@ -21,7 +21,7 @@ These are listed as Experimental in `CURRENT_SCOPE.md`:
 | `amber test --parallel` | Preview: file-level parallel workers (one isolate per thread) |
 | `amber test --coverage` | Preview: oxc-instrumented execution coverage (not static hit=1) |
 | N-API hello loader | `process.dlopen` can load a C hello addon. Not a Node ABI commitment; Prisma and sharp are out of scope. |
-| Optional Cargo features | `benchmarks` and `observability` compile in CI. `cloudnative`, `enterprise`, and `multilang` are not CI-gated. The `tch` feature is not in this tree (it pulled unpatched `zip` 0.6). The `ai` feature is empty. |
+| Optional Cargo features | `benchmarks`, `observability`, and `cloudnative` compile in CI. `enterprise` is not CI-gated. There is no `multilang` Cargo feature in v1 (stage sources remain for a future rewrite). The `tch` feature is not in this tree (it pulled unpatched `zip` 0.6). The `ai` feature is empty. |
 | GHCR | Container image, linux/amd64 only. Homebrew, winget, and npm packages are not available yet. |
 
 ## Present but not classified
