@@ -310,6 +310,7 @@ process.nextTick
 process.off
 process.on
 process.emit
+process.emitWarning
 process.eventNames
 process.listenerCount
 process.listeners
