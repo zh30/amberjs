@@ -8,6 +8,25 @@
 use anyhow::Result;
 use rusty_v8 as v8;
 
+const SUBPATHS_READY_KEY: &str = "__amberNodeSubpathsReady";
+
+/// True when `require()` should lazy-install [`ensure_node_subpath_modules`].
+pub fn is_lazy_subpath_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "console"
+            | "punycode"
+            | "v8"
+            | "path/posix"
+            | "path/win32"
+            | "dns/promises"
+            | "util/types"
+            | "stream/web"
+            | "stream/consumers"
+            | "readline/promises"
+    )
+}
+
 /// Install slash-named builtins on `globalThis` after the parent modules exist.
 pub fn setup_node_subpath_modules(
     scope: &mut v8::ContextScope<v8::HandleScope>,
@@ -20,8 +39,27 @@ pub fn setup_node_subpath_modules(
     script
         .run(scope)
         .ok_or_else(|| anyhow::anyhow!("failed to install node subpath modules"))?;
-    let _ = context;
+    let global = context.global(scope);
+    let ready = v8::String::new(scope, SUBPATHS_READY_KEY).unwrap();
+    global.set(scope, ready.into(), v8::Boolean::new(scope, true).into());
     Ok(())
+}
+
+/// Idempotent install for slash-named Node builtins (#404).
+pub fn ensure_node_subpath_modules(
+    scope: &mut v8::ContextScope<v8::HandleScope>,
+    context: &v8::Local<v8::Context>,
+) -> Result<()> {
+    let global = context.global(scope);
+    let ready = v8::String::new(scope, SUBPATHS_READY_KEY).unwrap();
+    if global
+        .get(scope, ready.into())
+        .map(|v| v.is_true())
+        .unwrap_or(false)
+    {
+        return Ok(());
+    }
+    setup_node_subpath_modules(scope, context)
 }
 
 const NODE_SUBPATH_JS: &str = r#"

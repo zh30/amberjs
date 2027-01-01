@@ -75,6 +75,63 @@ pub fn setup_zlib_api(
     let inflate = v8::Function::new(scope, inflate_async_cb).unwrap();
     let deflate_raw = v8::Function::new(scope, deflate_raw_async_cb).unwrap();
     let inflate_raw = v8::Function::new(scope, inflate_raw_async_cb).unwrap();
+
+    for (name, func) in [
+        ("gzipSync", gzip_sync),
+        ("gunzipSync", gunzip_sync),
+        ("deflateSync", deflate_sync),
+        ("inflateSync", inflate_sync),
+        ("deflateRawSync", deflate_raw_sync),
+        ("inflateRawSync", inflate_raw_sync),
+        ("gzip", gzip),
+        ("gunzip", gunzip),
+        ("deflate", deflate),
+        ("inflate", inflate),
+        ("deflateRaw", deflate_raw),
+        ("inflateRaw", inflate_raw),
+    ] {
+        let key = v8::String::new(scope, name).unwrap();
+        zlib.set(scope, key.into(), func.into());
+    }
+
+    let key = v8::String::new(scope, "zlib").unwrap();
+    global.set(scope, key.into(), zlib.into());
+    Ok(())
+}
+
+const ZLIB_PREVIEW_FLAG: &str = "_amberZlibPreview";
+
+/// Preview zlib surface (#402): brotli, streams, `zlib.constants`. Paid on first `require('zlib')` or stream use.
+pub fn ensure_zlib_preview_api(
+    scope: &mut v8::ContextScope<v8::HandleScope>,
+    context: &v8::Local<v8::Context>,
+) -> Result<()> {
+    let global = context.global(scope);
+    let zlib_key = v8::String::new(scope, "zlib").unwrap();
+    let Some(zlib_val) = global.get(scope, zlib_key.into()) else {
+        return Ok(());
+    };
+    let Ok(zlib) = v8::Local::<v8::Object>::try_from(zlib_val) else {
+        return Ok(());
+    };
+    let flag_key = v8::String::new(scope, ZLIB_PREVIEW_FLAG).unwrap();
+    if zlib
+        .get(scope, flag_key.into())
+        .map(|v| v.is_true())
+        .unwrap_or(false)
+    {
+        return Ok(());
+    }
+    install_zlib_preview_surface(scope, zlib)?;
+    zlib.set(scope, flag_key.into(), v8::Boolean::new(scope, true).into());
+    let _ = context;
+    Ok(())
+}
+
+fn install_zlib_preview_surface(
+    scope: &mut v8::ContextScope<v8::HandleScope>,
+    zlib: v8::Local<v8::Object>,
+) -> Result<()> {
     let unzip_sync = v8::Function::new(scope, unzip_sync_cb).unwrap();
     let unzip = v8::Function::new(scope, unzip_async_cb).unwrap();
     let brotli_compress_sync = v8::Function::new(scope, brotli_compress_sync_cb).unwrap();
@@ -92,19 +149,7 @@ pub fn setup_zlib_api(
     let create_brotli_decompress = v8::Function::new(scope, create_brotli_decompress_cb).unwrap();
 
     for (name, func) in [
-        ("gzipSync", gzip_sync),
-        ("gunzipSync", gunzip_sync),
-        ("deflateSync", deflate_sync),
-        ("inflateSync", inflate_sync),
-        ("deflateRawSync", deflate_raw_sync),
-        ("inflateRawSync", inflate_raw_sync),
         ("unzipSync", unzip_sync),
-        ("gzip", gzip),
-        ("gunzip", gunzip),
-        ("deflate", deflate),
-        ("inflate", inflate),
-        ("deflateRaw", deflate_raw),
-        ("inflateRaw", inflate_raw),
         ("unzip", unzip),
         ("brotliCompressSync", brotli_compress_sync),
         ("brotliDecompressSync", brotli_decompress_sync),
@@ -119,7 +164,6 @@ pub fn setup_zlib_api(
         ("createUnzip", create_unzip),
         ("createBrotliCompress", create_brotli_compress),
         ("createBrotliDecompress", create_brotli_decompress),
-        // Node also exposes constructors; axios only needs the factories.
         ("Gzip", create_gzip),
         ("Gunzip", create_gunzip),
         ("Deflate", create_deflate),
@@ -135,9 +179,6 @@ pub fn setup_zlib_api(
     }
 
     install_zlib_constants(scope, &zlib);
-
-    let key = v8::String::new(scope, "zlib").unwrap();
-    global.set(scope, key.into(), zlib.into());
     Ok(())
 }
 

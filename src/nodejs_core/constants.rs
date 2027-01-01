@@ -8,6 +8,8 @@
 use anyhow::Result;
 use rusty_v8 as v8;
 
+const CONSTANTS_READY_KEY: &str = "__amberConstantsReady";
+
 /// Install `globalThis.constants` after `fs` and `os` exist.
 pub fn setup_constants_api(
     scope: &mut v8::ContextScope<v8::HandleScope>,
@@ -21,7 +23,26 @@ pub fn setup_constants_api(
     let global = context.global(scope);
     let key = v8::String::new(scope, "constants").unwrap();
     global.set(scope, key.into(), constants.into());
+    let ready = v8::String::new(scope, CONSTANTS_READY_KEY).unwrap();
+    global.set(scope, ready.into(), v8::Boolean::new(scope, true).into());
     Ok(())
+}
+
+/// Idempotent install for `require('constants')` without paying cold-start cost on every process.
+pub fn ensure_constants_api(
+    scope: &mut v8::ContextScope<v8::HandleScope>,
+    context: &v8::Local<v8::Context>,
+) -> Result<()> {
+    let global = context.global(scope);
+    let ready = v8::String::new(scope, CONSTANTS_READY_KEY).unwrap();
+    if global
+        .get(scope, ready.into())
+        .map(|v| v.is_true())
+        .unwrap_or(false)
+    {
+        return Ok(());
+    }
+    setup_constants_api(scope, context)
 }
 
 fn copy_fs_constants(
