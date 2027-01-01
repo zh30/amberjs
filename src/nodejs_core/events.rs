@@ -983,6 +983,16 @@ pub fn setup_events_api(
             return eventsOn();
         };
 
+        EventEmitter.getEventListeners = function(emitter, eventName) {
+            if (emitter == null || typeof emitter.rawListeners !== 'function') {
+                throw new TypeError('The "emitter" argument must be an instance of EventEmitter');
+            }
+            if (typeof eventName !== 'string' && typeof eventName !== 'symbol') {
+                throw new TypeError('The "eventName" argument must be of type string or symbol');
+            }
+            return emitter.rawListeners(eventName);
+        };
+
         EventEmitter.once = function(emitter, type, options) {
             const signal = options && options.signal;
             return new Promise((resolve, reject) => {
