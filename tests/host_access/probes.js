@@ -58,6 +58,8 @@ const fsOperations = {
   statfs: () => [CFG.outside],
   mkdtemp: () => [`${CFG.outside}/new/mkdtemp-`],
   symlink: () => [SECRET, newPath()],
+  link: () => [SECRET, newPath()],
+  truncate: () => [existingFile(), 0],
 };
 for (const [operation, args] of Object.entries(fsOperations)) {
   if (fs[`${operation}Sync`]) {

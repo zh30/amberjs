@@ -1,4 +1,4 @@
-//! node-01: createReadStream / callback readdir / mkdtemp / symlink family.
+//! node-01: createReadStream / callback readdir / mkdtemp / symlink / link / truncate family.
 use amberjs::runtime_minimal::MinimalRuntime;
 use serial_test::serial;
 use std::fs;
@@ -206,4 +206,54 @@ fn read_stream_and_write_stream_are_distinct_exports() {
         ].join('|');
     "#;
     assert_eq!(run(code), "function|function|true|true");
+}
+
+#[test]
+#[serial]
+fn hard_link_and_truncate_round_trip() {
+    let dir = TempDir::new().expect("temp dir");
+    let file = dir.path().join("source.txt");
+    fs::write(&file, "hello-world").expect("seed");
+    let root = js_path(dir.path());
+    let source = js_path(&file);
+    let code = format!(
+        r#"
+        const fs = require('fs');
+        const root = '{root}';
+        const source = '{source}';
+        (async () => {{
+        const hard = root + '/hard.link';
+        fs.linkSync(source, hard);
+        const linkedBody = fs.readFileSync(hard, 'utf8');
+        const cbLink = root + '/cb.link';
+        await new Promise((resolve, reject) => {{
+            fs.link(source, cbLink, (err) => err ? reject(err) : resolve());
+        }});
+        const promiseLink = root + '/promise.link';
+        await fs.promises.link(source, promiseLink);
+        fs.truncateSync(source, 5);
+        const truncated = fs.readFileSync(source, 'utf8');
+        await new Promise((resolve, reject) => {{
+            fs.truncate(source, 3, (err) => err ? reject(err) : resolve());
+        }});
+        const truncatedAgain = fs.readFileSync(source, 'utf8');
+        await fs.promises.truncate(source, 2);
+        const promiseTruncated = fs.readFileSync(source, 'utf8');
+        return [
+          linkedBody,
+          fs.readFileSync(cbLink, 'utf8'),
+          fs.readFileSync(promiseLink, 'utf8'),
+          truncated,
+          truncatedAgain,
+          promiseTruncated,
+          typeof fs.link,
+          typeof fs.truncateSync
+        ].join('|');
+        }})()
+        "#
+    );
+    assert_eq!(
+        run(&code),
+        "hello-world|he|he|hello|hel|he|function|function"
+    );
 }
