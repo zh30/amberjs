@@ -139,6 +139,29 @@
       if (this._decoder) return this._decoder.decode(buf, { stream: true });
       return buf.toString(this._enc);
     }
+    async toArray() {
+      const chunks = [];
+      return new Promise((resolve, reject) => {
+        const onData = (c) => chunks.push(c);
+        const onEnd = () => {
+          cleanup();
+          resolve(chunks);
+        };
+        const onError = (e) => {
+          cleanup();
+          reject(e);
+        };
+        const cleanup = () => {
+          this.off('data', onData);
+          this.off('end', onEnd);
+          this.off('error', onError);
+        };
+        this.on('data', onData);
+        this.on('end', onEnd);
+        this.on('error', onError);
+        this.resume();
+      });
+    }
     read(n) {
       if (this._rq.length === 0) {
         if (this._rEnded) this._flush();
