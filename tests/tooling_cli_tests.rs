@@ -9,6 +9,11 @@ use tempfile::tempdir;
 #[test]
 fn test_types_export_cli_and_lib() {
     let types = amberjs::types_export::get_type_definitions();
+    let version = env!("CARGO_PKG_VERSION");
+    assert!(
+        types.contains(&format!("Version: {version}")),
+        "exported types should use the crate version"
+    );
     assert!(types.contains("declare module \"amber:ai\""));
     assert!(types.contains("export class Tensor"));
     assert!(types.contains("export class LLM"));

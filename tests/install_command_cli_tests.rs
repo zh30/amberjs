@@ -69,6 +69,36 @@ mod install_command_tests {
         );
     }
 
+    /// `package.json` without a `version` field should install (npm-compatible default).
+    #[test]
+    fn test_install_without_version_field() {
+        let temp_dir = TempDir::new().unwrap();
+
+        let package_json = r#"{
+            "name": "test-project-no-version"
+        }"#;
+
+        fs::write(temp_dir.path().join("package.json"), package_json).unwrap();
+
+        let output = Command::new(amberjs_path())
+            .arg("install")
+            .current_dir(temp_dir.path())
+            .output()
+            .expect("Failed to execute amber install");
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+
+        assert!(
+            output.status.success(),
+            "amber install should succeed without version field. stderr: {stderr} stdout: {stdout}"
+        );
+        assert!(
+            stdout.contains("test-project-no-version"),
+            "should report project name: {stdout}"
+        );
+    }
+
     /// Test 3: amber install with empty dependencies should succeed
     #[test]
     fn test_install_empty_dependencies() {

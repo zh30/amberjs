@@ -574,15 +574,6 @@ fn read_and_compile_source(file: &Path) -> Result<String> {
     }
 }
 
-fn normalize_create_args(name: String, template: String) -> (String, String) {
-    match (name.as_str(), template.as_str()) {
-        ("js" | "ts", actual_name) if actual_name != "js" && actual_name != "ts" => {
-            (actual_name.to_string(), name)
-        }
-        _ => (name, template),
-    }
-}
-
 fn allow_sandbox_entry_file(sandbox: bool, file: &Path) -> Result<()> {
     if !sandbox {
         return Ok(());
@@ -6306,7 +6297,8 @@ fn main() -> Result<()> {
             name,
         }) => {
             apply_permission_cli_options(&permissions)?;
-            let (name, template) = normalize_create_args(name, template);
+            let (name, template) =
+                amberjs::tooling::create_project::normalize_create_args(name, template);
             println!("🎨 Creating new project: {}", name);
             println!("  Template: {}", template);
             let project_dir = std::path::Path::new(&name);

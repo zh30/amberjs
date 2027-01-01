@@ -12,6 +12,7 @@ pub mod benchmark;
 pub mod bundler;
 pub mod compiler;
 pub mod coverage;
+pub mod create_project;
 pub mod deploy;
 pub mod dlx;
 pub mod formatter;
