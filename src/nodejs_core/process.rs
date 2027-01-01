@@ -924,6 +924,14 @@ fn install_process_events(scope: &mut v8::PinScope, process_obj: v8::Local<v8::O
   process.eventNames = eventNames;
   process.setMaxListeners = setMaxListeners;
   process.getMaxListeners = getMaxListeners;
+  process.emitWarning = function emitWarning(warning, type, code) {
+    const msg = typeof warning === 'string' ? warning : String(warning);
+    const label = type || 'Warning';
+    if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+      console.warn(`${label}: ${msg}`);
+    }
+    return process;
+  };
 })
 "#,
     )
