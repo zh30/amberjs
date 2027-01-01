@@ -6525,15 +6525,20 @@ impl MinimalRuntime {
                 }
             }
             let awaits_host_io = crate::host_io::has_pending(scope);
+            let context = scope.get_current_context();
+            // Drive native I/O during TLA (https/got clients use secure transport pumps).
+            crate::nodejs_core::http::pump_pending_http_requests_in_scope(scope, &context);
+            crate::nodejs_core::net::pump_pending_net_connections_in_scope(scope, &context);
+            crate::nodejs_core::net::pump_pending_socket_events_in_scope(scope, &context);
+            if crate::host_io::pump(scope) > 0 {
+                execute_next_tick_callbacks(scope);
+                scope.perform_microtask_checkpoint();
+            }
             if awaits_host_io {
-                // `await fetch()` at the top level, possibly to a server that
-                // this module started.
-                let context = scope.get_current_context();
-                crate::nodejs_core::http::pump_pending_http_requests_in_scope(scope, &context);
-                crate::nodejs_core::net::pump_pending_net_connections_in_scope(scope, &context);
-                crate::nodejs_core::net::pump_pending_socket_events_in_scope(scope, &context);
                 execute_immediate_callbacks(scope);
-                crate::host_io::pump(scope);
+            }
+            if promise.state() == v8::PromiseState::Pending {
+                crate::nodejs_core::secure::pump_secure_transport_tick(scope);
             }
             match promise.state() {
                 v8::PromiseState::Fulfilled => return Ok(()),
@@ -6587,17 +6592,47 @@ impl MinimalRuntime {
                 continue;
             }
 
-            if remaining_ms > 0 && (has_zero_delay_timers || has_drainable_timers) {
+            let promise_still_pending = promise.state() == v8::PromiseState::Pending;
+            let secure_io_pending =
+                promise_still_pending && crate::nodejs_core::secure::has_pending_secure_events();
+            if remaining_ms > 0
+                && (has_zero_delay_timers
+                    || has_drainable_timers
+                    || (promise_still_pending && has_scheduled_timers)
+                    || secure_io_pending)
+            {
                 microtask_only_iterations = 0;
                 let timer_manager = crate::event_loop::get_async_timer_manager();
                 timer_manager.wait_timeout(std::time::Duration::from_millis(remaining_ms.min(25)));
+                execute_fired_timers(scope);
+                if secure_io_pending {
+                    crate::nodejs_core::secure::pump_secure_transport_tick(scope);
+                }
+                continue;
+            }
+
+            if promise_still_pending && secure_io_pending {
+                microtask_only_iterations = 0;
+                crate::nodejs_core::secure::pump_secure_transport_tick(scope);
                 execute_fired_timers(scope);
                 continue;
             }
 
             microtask_only_iterations += 1;
-            if microtask_only_iterations >= 32 {
+            if microtask_only_iterations >= 32 && !promise_still_pending {
                 break;
+            }
+            if microtask_only_iterations >= 32 && promise_still_pending {
+                // Keep trying until timer_drain_limit_ms; ref'd timers and HTTPS
+                // clients need wall-clock drains (got/npm-02).
+                if remaining_ms == 0 {
+                    break;
+                }
+                microtask_only_iterations = 0;
+                let timer_manager = crate::event_loop::get_async_timer_manager();
+                timer_manager.wait_timeout(std::time::Duration::from_millis(25));
+                execute_fired_timers(scope);
+                crate::nodejs_core::secure::pump_secure_transport_tick(scope);
             }
         }
 
@@ -14328,6 +14363,7 @@ impl MinimalRuntime {
         matches!(
             module_id,
             "buffer"
+                | "module"
                 | "process"
                 | "path"
                 | "fs"
@@ -14413,6 +14449,29 @@ impl MinimalRuntime {
         }
         let result_obj = v8::Object::new(scope);
         match module_id_str {
+            "module" => {
+                let context = scope.get_current_context();
+                let global = context.global(scope);
+                let module_key = v8::String::new(scope, "module").unwrap();
+                if let Some(current_module) = global.get(scope, module_key.into()) {
+                    if let Ok(current_obj) = v8::Local::<v8::Object>::try_from(current_module) {
+                        let create_key = v8::String::new(scope, "createRequire").unwrap();
+                        if let Some(create_require) = current_obj.get(scope, create_key.into()) {
+                            result_obj.set(scope, create_key.into(), create_require);
+                        }
+                    }
+                }
+                let builtins = crate::nodejs_core::commonjs_resolver::builtin_modules();
+                let builtin_array = v8::Array::new(scope, builtins.len() as i32);
+                for (index, name) in builtins.iter().enumerate() {
+                    let name_val = v8::String::new(scope, name).unwrap();
+                    builtin_array.set_index(scope, index as u32, name_val.into());
+                }
+                let builtin_modules_key = v8::String::new(scope, "builtinModules").unwrap();
+                result_obj.set(scope, builtin_modules_key.into(), builtin_array.into());
+                retval.set(result_obj.into());
+                return;
+            }
             "buffer" => {
                 // Always return the same Buffer installed on globalThis.
                 let context = scope.get_current_context();
@@ -14421,6 +14480,19 @@ impl MinimalRuntime {
                 if let Some(buffer_val) = global.get(scope, buffer_key.into()) {
                     if !buffer_val.is_undefined() {
                         result_obj.set(scope, buffer_key.into(), buffer_val);
+                        // Node `buffer.constants` — thread-stream/pino read MAX_STRING_LENGTH at load.
+                        let constants = v8::Object::new(scope);
+                        let max_string = v8::Integer::new(scope, 0x1fff_ffe8);
+                        let max_length = v8::Integer::new(scope, 0x7fff_ffff);
+                        let max_string_key = v8::String::new(scope, "MAX_STRING_LENGTH").unwrap();
+                        let max_length_key = v8::String::new(scope, "MAX_LENGTH").unwrap();
+                        constants.set(scope, max_string_key.into(), max_string.into());
+                        constants.set(scope, max_length_key.into(), max_length.into());
+                        let constants_key = v8::String::new(scope, "constants").unwrap();
+                        result_obj.set(scope, constants_key.into(), constants.into());
+                        if let Ok(buffer_ctor) = v8::Local::<v8::Object>::try_from(buffer_val) {
+                            buffer_ctor.set(scope, constants_key.into(), constants.into());
+                        }
                         let default_key = v8::String::new(scope, "default").unwrap();
                         let default_obj = v8::Object::new(scope);
                         default_obj.set(scope, buffer_key.into(), buffer_val);
@@ -15520,6 +15592,14 @@ impl MinimalRuntime {
                             }
                         }
                     }
+                    let builtins = crate::nodejs_core::commonjs_resolver::builtin_modules();
+                    let builtin_array = v8::Array::new(scope, builtins.len() as i32);
+                    for (index, name) in builtins.iter().enumerate() {
+                        let name_val = v8::String::new(scope, name).unwrap();
+                        builtin_array.set_index(scope, index as u32, name_val.into());
+                    }
+                    let builtin_modules_key = v8::String::new(scope, "builtinModules").unwrap();
+                    module_exports.set(scope, builtin_modules_key.into(), builtin_array.into());
                     retval.set(module_exports.into());
                     return;
                 }

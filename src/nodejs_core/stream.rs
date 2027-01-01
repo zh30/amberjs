@@ -34,6 +34,42 @@ fn stream_set_event(
     events_obj.set(scope, name_key.into(), value);
 }
 
+/// Attach `EventEmitter` methods when the instance was built without a prototype
+/// chain (PassThrough legacy constructor returned a plain object).
+fn stream_attach_event_emitter(scope: &mut v8::PinScope, this: &v8::Local<v8::Object>) {
+    let js = r#"
+    (function attach(o) {
+      if (!o || typeof EventEmitter === 'undefined') {
+        return;
+      }
+      const proto = EventEmitter.prototype;
+      for (const name of ['emit', 'once', 'on', 'addListener', 'off', 'removeListener']) {
+        if (typeof o[name] === 'function') {
+          continue;
+        }
+        const fn = proto[name];
+        if (typeof fn === 'function') {
+          Object.defineProperty(o, name, {
+            value: fn,
+            writable: true,
+            configurable: true,
+            enumerable: false,
+          });
+        }
+      }
+    })
+    "#;
+    if let Some(code) = v8::String::new(scope, js) {
+        if let Some(script) = v8::Script::compile(scope, code, None) {
+            if let Some(attach_val) = script.run(scope) {
+                if let Ok(attach_fn) = v8::Local::<v8::Function>::try_from(attach_val) {
+                    let _ = attach_fn.call(scope, v8::undefined(scope).into(), &[(*this).into()]);
+                }
+            }
+        }
+    }
+}
+
 /// Emit via `EventEmitter.prototype.emit` (walks prototype chain). Avoids treating
 /// method properties named `end`/`finish` as event listeners (G71 / npm-02 got).
 pub(crate) fn stream_emit(
@@ -42,8 +78,19 @@ pub(crate) fn stream_emit(
     event: &str,
     argv: &[v8::Local<v8::Value>],
 ) {
+    stream_attach_event_emitter(scope, this);
     let emit_key = v8::String::new(scope, "emit").unwrap();
-    let Some(emit_val) = this.get(scope, emit_key.into()) else {
+    let emit_val = this.get(scope, emit_key.into()).or_else(|| {
+        let js = r#"
+        (function() {
+          if (typeof EventEmitter === 'undefined') return undefined;
+          return EventEmitter.prototype.emit;
+        })()
+        "#;
+        v8::String::new(scope, js)
+            .and_then(|code| v8::Script::compile(scope, code, None).and_then(|s| s.run(scope)))
+    });
+    let Some(emit_val) = emit_val else {
         return;
     };
     let Ok(emit_fn) = v8::Local::<v8::Function>::try_from(emit_val) else {
@@ -899,8 +946,15 @@ pub fn setup_stream_api(
                                 state_obj.set(scope, flowing_key.into(), flowing_val);
                             }
                         }
+                        let end_key = v8::String::new(scope, "end").unwrap();
+                        if let Some(listener) = this.get(scope, end_key.into()) {
+                            if listener.is_function() {
+                                if let Ok(func) = v8::Local::<v8::Function>::try_from(listener) {
+                                    func.call(scope, this.into(), &[]);
+                                }
+                            }
+                        }
                         if let Some(ev) = stream_events_obj(scope, &this) {
-                            let end_key = v8::String::new(scope, "end").unwrap();
                             if let Some(listener) = ev.get(scope, end_key.into()) {
                                 if listener.is_function() {
                                     if let Ok(func) = v8::Local::<v8::Function>::try_from(listener)
@@ -910,6 +964,7 @@ pub fn setup_stream_api(
                                 }
                             }
                         }
+                        stream_emit(scope, &this, "end", &[]);
                         retval.set(v8::Boolean::new(scope, false).into());
                         return;
                     }
@@ -921,8 +976,17 @@ pub fn setup_stream_api(
                             let flowing_key = v8::String::new(scope, "flowing").unwrap();
                             if let Some(flowing_val) = state_obj.get(scope, flowing_key.into()) {
                                 if flowing_val.to_boolean(scope).boolean_value(scope) {
+                                    let data_key = v8::String::new(scope, "data").unwrap();
+                                    if let Some(listener) = this.get(scope, data_key.into()) {
+                                        if listener.is_function() {
+                                            if let Ok(func) =
+                                                v8::Local::<v8::Function>::try_from(listener)
+                                            {
+                                                func.call(scope, this.into(), &[chunk]);
+                                            }
+                                        }
+                                    }
                                     if let Some(ev) = stream_events_obj(scope, &this) {
-                                        let data_key = v8::String::new(scope, "data").unwrap();
                                         if let Some(listener) = ev.get(scope, data_key.into()) {
                                             if listener.is_function() {
                                                 if let Ok(func) =
@@ -933,6 +997,7 @@ pub fn setup_stream_api(
                                             }
                                         }
                                     }
+                                    stream_emit(scope, &this, "data", &[chunk]);
                                 }
                             }
                         }
@@ -1720,13 +1785,23 @@ pub fn setup_stream_api(
                 v8::Object::new(scope)
             };
 
-            // 提取用户提供的 _write 函数
+            // 提取用户提供的 _write / final 函数（Node Duplex 构造选项）
             let options = args.get(0);
             let user_write: Option<v8::Local<v8::Value>> = if options.is_object() {
                 let write_key = v8::String::new(scope, "_write").unwrap();
                 options
                     .to_object(scope)
                     .and_then(|obj| obj.get(scope, write_key.into()))
+            } else {
+                None
+            };
+            let user_final: Option<v8::Local<v8::Value>> = if options.is_object() {
+                options.to_object(scope).and_then(|obj| {
+                    let final_key = v8::String::new(scope, "final").unwrap();
+                    let underscore_key = v8::String::new(scope, "_final").unwrap();
+                    obj.get(scope, final_key.into())
+                        .or_else(|| obj.get(scope, underscore_key.into()))
+                })
             } else {
                 None
             };
@@ -1912,15 +1987,53 @@ pub fn setup_stream_api(
             let once_key = v8::String::new(scope, "once").unwrap();
             stream_obj.set(scope, once_key.into(), once_instance.into());
 
-            // pipe方法
+            // pipe方法 — decompress-response / got: forward readable side to dest.write/end
             let pipe_func = v8::FunctionTemplate::new(
                 scope,
-                |_scope: &mut v8::PinScope,
+                |scope: &mut v8::PinScope,
                  args: v8::FunctionCallbackArguments,
                  mut retval: v8::ReturnValue| {
                     let this = args.this();
-                    let _destination = args.get(0);
-                    retval.set(this.into());
+                    let dest = args.get(0);
+                    let helper = r#"(function (src, dest) {
+                      if (!dest || typeof dest.write !== 'function') {
+                        return dest;
+                      }
+                      const onData = (chunk) => {
+                        try {
+                          if (dest.write(chunk) === false && typeof dest.once === 'function') {
+                            if (typeof src.pause === 'function') src.pause();
+                            dest.once('drain', () => {
+                              if (typeof src.resume === 'function') src.resume();
+                            });
+                          }
+                        } catch (_) {}
+                      };
+                      const onEnd = () => {
+                        if (typeof dest.end === 'function') dest.end();
+                      };
+                      if (typeof src.on === 'function') {
+                        src.on('data', onData);
+                        src.on('end', onEnd);
+                      }
+                      if (typeof src.resume === 'function') src.resume();
+                      return dest;
+                    })"#;
+                    if let Some(code) = v8::String::new(scope, helper) {
+                        if let Some(script) = v8::Script::compile(scope, code, None) {
+                            if let Some(fn_val) = script.run(scope) {
+                                if let Ok(pipe_helper) = v8::Local::<v8::Function>::try_from(fn_val)
+                                {
+                                    if let Some(out) = pipe_helper.call(scope, this.into(), &[dest])
+                                    {
+                                        retval.set(out);
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    retval.set(dest);
                 },
             );
             let pipe_instance = pipe_func.get_function(scope).unwrap();
@@ -2055,44 +2168,117 @@ pub fn setup_stream_api(
             let write_public_key = v8::String::new(scope, "write").unwrap();
             stream_obj.set(scope, write_public_key.into(), write_public_instance.into());
 
-            // end — G71: emit('finish'/'end'); never this.get('end') (method shadowing)
+            // end — invoke user _final (got/http client Duplex) before writable finish
             let end_func = v8::FunctionTemplate::new(
                 scope,
                 |scope: &mut v8::PinScope,
                  args: v8::FunctionCallbackArguments,
                  mut retval: v8::ReturnValue| {
                     let this = args.this();
-                    let callback = args.get(2);
-                    let wstate_key = v8::String::new(scope, "_writableState").unwrap();
-                    if let Some(wstate_val) = this.get(scope, wstate_key.into()) {
-                        if let Some(wstate_obj) = wstate_val.to_object(scope) {
-                            let ended_key = v8::String::new(scope, "ended").unwrap();
-                            wstate_obj.set(
-                                scope,
-                                ended_key.into(),
-                                v8::Boolean::new(scope, true).into(),
-                            );
-                            let writable_key = v8::String::new(scope, "writable").unwrap();
-                            wstate_obj.set(
-                                scope,
-                                writable_key.into(),
-                                v8::Boolean::new(scope, false).into(),
-                            );
+                    let a0 = args.get(0);
+                    let a1 = args.get(1);
+                    let a2 = args.get(2);
+                    let user_callback = if a0.is_function() {
+                        a0
+                    } else if a1.is_function() {
+                        a1
+                    } else {
+                        a2
+                    };
+
+                    let finish_pack = v8::Array::new(scope, 2);
+                    finish_pack.set_index(scope, 0, this.into());
+                    finish_pack.set_index(scope, 1, user_callback);
+                    let finish_fn = v8::Function::builder(
+                        |scope: &mut v8::PinScope,
+                         args: v8::FunctionCallbackArguments,
+                         _retval: v8::ReturnValue| {
+                            let pack = args.data();
+                            let arr = pack.to_object(scope).unwrap();
+                            let i0: v8::Local<v8::Value> = v8::Integer::new(scope, 0).into();
+                            let i1: v8::Local<v8::Value> = v8::Integer::new(scope, 1).into();
+                            let this = arr.get(scope, i0).unwrap();
+                            let user_cb = arr.get(scope, i1).unwrap();
+                            let Ok(this_obj) = v8::Local::<v8::Object>::try_from(this) else {
+                                return;
+                            };
+                            let err = args.get(0);
+                            let wstate_key = v8::String::new(scope, "_writableState").unwrap();
+                            if let Some(wstate_val) = this_obj.get(scope, wstate_key.into()) {
+                                if let Some(wstate_obj) = wstate_val.to_object(scope) {
+                                    let true_v: v8::Local<v8::Value> =
+                                        v8::Boolean::new(scope, true).into();
+                                    let false_v: v8::Local<v8::Value> =
+                                        v8::Boolean::new(scope, false).into();
+                                    for key in &["ended", "finished", "writableFinished"] {
+                                        let k = v8::String::new(scope, key).unwrap();
+                                        wstate_obj.set(scope, k.into(), true_v);
+                                    }
+                                    let writable_key = v8::String::new(scope, "writable").unwrap();
+                                    wstate_obj.set(scope, writable_key.into(), false_v);
+                                    if err.to_boolean(scope).boolean_value(scope) {
+                                        let errored_key =
+                                            v8::String::new(scope, "errored").unwrap();
+                                        wstate_obj.set(scope, errored_key.into(), err);
+                                    }
+                                }
+                            }
+                            if err.to_boolean(scope).boolean_value(scope) {
+                                stream_emit(scope, &this_obj, "error", &[err]);
+                                return;
+                            }
+                            stream_emit(scope, &this_obj, "finish", &[]);
+                            if user_cb.is_function() {
+                                if let Ok(cb_func) = v8::Local::<v8::Function>::try_from(user_cb) {
+                                    cb_func.call(scope, this, &[]);
+                                }
+                            }
+                        },
+                    )
+                    .data(finish_pack.into())
+                    .build(scope)
+                    .unwrap();
+
+                    let invoke_final =
+                        |scope: &mut v8::PinScope,
+                         this: v8::Local<v8::Object>,
+                         final_val: v8::Local<v8::Value>,
+                         finish_fn: v8::Local<v8::Function>| {
+                            if final_val.is_function() {
+                                if let Ok(final_fn) = v8::Local::<v8::Function>::try_from(final_val)
+                                {
+                                    final_fn.call(scope, this.into(), &[finish_fn.into()]);
+                                    return true;
+                                }
+                            }
+                            false
+                        };
+                    let user_final_key = v8::String::new(scope, "_user_final").unwrap();
+                    let proto_final_key = v8::String::new(scope, "_final").unwrap();
+                    if let Some(final_val) = this.get(scope, user_final_key.into()) {
+                        if invoke_final(scope, this, final_val, finish_fn) {
+                            retval.set(this.into());
+                            return;
                         }
                     }
-                    stream_emit(scope, &this, "finish", &[]);
-                    stream_emit(scope, &this, "end", &[]);
-                    if callback.is_function() {
-                        if let Ok(cb_func) = v8::Local::<v8::Function>::try_from(callback) {
-                            cb_func.call(scope, this.into(), &[]);
+                    if let Some(final_val) = this.get(scope, proto_final_key.into()) {
+                        if invoke_final(scope, this, final_val, finish_fn) {
+                            retval.set(this.into());
+                            return;
                         }
                     }
+                    finish_fn.call(scope, this.into(), &[v8::undefined(scope).into()]);
                     retval.set(this.into());
                 },
             );
             let end_instance = end_func.get_function(scope).unwrap();
             let end_key = v8::String::new(scope, "end").unwrap();
             stream_obj.set(scope, end_key.into(), end_instance.into());
+
+            if let Some(final_fn) = user_final {
+                let user_final_key = v8::String::new(scope, "_user_final").unwrap();
+                stream_obj.set(scope, user_final_key.into(), final_fn);
+            }
 
             // _writableState
             let wstate_key = v8::String::new(scope, "_writableState").unwrap();
@@ -2286,9 +2472,27 @@ pub fn setup_stream_api(
     let passthrough_func = v8::FunctionTemplate::new(
         scope,
         |_scope: &mut v8::PinScope,
-         _args: v8::FunctionCallbackArguments,
+         args: v8::FunctionCallbackArguments,
          mut retval: v8::ReturnValue| {
-            let stream_obj = v8::Object::new(_scope);
+            let this = args.this();
+            let stream_obj = if this.is_object() {
+                v8::Local::<v8::Object>::try_from(this).unwrap_or_else(|_| v8::Object::new(_scope))
+            } else {
+                v8::Object::new(_scope)
+            };
+            let options = args.get(0);
+            let auto_destroy = if options.is_object() {
+                options
+                    .to_object(_scope)
+                    .and_then(|obj| {
+                        let key = v8::String::new(_scope, "autoDestroy").unwrap();
+                        obj.get(_scope, key.into())
+                    })
+                    .map(|v| v.to_boolean(_scope).boolean_value(_scope))
+                    .unwrap_or(true)
+            } else {
+                true
+            };
 
             // ===== Readable methods =====
 
@@ -2570,6 +2774,10 @@ pub fn setup_stream_api(
             let high_water_mark_key = v8::String::new(_scope, "highWaterMark").unwrap();
             let hwm_val: v8::Local<v8::Value> = v8::Integer::new(_scope, 16 * 1024).into();
             readable_state_obj.set(_scope, high_water_mark_key.into(), hwm_val);
+            let auto_destroy_key = v8::String::new(_scope, "autoDestroy").unwrap();
+            let auto_destroy_val: v8::Local<v8::Value> =
+                v8::Boolean::new(_scope, auto_destroy).into();
+            readable_state_obj.set(_scope, auto_destroy_key.into(), auto_destroy_val);
             stream_obj.set(_scope, readable_state_key.into(), readable_state_obj.into());
 
             // ===== Writable methods =====
@@ -2684,24 +2892,9 @@ pub fn setup_stream_api(
                     // pipeline 的 end 级联永远不会发生。顺序：
                     // 'finish'（writable 收尾，pipeline cb 挂这里）→
                     // 'end'（readable 收尾）→ _pipeDest.end() 级联 → 用户 cb
-                    if let Some(ev) = stream_events_obj(scope, &this) {
-                        let finish_key = v8::String::new(scope, "finish").unwrap();
-                        if let Some(l) = ev.get(scope, finish_key.into()) {
-                            if l.is_function() {
-                                if let Ok(f) = v8::Local::<v8::Function>::try_from(l) {
-                                    f.call(scope, this.into(), &[]);
-                                }
-                            }
-                        }
-                        let end_key = v8::String::new(scope, "end").unwrap();
-                        if let Some(l) = ev.get(scope, end_key.into()) {
-                            if l.is_function() {
-                                if let Ok(f) = v8::Local::<v8::Function>::try_from(l) {
-                                    f.call(scope, this.into(), &[]);
-                                }
-                            }
-                        }
-                    }
+                    let this_obj = v8::Local::<v8::Object>::try_from(this).unwrap();
+                    stream_emit(scope, &this_obj, "finish", &[]);
+                    stream_emit(scope, &this_obj, "end", &[]);
 
                     // _writableState 收尾标记
                     let wstate_key = v8::String::new(scope, "_writableState").unwrap();
@@ -2711,6 +2904,23 @@ pub fn setup_stream_api(
                             let ended_val: v8::Local<v8::Value> =
                                 v8::Boolean::new(scope, true).into();
                             wstate_obj.set(scope, ended_key.into(), ended_val);
+                            let finished_key = v8::String::new(scope, "finished").unwrap();
+                            wstate_obj.set(
+                                scope,
+                                finished_key.into(),
+                                v8::Boolean::new(scope, true).into(),
+                            );
+                        }
+                    }
+                    let rstate_key = v8::String::new(scope, "_readableState").unwrap();
+                    if let Some(rstate_val) = this.get(scope, rstate_key.into()) {
+                        if let Some(rstate_obj) = rstate_val.to_object(scope) {
+                            let ended_key = v8::String::new(scope, "ended").unwrap();
+                            rstate_obj.set(
+                                scope,
+                                ended_key.into(),
+                                v8::Boolean::new(scope, true).into(),
+                            );
                         }
                     }
 
@@ -2760,6 +2970,7 @@ pub fn setup_stream_api(
             writable_state_obj.set(_scope, w_hwm_key.into(), w_hwm_val);
             stream_obj.set(_scope, writable_state_key.into(), writable_state_obj.into());
 
+            stream_attach_event_emitter(_scope, &stream_obj);
             retval.set(stream_obj.into());
         },
     );
@@ -3092,6 +3303,9 @@ pub fn setup_stream_api(
             finished,
             pipeline: Stream.pipeline
         };
+        if (typeof EventEmitter === 'function') {
+            Stream.EventEmitter = EventEmitter;
+        }
         Stream.Stream = Stream;
         Stream.default = Stream;
         globalThis.stream = Stream;

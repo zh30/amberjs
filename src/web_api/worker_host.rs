@@ -1014,12 +1014,18 @@ pub fn setup_worker_host_api(
             worker.emit('exit', exitCode);
         };
 
+        // Node `worker_threads.markAsUncloneable` — used by undici webidl (CacheStorage, etc.).
+        function markAsUncloneable(obj) {
+            return obj;
+        }
+
         const wt = {
             isMainThread: true,
             parentPort: null,
             workerData: undefined,
             threadId: 0,
             Worker: Worker,
+            markAsUncloneable,
             MessagePort: BeeWorkerEventEmitter,
             MessageChannel: class MessageChannel {
                 constructor() {

@@ -232,6 +232,8 @@
       this.once('end', onEnd);
       this._pipes.push({ dest, onData, onEnd });
       if (typeof dest.emit === 'function') dest.emit('pipe', this);
+      // Start flowing mode so buffered TLS body bytes reach `dest` (got pipes here).
+      this.resume();
       return dest;
     }
     unpipe(dest) {
@@ -1059,6 +1061,7 @@
     register,
     unregister,
     ensurePump,
+    runPumpTick: tick,
     mkErr,
     nativeErr,
     unavailable,

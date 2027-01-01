@@ -2587,6 +2587,17 @@ fn read_fd(fd: i32, position: Option<u64>, length: usize) -> std::io::Result<Vec
 }
 
 fn write_fd(fd: i32, position: Option<u64>, bytes: &[u8]) -> std::io::Result<usize> {
+    // sonic-boom/pino sync destinations use writeSync(1, …) for stdout.
+    if (0..=2).contains(&fd) {
+        if position.is_some_and(|pos| pos > 0) {
+            return Err(std::io::Error::from_raw_os_error(libc::ESPIPE));
+        }
+        let n = unsafe { libc::write(fd, bytes.as_ptr() as *const libc::c_void, bytes.len()) };
+        if n < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        return Ok(n as usize);
+    }
     FD_TABLE.with(|table| {
         let mut table = table.borrow_mut();
         let handle = table
@@ -3050,7 +3061,12 @@ fn fs_write_fd_sync_callback(
     let data = args.get(1);
     let (bytes, position) = if data.is_string() {
         let text = arg_text(scope, data);
-        let position = arg_position(scope, args.get(2));
+        // writeSync(fd, string[, position[, encoding]]) — arg2 may be encoding, not offset.
+        let position = if args.get(2).is_string() {
+            None
+        } else {
+            arg_position(scope, args.get(2))
+        };
         (text.into_bytes(), position)
     } else {
         let offset = arg_usize(scope, args.get(2), 0);

@@ -685,6 +685,7 @@
       }
       this._ended = true;
       this.writableEnded = true;
+      this.writableFinished = true;
       if (this._chunked) this._emit(Buffer.from('0\r\n\r\n'));
       if (typeof cb === 'function') this.once('finish', cb);
       if (this._socket && !this._socket.connecting) this._afterEnd();
@@ -694,7 +695,10 @@
       if (this._finished) return;
       this._finished = true;
       this.finished = true;
-      process.nextTick(() => this.emit('finish'));
+      process.nextTick(() => {
+        this.emit('upload-complete');
+        this.emit('finish');
+      });
     }
     setTimeout(ms, cb) {
       this._timeout = Number(ms) || 0;
@@ -736,6 +740,7 @@
       res.rawHeaders = info.rawHeaders;
       res.req = this;
       this._res = res;
+      this.res = res;
       this._info = info;
       if (info.status === 101) {
         this._detach();
