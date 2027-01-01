@@ -7,7 +7,7 @@ Node 22 reference output. This table is **not** the Node conformance scorecard g
 
 Generated: 2026-12-28T03:42:09Z (UTC) · git `719f9e4d9a25` · runner `tests/npm_smoke/run_npm_smoke.sh`
 
-Summary: **31 PASS**, **8 FAIL**, **0 EXEMPT**, **0 ERROR** (total 39).
+Summary: **32 PASS**, **7 FAIL**, **0 EXEMPT**, **0 ERROR** (total 39).
 
 | Package | Version | Status | Notes |
 | --- | --- | --- | --- |
@@ -42,7 +42,7 @@ Summary: **31 PASS**, **8 FAIL**, **0 EXEMPT**, **0 ERROR** (total 39).
 | commander | 15.1.0 | PASS |  |
 | yargs | 18.2.1 | PASS |  |
 | prettier | 3.10.3 | FAIL | exit node=0 amber=1 |
-| fs-extra | 11.4.1 | FAIL | exit node=0 amber=1 |
+| fs-extra | 11.4.1 | PASS |  |
 | glob | 15.0.16 | PASS |  |
 | node-fetch | 3.3.2 | PASS |  |
 | got | 16.3.2 | FAIL | exit node=0 amber=-6 |
