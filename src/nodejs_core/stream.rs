@@ -946,24 +946,6 @@ pub fn setup_stream_api(
                                 state_obj.set(scope, flowing_key.into(), flowing_val);
                             }
                         }
-                        let end_key = v8::String::new(scope, "end").unwrap();
-                        if let Some(listener) = this.get(scope, end_key.into()) {
-                            if listener.is_function() {
-                                if let Ok(func) = v8::Local::<v8::Function>::try_from(listener) {
-                                    func.call(scope, this.into(), &[]);
-                                }
-                            }
-                        }
-                        if let Some(ev) = stream_events_obj(scope, &this) {
-                            if let Some(listener) = ev.get(scope, end_key.into()) {
-                                if listener.is_function() {
-                                    if let Ok(func) = v8::Local::<v8::Function>::try_from(listener)
-                                    {
-                                        func.call(scope, this.into(), &[]);
-                                    }
-                                }
-                            }
-                        }
                         stream_emit(scope, &this, "end", &[]);
                         retval.set(v8::Boolean::new(scope, false).into());
                         return;
@@ -976,6 +958,7 @@ pub fn setup_stream_api(
                             let flowing_key = v8::String::new(scope, "flowing").unwrap();
                             if let Some(flowing_val) = state_obj.get(scope, flowing_key.into()) {
                                 if flowing_val.to_boolean(scope).boolean_value(scope) {
+                                    // pipe() may set a direct `data` property; emit() reads _events.
                                     let data_key = v8::String::new(scope, "data").unwrap();
                                     if let Some(listener) = this.get(scope, data_key.into()) {
                                         if listener.is_function() {
@@ -983,17 +966,6 @@ pub fn setup_stream_api(
                                                 v8::Local::<v8::Function>::try_from(listener)
                                             {
                                                 func.call(scope, this.into(), &[chunk]);
-                                            }
-                                        }
-                                    }
-                                    if let Some(ev) = stream_events_obj(scope, &this) {
-                                        if let Some(listener) = ev.get(scope, data_key.into()) {
-                                            if listener.is_function() {
-                                                if let Ok(func) =
-                                                    v8::Local::<v8::Function>::try_from(listener)
-                                                {
-                                                    func.call(scope, this.into(), &[chunk]);
-                                                }
                                             }
                                         }
                                     }
@@ -1879,17 +1851,6 @@ pub fn setup_stream_api(
                                 );
                             }
                         }
-                        if let Some(ev) = stream_events_obj(scope, &this) {
-                            let end_key = v8::String::new(scope, "end").unwrap();
-                            if let Some(listener) = ev.get(scope, end_key.into()) {
-                                if listener.is_function() {
-                                    if let Ok(func) = v8::Local::<v8::Function>::try_from(listener)
-                                    {
-                                        func.call(scope, this.into(), &[]);
-                                    }
-                                }
-                            }
-                        }
                         stream_emit(scope, &this, "end", &[]);
                         retval.set(v8::Boolean::new(scope, false).into());
                         return;
@@ -1899,18 +1860,17 @@ pub fn setup_stream_api(
                             let flowing_key = v8::String::new(scope, "flowing").unwrap();
                             if let Some(flowing_val) = state_obj.get(scope, flowing_key.into()) {
                                 if flowing_val.to_boolean(scope).boolean_value(scope) {
-                                    if let Some(ev) = stream_events_obj(scope, &this) {
-                                        let data_key = v8::String::new(scope, "data").unwrap();
-                                        if let Some(listener) = ev.get(scope, data_key.into()) {
-                                            if listener.is_function() {
-                                                if let Ok(func) =
-                                                    v8::Local::<v8::Function>::try_from(listener)
-                                                {
-                                                    func.call(scope, this.into(), &[chunk]);
-                                                }
+                                    let data_key = v8::String::new(scope, "data").unwrap();
+                                    if let Some(listener) = this.get(scope, data_key.into()) {
+                                        if listener.is_function() {
+                                            if let Ok(func) =
+                                                v8::Local::<v8::Function>::try_from(listener)
+                                            {
+                                                func.call(scope, this.into(), &[chunk]);
                                             }
                                         }
                                     }
+                                    stream_emit(scope, &this, "data", &[chunk]);
                                 }
                             }
                         }
@@ -2227,6 +2187,16 @@ pub fn setup_stream_api(
                                 stream_emit(scope, &this_obj, "error", &[err]);
                                 return;
                             }
+                            // readable 端收尾：push(null) → 'end'
+                            let push_key = v8::String::new(scope, "push").unwrap();
+                            if let Some(push_val) = this_obj.get(scope, push_key.into()) {
+                                if push_val.is_function() {
+                                    if let Ok(pf) = v8::Local::<v8::Function>::try_from(push_val) {
+                                        let null_v: v8::Local<v8::Value> = v8::null(scope).into();
+                                        pf.call(scope, this, &[null_v]);
+                                    }
+                                }
+                            }
                             stream_emit(scope, &this_obj, "finish", &[]);
                             if user_cb.is_function() {
                                 if let Ok(cb_func) = v8::Local::<v8::Function>::try_from(user_cb) {
@@ -2474,9 +2444,11 @@ pub fn setup_stream_api(
         |_scope: &mut v8::PinScope,
          args: v8::FunctionCallbackArguments,
          mut retval: v8::ReturnValue| {
-            let this = args.this();
-            let stream_obj = if this.is_object() {
-                v8::Local::<v8::Object>::try_from(this).unwrap_or_else(|_| v8::Object::new(_scope))
+            // Node allows `PassThrough()` without `new`; plain call must not mutate
+            // the exported `stream` object when used as `stream.passThrough()`.
+            let stream_obj = if args.is_construct_call() {
+                v8::Local::<v8::Object>::try_from(args.this())
+                    .unwrap_or_else(|_| v8::Object::new(_scope))
             } else {
                 v8::Object::new(_scope)
             };
