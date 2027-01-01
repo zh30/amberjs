@@ -1796,6 +1796,23 @@ pub fn setup_stream_api(
                                     ended_key.into(),
                                     v8::Boolean::new(scope, true).into(),
                                 );
+                                let flowing_key = v8::String::new(scope, "flowing").unwrap();
+                                state_obj.set(
+                                    scope,
+                                    flowing_key.into(),
+                                    v8::Boolean::new(scope, false).into(),
+                                );
+                            }
+                        }
+                        if let Some(ev) = stream_events_obj(scope, &this) {
+                            let end_key = v8::String::new(scope, "end").unwrap();
+                            if let Some(listener) = ev.get(scope, end_key.into()) {
+                                if listener.is_function() {
+                                    if let Ok(func) = v8::Local::<v8::Function>::try_from(listener)
+                                    {
+                                        func.call(scope, this.into(), &[]);
+                                    }
+                                }
                             }
                         }
                         stream_emit(scope, &this, "end", &[]);
@@ -1807,7 +1824,18 @@ pub fn setup_stream_api(
                             let flowing_key = v8::String::new(scope, "flowing").unwrap();
                             if let Some(flowing_val) = state_obj.get(scope, flowing_key.into()) {
                                 if flowing_val.to_boolean(scope).boolean_value(scope) {
-                                    stream_emit(scope, &this, "data", &[chunk]);
+                                    if let Some(ev) = stream_events_obj(scope, &this) {
+                                        let data_key = v8::String::new(scope, "data").unwrap();
+                                        if let Some(listener) = ev.get(scope, data_key.into()) {
+                                            if listener.is_function() {
+                                                if let Ok(func) =
+                                                    v8::Local::<v8::Function>::try_from(listener)
+                                                {
+                                                    func.call(scope, this.into(), &[chunk]);
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1819,7 +1847,70 @@ pub fn setup_stream_api(
             let push_key = v8::String::new(scope, "push").unwrap();
             stream_obj.set(scope, push_key.into(), push_instance.into());
 
-            // Duplex uses EventEmitter resume/pause/on via Stream prototype (G71).
+            // on / once — G71: `_events` 槽 + flowing（与 Transform 一致；writable end() 仍走 emit）
+            let on_func = v8::FunctionTemplate::new(
+                scope,
+                |scope: &mut v8::PinScope,
+                 args: v8::FunctionCallbackArguments,
+                 mut retval: v8::ReturnValue| {
+                    let this = args.this();
+                    let event = args.get(0);
+                    let listener = args.get(1);
+                    if event.is_string() && listener.is_function() {
+                        let event_str = event.to_string(scope).unwrap().to_rust_string_lossy(scope);
+                        stream_set_event(scope, &this, &event_str, listener);
+                        if event_str == "data" {
+                            let state_key = v8::String::new(scope, "_readableState").unwrap();
+                            if let Some(state_val) = this.get(scope, state_key.into()) {
+                                if let Some(state_obj) = state_val.to_object(scope) {
+                                    let flowing_key = v8::String::new(scope, "flowing").unwrap();
+                                    state_obj.set(
+                                        scope,
+                                        flowing_key.into(),
+                                        v8::Boolean::new(scope, true).into(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    retval.set(this.into());
+                },
+            );
+            let on_instance = on_func.get_function(scope).unwrap();
+            let on_key = v8::String::new(scope, "on").unwrap();
+            stream_obj.set(scope, on_key.into(), on_instance.into());
+
+            let once_func = v8::FunctionTemplate::new(
+                scope,
+                |scope: &mut v8::PinScope,
+                 args: v8::FunctionCallbackArguments,
+                 mut retval: v8::ReturnValue| {
+                    let this = args.this();
+                    let event = args.get(0);
+                    let listener = args.get(1);
+                    if event.is_string() && listener.is_function() {
+                        let event_str = event.to_string(scope).unwrap().to_rust_string_lossy(scope);
+                        stream_set_event(scope, &this, &event_str, listener);
+                        if event_str == "data" {
+                            let state_key = v8::String::new(scope, "_readableState").unwrap();
+                            if let Some(state_val) = this.get(scope, state_key.into()) {
+                                if let Some(state_obj) = state_val.to_object(scope) {
+                                    let flowing_key = v8::String::new(scope, "flowing").unwrap();
+                                    state_obj.set(
+                                        scope,
+                                        flowing_key.into(),
+                                        v8::Boolean::new(scope, true).into(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    retval.set(this.into());
+                },
+            );
+            let once_instance = once_func.get_function(scope).unwrap();
+            let once_key = v8::String::new(scope, "once").unwrap();
+            stream_obj.set(scope, once_key.into(), once_instance.into());
 
             // pipe方法
             let pipe_func = v8::FunctionTemplate::new(
