@@ -15,6 +15,29 @@ use once_cell::sync::Lazy;
 use rusty_v8 as v8;
 use serde::{Deserialize, Serialize};
 
+/// Prefix for non-fatal `amber replay` CLI notices (cli-06 / decision D6).
+pub const REPLAY_CLI_WARNING_PREFIX: &str = "warning: amber replay:";
+
+/// Explains that `amber replay` does not perform offline event replay yet.
+pub const REPLAY_CLI_LIMITATION_MSG: &str = "the CLI loads the trace but does not replay recorded events offline; re-running the script is not compared to the trace. Use require('amber:replay') in script code for step playback (full CLI replay is planned in v2-09).";
+
+pub const REPLAY_VERIFY_UNIMPLEMENTED_MSG: &str =
+    "--verify is not implemented on the CLI; divergence checks are only available via amber:replay in script code.";
+
+pub fn emit_replay_cli_limitation_notice() {
+    eprintln!(
+        "{} {}",
+        REPLAY_CLI_WARNING_PREFIX, REPLAY_CLI_LIMITATION_MSG
+    );
+}
+
+pub fn emit_replay_verify_unimplemented_notice() {
+    eprintln!(
+        "{} {}",
+        REPLAY_CLI_WARNING_PREFIX, REPLAY_VERIFY_UNIMPLEMENTED_MSG
+    );
+}
+
 /// Trace Event Record representing a non-deterministic interaction
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", content = "payload")]

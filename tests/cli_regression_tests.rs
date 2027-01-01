@@ -7652,6 +7652,120 @@ fn session_isolate_per_call_echoes_twice() {
 }
 
 #[test]
+/// cli-06 (v1-closeout / decision D6): unimplemented flags must be visible to users.
+#[test]
+fn bundle_tree_shake_emits_contracted_warning() {
+    let dir = tempdir().expect("tempdir");
+    let entry = dir.path().join("entry.js");
+    std::fs::write(&entry, "console.log('cli-06');").expect("write entry");
+    let outfile = dir.path().join("bundle.js");
+
+    let output = Command::new(amber_path())
+        .args([
+            "bundle",
+            entry.to_str().unwrap(),
+            "--outfile",
+            outfile.to_str().unwrap(),
+            "--tree-shake",
+        ])
+        .output()
+        .expect("amber bundle");
+
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.status.success(),
+        "bundle with --tree-shake should still succeed. output: {combined}"
+    );
+    assert!(
+        combined.contains("warning: amber bundle:")
+            && combined.contains("--tree-shake is not implemented"),
+        "cli-06: expected tree-shake warning. output: {combined}"
+    );
+    assert!(outfile.is_file(), "bundle outfile should exist. output: {combined}");
+}
+
+#[test]
+fn replay_cli_emits_limitation_warning() {
+    let dir = tempdir().expect("tempdir");
+    let trace_path = dir.path().join("minimal.amber-trace.json");
+    std::fs::write(
+        &trace_path,
+        r#"{
+  "version": "1.0",
+  "created_at": "2026-01-01T00:00:00Z",
+  "platform": "test",
+  "arch": "test",
+  "events": []
+}"#,
+    )
+    .expect("write trace");
+
+    let output = Command::new(amber_path())
+        .args(["replay", trace_path.to_str().unwrap()])
+        .output()
+        .expect("amber replay");
+
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.status.success(),
+        "replay should load trace and exit 0. output: {combined}"
+    );
+    assert!(
+        combined.contains("warning: amber replay:")
+            && combined.contains("does not replay recorded events offline"),
+        "cli-06: expected replay limitation warning. output: {combined}"
+    );
+}
+
+#[test]
+fn replay_verify_flag_emits_unimplemented_warning() {
+    let dir = tempdir().expect("tempdir");
+    let trace_path = dir.path().join("verify.amber-trace.json");
+    std::fs::write(
+        &trace_path,
+        r#"{
+  "version": "1.0",
+  "created_at": "2026-01-01T00:00:00Z",
+  "platform": "test",
+  "arch": "test",
+  "events": []
+}"#,
+    )
+    .expect("write trace");
+
+    let output = Command::new(amber_path())
+        .args([
+            "replay",
+            trace_path.to_str().unwrap(),
+            "--verify",
+        ])
+        .output()
+        .expect("amber replay --verify");
+
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.status.success(),
+        "replay --verify should still exit 0 in V1. output: {combined}"
+    );
+    assert!(
+        combined.contains("warning: amber replay:") && combined.contains("--verify is not implemented"),
+        "cli-06: expected --verify warning. output: {combined}"
+    );
+}
+
+#[test]
 fn mcp_initialize_lists_echo_tool() {
     let request = serde_json::json!({
         "jsonrpc": "2.0",

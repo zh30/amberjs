@@ -47,6 +47,21 @@ struct BundledModule {
 /// Prefix for every `amber bundle` diagnostic. CLI and tests pin this string.
 pub const BUNDLE_ERROR_PREFIX: &str = "error: amber bundle:";
 
+/// Prefix for non-fatal `amber bundle` notices (cli-06 / decision D6).
+pub const BUNDLE_WARNING_PREFIX: &str = "warning: amber bundle:";
+
+/// User-visible text when `--tree-shake` is passed; bundling continues without shaking.
+pub const TREE_SHAKE_UNIMPLEMENTED_MSG: &str =
+    "--tree-shake is not implemented; unused exports are still included (see docs/BUNDLE_CONTRACT.md).";
+
+/// Emits the contracted notice for an unimplemented `--tree-shake` (stdout is unchanged).
+pub fn emit_tree_shake_unimplemented_notice() {
+    eprintln!(
+        "{} {}",
+        BUNDLE_WARNING_PREFIX, TREE_SHAKE_UNIMPLEMENTED_MSG
+    );
+}
+
 const BUNDLED_EXTENSIONS: &[&str] = &["js", "mjs", "cjs", "jsx", "ts", "tsx", "mts", "cts", "json"];
 
 fn bundle_err(message: impl std::fmt::Display) -> anyhow::Error {

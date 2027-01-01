@@ -88,7 +88,7 @@ Permission-broker denials (`--deny-fs` without `--allow-read` / `--allow-write`)
 | Flag | Actual behavior |
 | :--- | :--- |
 | `--target <name>` | Written as `// Target: <name>` in the unminified header. No downlevel, no browser/node polyfill. |
-| `--tree-shake` | Accepted and ignored. Unused exports stay in the graph. |
+| `--tree-shake` | Not implemented. CLI prints `warning: amber bundle:` and unused exports stay in the graph. |
 | `--minify` | oxc codegen minify plus `//` line-comment strip. Not terser/esbuild parity. |
 
 ## Explicitly out of scope

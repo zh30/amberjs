@@ -1,7 +1,10 @@
 // Pins the Stable `amber bundle` compatibility contract in docs/BUNDLE_CONTRACT.md.
 // CI runs this target explicitly so the written contract cannot silently regress.
 
-use amberjs::tooling::bundler::{bundle_project, BundleOptions, BUNDLE_ERROR_PREFIX};
+use amberjs::tooling::bundler::{
+    bundle_project, BundleOptions, BUNDLE_ERROR_PREFIX, BUNDLE_WARNING_PREFIX,
+    TREE_SHAKE_UNIMPLEMENTED_MSG,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -378,7 +381,7 @@ fn contract_node_modules_main_is_inlined() {
 }
 
 #[test]
-fn contract_tree_shake_is_accepted_noop() {
+fn contract_tree_shake_prints_warning_and_is_noop() {
     let dir = tempdir().expect("tempdir");
     write(
         &dir.path().join("lib.js"),
@@ -398,7 +401,11 @@ fn contract_tree_shake_is_accepted_noop() {
     let text = combined(&bundle);
     assert!(
         bundle.status.success(),
-        "--tree-shake must be accepted: {text}"
+        "--tree-shake must not fail bundling: {text}"
+    );
+    assert!(
+        text.contains(BUNDLE_WARNING_PREFIX) && text.contains(TREE_SHAKE_UNIMPLEMENTED_MSG),
+        "cli-06: --tree-shake must print a user-facing warning. output: {text}"
     );
     let code = fs::read_to_string(&outfile).expect("read");
     assert!(

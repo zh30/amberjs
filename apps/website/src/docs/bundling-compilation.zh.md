@@ -23,7 +23,7 @@ amber bundle src/index.ts -o dist/app.js --minify --sourcemap
 - 无法解析的裸模块名会保留为运行时 `require()` 调用。
 - 缺失的相对导入或非 JS/JSON 资源会以 `error: amber bundle:` 失败。
 - `--sourcemap` 输出的 SourceMap v3 只列出源文件，`mappings` 为空。
-- `--target` 只写一行头部注释，`--tree-shake` 会被接受但不生效。
+- `--target` 只写一行头部注释，`--tree-shake` 尚未实现；CLI 会打印 warning 且不会剔除未使用导出。
 - 只使用 `package.json` 的 `"main"`，不使用 `"exports"`。
 
 这不是 webpack、Rollup 或 esbuild。
