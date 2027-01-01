@@ -126,7 +126,6 @@
     "Float16Array",
     "IsHTMLDDA",
     "Math.sumPrecise",
-    "Promise.withResolvers",
     "ShadowRealm",
     "Temporal",
     "array-grouping",
@@ -135,18 +134,15 @@
     "decorators",
     "explicit-resource-management",
     "growable-sharedarraybuffer",
-    "import-assertions",
-    "import-attributes",
     "import-defer",
-    "iterator-helpers",
     "regexp-duplicate-named-groups",
     "regexp-v-flag",
     "resizable-arraybuffer",
-    "set-methods",
     "source-phase-imports",
     "tail-call-optimization"
   ],
   "always_skip_feature_notes": {
-    "tail-call-optimization": "V8 (and thus Amber) does not implement ES6 proper tail calls; tco-* cases would FAIL stack-overflow / call-count assertions. Honest expected SKIP, not a stubbed PASS."
+    "tail-call-optimization": "V8 (and thus Amber) does not implement ES6 proper tail calls; tco-* cases would FAIL stack-overflow / call-count assertions. Honest expected SKIP, not a stubbed PASS.",
+    "tst-06-2027-01-01": "Dropped always_skip for Promise.withResolvers, import-attributes/import-assertions, iterator-helpers, and set-methods — V8 runs them honestly (PASS/FAIL) instead of policy SKIP."
   }
 }
