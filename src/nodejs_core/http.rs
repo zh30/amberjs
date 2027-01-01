@@ -1104,6 +1104,14 @@ pub fn setup_http_api(
             enumerable: true,
         });
         IncomingMessage.prototype.readable = true;
+        IncomingMessage.prototype.toArray = async function toArray() {
+            const chunks = [];
+            let chunk;
+            while ((chunk = this.read()) !== null) {
+                chunks.push(chunk);
+            }
+            return chunks;
+        };
         http.IncomingMessage = IncomingMessage;
 
         function ServerResponse(req) {
@@ -2291,6 +2299,63 @@ fn http_emit_event(
     }
 }
 
+/// Defer `readable`/`data`/`end` until after the current `response` listeners run
+/// (got and other pull-mode clients attach on `response`).
+fn deliver_incoming_message_body_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    _retval: v8::ReturnValue,
+) {
+    let res = args.get(0);
+    let body_chunk = args.get(1);
+    let Ok(res_obj) = v8::Local::<v8::Object>::try_from(res) else {
+        return;
+    };
+    super::stream::stream_emit(scope, &res_obj, "readable", &[]);
+    http_emit_event(scope, &res_obj, "readable", &[]);
+    if !body_chunk.is_undefined() && !body_chunk.is_null() {
+        super::stream::stream_emit(scope, &res_obj, "data", &[body_chunk]);
+        http_emit_event(scope, &res_obj, "data", &[body_chunk]);
+    }
+    super::stream::stream_emit(scope, &res_obj, "end", &[]);
+    http_emit_event(scope, &res_obj, "end", &[]);
+    let complete_key = v8::String::new(scope, "complete").unwrap();
+    res_obj.set(
+        scope,
+        complete_key.into(),
+        v8::Boolean::new(scope, true).into(),
+    );
+    let ended_key = v8::String::new(scope, "readableEnded").unwrap();
+    res_obj.set(
+        scope,
+        ended_key.into(),
+        v8::Boolean::new(scope, true).into(),
+    );
+}
+
+fn schedule_incoming_message_body_delivery(
+    scope: &mut v8::PinScope,
+    res_obj: v8::Local<v8::Object>,
+    body: &[u8],
+) {
+    let deliver_fn = v8::Function::new(scope, deliver_incoming_message_body_callback).unwrap();
+    let body_val: v8::Local<v8::Value> = if body.is_empty() {
+        v8::undefined(scope).into()
+    } else {
+        body_chunk_v8_value(scope, body).into()
+    };
+    let deliver_val: v8::Local<v8::Value> = deliver_fn.into();
+    let deliver_global = v8::Global::new(scope, deliver_val);
+    let res_val: v8::Local<v8::Value> = res_obj.into();
+    crate::nodejs_core::process::push_next_tick_callback(
+        deliver_global,
+        vec![
+            v8::Global::new(scope, res_val),
+            v8::Global::new(scope, body_val),
+        ],
+    );
+}
+
 /// 安装 req.on / req.once / res.on / res.setEncoding / res.pipe（G72）。
 fn install_http_event_methods(scope: &mut v8::PinScope, obj: &v8::Local<v8::Object>) {
     let on_func = v8::FunctionTemplate::new(
@@ -2849,12 +2914,8 @@ fn http_req_end_callback(
         }
     }
 
-    // IncomingMessage 缓冲投递：'data'(body) → 'end'（单块模型，见契约 Limits）
-    if !resp.body.is_empty() {
-        let body_val = body_chunk_v8_value(scope, &resp.body);
-        http_emit_event(scope, &res_obj, "data", &[body_val]);
-    }
-    http_emit_event(scope, &res_obj, "end", &[]);
+    // IncomingMessage 缓冲投递：nextTick 上 `readable` → `data` → `end`（单块模型）
+    schedule_incoming_message_body_delivery(scope, res_obj, &resp.body);
 
     retval.set(this.into());
 }
@@ -2972,10 +3033,18 @@ fn create_response_object_with_data<'a>(
         v8::Boolean::new(scope, true).into(),
     );
     let ended_key = v8::String::new(scope, "readableEnded").unwrap();
+    // Buffered client response: full body is available via read() immediately (got uses
+    // `captureFromResponse = response.readableEnded` for `_setRawBody(response)`).
     res_obj.set(
         scope,
         ended_key.into(),
-        v8::Boolean::new(scope, false).into(),
+        v8::Boolean::new(scope, true).into(),
+    );
+    let complete_key = v8::String::new(scope, "complete").unwrap();
+    res_obj.set(
+        scope,
+        complete_key.into(),
+        v8::Boolean::new(scope, true).into(),
     );
     install_http_res_readable(scope, &res_obj);
 

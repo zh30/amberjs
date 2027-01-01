@@ -70,7 +70,7 @@ fn npm_02_esbuild_transform_sync_matches_node() {
 /// got still overflows the stack during `got()` request setup on current main
 /// (after ESM/runtime fixes); tracked in npm-02 findings. Re-enable when fixed.
 #[test]
-#[ignore = "got() stack overflow; see internal/npm-02-findings.md"]
+#[ignore = "got() HTTPS still times out after Duplex/end fixes; see npm-02 PR"]
 fn npm_02_got_https_smoke_matches_node() {
     if !workspace_ready() {
         eprintln!("skip npm_02_got: run tests/npm_smoke/install_deps.sh");
