@@ -9,9 +9,15 @@ use std::path::Path;
 /// Embedded type definitions from `types/amberjs.d.ts`
 pub const BUILTIN_TYPE_DEFINITIONS: &str = include_str!("../types/amberjs.d.ts");
 
-/// Returns the embedded type definitions.
-pub fn get_type_definitions() -> &'static str {
-    BUILTIN_TYPE_DEFINITIONS
+/// Runtime crate version stitched into the generated header (replaces the stale pin in the source file).
+pub fn type_definitions_with_runtime_version() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    BUILTIN_TYPE_DEFINITIONS.replacen("Version: 1.0.0", &format!("Version: {version}"), 1)
+}
+
+/// Returns the embedded type definitions with the crate version in the header.
+pub fn get_type_definitions() -> String {
+    type_definitions_with_runtime_version()
 }
 
 /// Exports type definitions to an optional file or prints to stdout.
@@ -25,12 +31,13 @@ pub fn export_types(output_path: Option<&Path>) -> Result<()> {
                     })?;
                 }
             }
-            fs::write(path, BUILTIN_TYPE_DEFINITIONS)
+            let types = type_definitions_with_runtime_version();
+            fs::write(path, types)
                 .map_err(|e| anyhow!("Failed to write types to {}: {}", path.display(), e))?;
             println!("✅ Type definitions written to {}", path.display());
         }
         None => {
-            print!("{}", BUILTIN_TYPE_DEFINITIONS);
+            print!("{}", type_definitions_with_runtime_version());
         }
     }
     Ok(())
@@ -44,6 +51,11 @@ mod tests {
     #[test]
     fn test_types_definitions_available() {
         let types = get_type_definitions();
+        let version = env!("CARGO_PKG_VERSION");
+        assert!(
+            types.contains(&format!("Version: {version}")),
+            "types header should reflect crate version"
+        );
         assert!(types.contains("declare module \"amber:ai\""));
         assert!(types.contains("declare module \"amber:db\""));
         assert!(types.contains("declare module \"amber:vector\""));

@@ -245,6 +245,28 @@ fn test_amber_deploy_docker_and_k8s_scaffolding() {
 }
 
 #[test]
+fn test_deploy_docker_creates_missing_output_directory() {
+    let dir = tempdir().expect("tempdir");
+    let entry = dir.path().join("app.ts");
+    fs::write(&entry, "console.log('ok');").expect("write app");
+
+    let out = dir.path().join("deploy-out");
+    assert!(!out.exists());
+
+    amberjs::tooling::deploy::run_deploy(amberjs::tooling::deploy::DeployOptions {
+        target: amberjs::tooling::deploy::DeployTarget::Docker,
+        output_dir: out.clone(),
+        port: 3000,
+        name: Some("svc".to_string()),
+        entry: Some(entry),
+    })
+    .expect("docker deploy into new directory");
+
+    assert!(out.join("Dockerfile").exists());
+    assert!(out.join("docker-compose.yml").exists());
+}
+
+#[test]
 fn test_dlx_spec_parser() {
     let (name1, ver1) = amberjs::tooling::dlx::parse_pkg_spec("cowsay");
     assert_eq!(name1, "cowsay");

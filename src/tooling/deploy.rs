@@ -254,6 +254,15 @@ pub fn run_deploy(opts: DeployOptions) -> Result<()> {
 
     match opts.target {
         DeployTarget::Docker => {
+            if !opts.output_dir.exists() {
+                fs::create_dir_all(&opts.output_dir).map_err(|e| {
+                    anyhow!(
+                        "Failed to create output directory {}: {}",
+                        opts.output_dir.display(),
+                        e
+                    )
+                })?;
+            }
             let files = generate_docker_scaffold(&opts.output_dir, &app_name, &entry, opts.port)?;
             println!("✅ Generated production Docker scaffolding:");
             for f in files {

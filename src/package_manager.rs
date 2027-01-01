@@ -47,10 +47,15 @@ impl Default for PackageManagerConfig {
         }
     }
 }
+fn default_package_version() -> String {
+    "0.0.0".to_string()
+}
+
 /// Package.json structure
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PackageJson {
     pub name: String,
+    #[serde(default = "default_package_version")]
     pub version: String,
     pub description: Option<String>,
     pub main: Option<String>,
@@ -1931,6 +1936,29 @@ mod tests {
         assert_eq!(package.version, "1.0.0");
         assert!(package.dependencies.is_some());
     }
+
+    #[test]
+    fn test_parse_package_json_without_version_defaults() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = PackageManagerConfig {
+            cache_dir: temp_dir.path().join("cache"),
+            node_modules_dir: temp_dir.path().join("node_modules"),
+            ..Default::default()
+        };
+        let pm = PackageManager::new(config).unwrap();
+        let mut package_json = NamedTempFile::new_in(temp_dir.path()).unwrap();
+        writeln!(
+            package_json,
+            r#"{{
+            "name": "no-version-pkg"
+        }}"#
+        )
+        .unwrap();
+        let package = pm.parse_package_json(package_json.path()).unwrap();
+        assert_eq!(package.name, "no-version-pkg");
+        assert_eq!(package.version, "0.0.0");
+    }
+
     #[test]
     fn test_init_package_json() {
         let temp_dir: _ = TempDir::new().unwrap();
