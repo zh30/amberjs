@@ -1,6 +1,6 @@
 # Amber Node conformance scorecard
 
-Generated: 2026-12-29T00:23Z
+Generated: 2027-01-01T13:03Z
 
 | Fixture | Result | Notes |
 |---------|--------|-------|

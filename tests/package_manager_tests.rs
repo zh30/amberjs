@@ -234,7 +234,6 @@ fn test_builtin_modules() {
 }
 
 #[test]
-#[ignore] // TODO: Fix circular dependency handling - causes panic with two-way require
 fn test_circular_dependency() {
     let runtime = Runtime::new(67108864, 1073741824, false, false);
 
