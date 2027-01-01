@@ -14444,6 +14444,10 @@ impl MinimalRuntime {
                         if let Some(create_require) = current_obj.get(scope, create_key.into()) {
                             result_obj.set(scope, create_key.into(), create_require);
                         }
+                        let require_key = v8::String::new(scope, "require").unwrap();
+                        if let Some(module_require) = current_obj.get(scope, require_key.into()) {
+                            result_obj.set(scope, require_key.into(), module_require);
+                        }
                     }
                 }
                 let builtins = crate::nodejs_core::commonjs_resolver::builtin_modules();
@@ -15574,6 +15578,11 @@ impl MinimalRuntime {
                             if let Some(create_require) = current_obj.get(scope, create_key.into())
                             {
                                 module_exports.set(scope, create_key.into(), create_require);
+                            }
+                            let require_key = v8::String::new(scope, "require").unwrap();
+                            if let Some(module_require) = current_obj.get(scope, require_key.into())
+                            {
+                                module_exports.set(scope, require_key.into(), module_require);
                             }
                         }
                     }
