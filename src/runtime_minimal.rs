@@ -6596,10 +6596,7 @@ impl MinimalRuntime {
             let secure_io_pending =
                 promise_still_pending && crate::nodejs_core::secure::has_pending_secure_events();
             if remaining_ms > 0
-                && (has_zero_delay_timers
-                    || has_drainable_timers
-                    || (promise_still_pending && has_scheduled_timers)
-                    || secure_io_pending)
+                && (has_zero_delay_timers || has_drainable_timers || secure_io_pending)
             {
                 microtask_only_iterations = 0;
                 let timer_manager = crate::event_loop::get_async_timer_manager();
@@ -6619,20 +6616,8 @@ impl MinimalRuntime {
             }
 
             microtask_only_iterations += 1;
-            if microtask_only_iterations >= 32 && !promise_still_pending {
+            if microtask_only_iterations >= 32 {
                 break;
-            }
-            if microtask_only_iterations >= 32 && promise_still_pending {
-                // Keep trying until timer_drain_limit_ms; ref'd timers and HTTPS
-                // clients need wall-clock drains (got/npm-02).
-                if remaining_ms == 0 {
-                    break;
-                }
-                microtask_only_iterations = 0;
-                let timer_manager = crate::event_loop::get_async_timer_manager();
-                timer_manager.wait_timeout(std::time::Duration::from_millis(25));
-                execute_fired_timers(scope);
-                crate::nodejs_core::secure::pump_secure_transport_tick(scope);
             }
         }
 
