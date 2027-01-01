@@ -279,7 +279,7 @@ enum Command {
         /// Target environment
         #[arg(short = 't', long, default_value = "browser")]
         target: String,
-        /// Accepted and ignored (no tree-shaking is performed)
+        /// Not implemented: emits a warning and bundles without removing unused exports
         #[arg(long = "tree-shake")]
         tree_shake: bool,
     },
@@ -302,7 +302,7 @@ enum Command {
         /// Arguments to pass to the script
         args: Vec<String>,
     },
-    /// Replay an AI Agent or script execution trace with offline determinism
+    /// Load a trace and optionally re-run the recorded script (offline step replay is not implemented on the CLI yet)
     Replay {
         #[command(flatten)]
         permissions: PermissionCliOptions,
@@ -5778,11 +5778,14 @@ fn main() -> Result<()> {
             minify,
             sourcemap,
             target,
-            tree_shake: _tree_shake,
+            tree_shake,
         }) => {
             let import_map = permissions.import_map.clone();
             if let Err(e) = apply_permission_cli_options(&permissions) {
                 bundle_cli_fail(e);
+            }
+            if tree_shake {
+                amberjs::tooling::bundler::emit_tree_shake_unimplemented_notice();
             }
             println!("📦 Bundling JavaScript/TypeScript with Amber Bundler 2.0 (oxc)...");
 
@@ -5921,11 +5924,16 @@ fn main() -> Result<()> {
         Some(Command::Replay {
             permissions,
             trace,
-            verify: _,
+            verify,
             verbose,
         }) => {
             apply_permission_cli_options(&permissions)?;
             check_file_read_permission(&trace)?;
+
+            amberjs::replay::emit_replay_cli_limitation_notice();
+            if verify {
+                amberjs::replay::emit_replay_verify_unimplemented_notice();
+            }
 
             println!("⏯️ Loading trace: {}", trace.display());
 
@@ -5957,10 +5965,15 @@ fn main() -> Result<()> {
                     runtime.set_main_module_path(&script_buf);
 
                     if let Err(e) = runtime.execute_code(&code) {
-                        eprintln!("\n❌ Replay Divergence Error: {}", e);
+                        eprintln!(
+                            "\n❌ Script execution error while replay command was running: {}",
+                            e
+                        );
                         std::process::exit(1);
                     }
-                    println!("✅ Replay finished successfully with zero divergence.");
+                    println!(
+                        "✅ Script finished; trace was loaded for amber:replay in-process APIs (CLI offline replay is not implemented yet)."
+                    );
                 } else {
                     println!(
                         "⚠️ Original script '{}' not found, trace loaded into replay engine.",

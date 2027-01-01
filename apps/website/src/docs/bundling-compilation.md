@@ -23,7 +23,7 @@ It reads static `import` and `require` calls from a local JS, TS, or JSON graph 
 - Unresolved bare specifiers stay as runtime `require()` calls.
 - A missing relative import or a non-JS/JSON asset fails with `error: amber bundle:`.
 - `--sourcemap` writes a SourceMap v3 file that lists sources, but `mappings` is empty.
-- `--target` only writes a header comment. `--tree-shake` is accepted and ignored.
+- `--target` only writes a header comment. `--tree-shake` is not implemented; the CLI prints a warning and still bundles without removing unused exports.
 - Only `package.json` `"main"` is used, not `"exports"`.
 
 This is not webpack, Rollup, or esbuild.

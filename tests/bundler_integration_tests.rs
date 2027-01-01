@@ -1196,6 +1196,12 @@ fn test_bundle_tree_shake_flag() {
         "Tree-shake flag should be parsed correctly. stderr: {}",
         stderr
     );
+    assert!(
+        stderr.contains("warning: amber bundle:")
+            && stderr.contains("--tree-shake is not implemented"),
+        "cli-06: tree-shake should emit a user-facing warning. stderr: {}",
+        stderr
+    );
 }
 
 #[test]

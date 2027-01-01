@@ -143,7 +143,9 @@ amber bundle src/index.js --outfile dist/bundle.js --sourcemap
 amber bundle src/index.js --import-map import_map.json --outfile dist/bundle.js
 ```
 
-`--target` is a header comment only. `--tree-shake` is accepted and ignored. Contracted failures print `error: amber bundle:` and do not write the outfile.
+`--target` is a header comment only. `--tree-shake` is not implemented: the CLI prints `warning: amber bundle:` and continues without removing unused exports. Contracted failures print `error: amber bundle:` and do not write the outfile.
+
+`amber replay` loads a trace and may re-run the script from trace metadata; it does not replay recorded events offline on the CLI. The command prints `warning: amber replay:` with that limitation. Use `amber:replay` inside scripts for step playback; `--verify` on the CLI is not implemented yet.
 
 ## Compile (Stable SEA)
 
