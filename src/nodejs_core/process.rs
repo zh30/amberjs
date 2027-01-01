@@ -1852,10 +1852,100 @@ pub fn setup_process_api(
     let dlopen_func = dlopen_fn.get_function(scope).unwrap();
     process_obj.set(scope, dlopen_key.into(), dlopen_func.into());
 
+    let emit_warning_key = v8::String::new(scope, "emitWarning").unwrap();
+    let emit_warning_fn = v8::FunctionTemplate::new(scope, process_emit_warning_callback);
+    process_obj.set(
+        scope,
+        emit_warning_key.into(),
+        emit_warning_fn.get_function(scope).unwrap().into(),
+    );
+
     // Set process as global
     global.set(scope, process_key.into(), process_obj.into());
 
     Ok(())
+}
+
+fn process_emit_warning_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    _retval: v8::ReturnValue,
+) {
+    let message = args
+        .get(0)
+        .to_string(scope)
+        .map(|s| s.to_rust_string_lossy(scope));
+    let Some(message) = message else {
+        throw_coded_type_error(
+            scope,
+            "ERR_INVALID_ARG_TYPE",
+            r#"The "message" argument must be of type string"#,
+        );
+        return;
+    };
+    let mut warn_type = "Warning".to_string();
+    let mut code = None::<String>;
+    if args.length() > 1 {
+        let second = args.get(1);
+        if second.is_string() {
+            warn_type = second
+                .to_string(scope)
+                .map(|s| s.to_rust_string_lossy(scope))
+                .unwrap_or(warn_type);
+        } else if let Ok(obj) = v8::Local::<v8::Object>::try_from(second) {
+            if let Some(val) = obj.get(scope, v8::String::new(scope, "type").unwrap().into()) {
+                if val.is_string() {
+                    warn_type = val
+                        .to_string(scope)
+                        .map(|s| s.to_rust_string_lossy(scope))
+                        .unwrap_or(warn_type);
+                }
+            }
+            if let Some(val) = obj.get(scope, v8::String::new(scope, "code").unwrap().into()) {
+                if val.is_string() {
+                    code = val.to_string(scope).map(|s| s.to_rust_string_lossy(scope));
+                }
+            }
+        }
+    }
+    if args.length() > 2 {
+        let third = args.get(2);
+        if third.is_string() {
+            code = third
+                .to_string(scope)
+                .map(|s| s.to_rust_string_lossy(scope));
+        }
+    }
+    let line = if let Some(code) = code {
+        format!("(node:{code}) {warn_type}: {message}")
+    } else {
+        format!("{warn_type}: {message}")
+    };
+    let console_key = v8::String::new(scope, "console").unwrap();
+    let global = scope.get_current_context().global(scope);
+    if let Some(console_val) = global.get(scope, console_key.into()) {
+        if let Ok(console_obj) = v8::Local::<v8::Object>::try_from(console_val) {
+            let warn_key = v8::String::new(scope, "warn").unwrap();
+            if let Some(warn_val) = console_obj.get(scope, warn_key.into()) {
+                if let Ok(warn_fn) = v8::Local::<v8::Function>::try_from(warn_val) {
+                    let msg = v8::String::new(scope, &line).unwrap();
+                    let _ = warn_fn.call(scope, console_obj.into(), &[msg.into()]);
+                    return;
+                }
+            }
+        }
+    }
+    eprintln!("{line}");
+}
+
+fn throw_coded_type_error(scope: &mut v8::PinScope, code: &str, message: &str) {
+    let err = v8::Exception::type_error(scope, v8::String::new(scope, message).unwrap());
+    if let Ok(obj) = v8::Local::<v8::Object>::try_from(err) {
+        let code_key = v8::String::new(scope, "code").unwrap();
+        let code_val = v8::String::new(scope, code).unwrap();
+        let _ = obj.set(scope, code_key.into(), code_val.into());
+    }
+    scope.throw_exception(err);
 }
 
 /// process.dlopen(module, filename, [flags]) - 原生扩展模块动态链接加载

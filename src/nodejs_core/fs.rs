@@ -1855,6 +1855,14 @@ enum FsWork {
     Readlink {
         path: String,
     },
+    Link {
+        existing: String,
+        path: String,
+    },
+    Truncate {
+        path: String,
+        len: u64,
+    },
     Fstat {
         fd: i32,
     },
@@ -2014,6 +2022,9 @@ fn work_denial<'a>(
         | FsWork::Chmod { path, .. }
         | FsWork::Mkdtemp { prefix: path }
         | FsWork::Symlink { path, .. } => broker_denial(scope, PermissionAction::Write, path),
+        FsWork::Link { existing, path } => broker_denial(scope, PermissionAction::Read, existing)
+            .or_else(|| broker_denial(scope, PermissionAction::Write, path)),
+        FsWork::Truncate { path, .. } => broker_denial(scope, PermissionAction::Write, path),
         FsWork::Rename { from, to } => broker_denial(scope, PermissionAction::Write, from)
             .or_else(|| broker_denial(scope, PermissionAction::Write, to)),
         FsWork::CopyFile { from, to, .. } => broker_denial(scope, PermissionAction::Read, from)
@@ -2409,6 +2420,22 @@ fn execute_work<'a>(
                 err,
             })?;
             Ok(v8::String::new(scope, &target).unwrap().into())
+        }
+        FsWork::Link { existing, path } => {
+            link_at(existing, path).map_err(|err| JobFail::Io {
+                syscall: "link",
+                path: path.clone(),
+                err,
+            })?;
+            Ok(v8::undefined(scope).into())
+        }
+        FsWork::Truncate { path, len } => {
+            truncate_at(path, *len).map_err(|err| JobFail::Io {
+                syscall: "truncate",
+                path: path.clone(),
+                err,
+            })?;
+            Ok(v8::undefined(scope).into())
         }
     }
 }
@@ -3838,6 +3865,10 @@ fn install_stable_fs_methods(scope: &mut v8::PinScope, fs_obj: v8::Local<v8::Obj
     bind_fn!(fs_obj, "symlink", fs_symlink_callback);
     bind_fn!(fs_obj, "readlinkSync", fs_readlink_sync_callback);
     bind_fn!(fs_obj, "readlink", fs_readlink_callback);
+    bind_fn!(fs_obj, "linkSync", fs_link_sync_callback);
+    bind_fn!(fs_obj, "link", fs_link_callback);
+    bind_fn!(fs_obj, "truncateSync", fs_truncate_sync_callback);
+    bind_fn!(fs_obj, "truncate", fs_truncate_callback);
 
     let constants = v8::Object::new(scope);
     set_constant(scope, constants, "F_OK", F_OK);
@@ -3874,6 +3905,8 @@ fn install_stable_fs_methods(scope: &mut v8::PinScope, fs_obj: v8::Local<v8::Obj
             bind_fn!(promises, "mkdtemp", fs_promises_mkdtemp_callback);
             bind_fn!(promises, "symlink", fs_promises_symlink_callback);
             bind_fn!(promises, "readlink", fs_promises_readlink_callback);
+            bind_fn!(promises, "link", fs_promises_link_callback);
+            bind_fn!(promises, "truncate", fs_promises_truncate_callback);
             bind_fn!(promises, "__fstat", fs_promises_fstat_callback);
             bind_fn!(promises, "__ftruncate", fs_promises_ftruncate_callback);
             bind_fn!(promises, "__fchmod", fs_promises_fchmod_callback);
@@ -4644,6 +4677,36 @@ fn symlink_at(target: &str, path: &str) -> std::io::Result<()> {
     }
 }
 
+fn link_at(existing: &str, path: &str) -> std::io::Result<()> {
+    if crate::sandbox::virtual_fs::is_enabled() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "link is unavailable under the sandbox VFS",
+        ));
+    }
+    std::fs::hard_link(existing, path)
+}
+
+fn truncate_at(path: &str, len: u64) -> std::io::Result<()> {
+    if crate::sandbox::virtual_fs::is_enabled() {
+        let p = Path::new(path);
+        let mut bytes = if crate::sandbox::virtual_fs::vfs_exists(p) {
+            crate::sandbox::virtual_fs::vfs_read(p)?
+        } else {
+            Vec::new()
+        };
+        let target = len as usize;
+        if bytes.len() > target {
+            bytes.truncate(target);
+        } else {
+            bytes.resize(target, 0);
+        }
+        return crate::sandbox::virtual_fs::vfs_write(p, &bytes);
+    }
+    let file = std::fs::OpenOptions::new().write(true).open(path)?;
+    file.set_len(len)
+}
+
 fn readlink_at(path: &str) -> std::io::Result<String> {
     if crate::sandbox::virtual_fs::is_enabled() {
         return Err(std::io::Error::new(
@@ -4809,6 +4872,134 @@ fn fs_promises_readlink_callback(
         return;
     }
     promise_method(scope, retval, FsWork::Readlink { path });
+}
+
+fn link_args(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -> (String, String) {
+    (arg_text(scope, args.get(0)), arg_text(scope, args.get(1)))
+}
+
+fn truncate_path_len(
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+) -> (String, u64) {
+    let path = arg_text(scope, args.get(0));
+    let len = if args.length() > 1 && !args.get(1).is_function() {
+        let value = args.get(1);
+        if value.is_undefined() || value.is_null() {
+            0
+        } else {
+            arg_i32(scope, value, 0).max(0) as u64
+        }
+    } else {
+        0
+    };
+    (path, len)
+}
+
+fn fs_link_sync_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut retval: v8::ReturnValue,
+) {
+    let (existing, path) = link_args(scope, &args);
+    if !ensure_fs_permission(scope, PermissionAction::Read, &existing)
+        || !ensure_fs_permission(scope, PermissionAction::Write, &path)
+    {
+        return;
+    }
+    match link_at(&existing, &path) {
+        Ok(()) => retval.set(v8::undefined(scope).into()),
+        Err(err) => throw_fs_io_error(scope, "link", &path, &err),
+    }
+}
+
+fn fs_link_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut retval: v8::ReturnValue,
+) {
+    let Some(callback) = require_callback(scope, &args, "link") else {
+        return;
+    };
+    let (existing, path) = link_args(scope, &args);
+    if !ensure_fs_permission(scope, PermissionAction::Read, &existing)
+        || !ensure_fs_permission(scope, PermissionAction::Write, &path)
+    {
+        return;
+    }
+    enqueue_fs_job(
+        scope,
+        FsDelivery::Callback {
+            callback,
+            shape: FsCallbackShape::Void,
+        },
+        FsWork::Link { existing, path },
+    );
+    retval.set(v8::undefined(scope).into());
+}
+
+fn fs_promises_link_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    retval: v8::ReturnValue,
+) {
+    let (existing, path) = link_args(scope, &args);
+    if !ensure_fs_permission(scope, PermissionAction::Read, &existing)
+        || !ensure_fs_permission(scope, PermissionAction::Write, &path)
+    {
+        return;
+    }
+    promise_method(scope, retval, FsWork::Link { existing, path });
+}
+
+fn fs_truncate_sync_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut retval: v8::ReturnValue,
+) {
+    let (path, len) = truncate_path_len(scope, &args);
+    if !ensure_fs_permission(scope, PermissionAction::Write, &path) {
+        return;
+    }
+    match truncate_at(&path, len) {
+        Ok(()) => retval.set(v8::undefined(scope).into()),
+        Err(err) => throw_fs_io_error(scope, "truncate", &path, &err),
+    }
+}
+
+fn fs_truncate_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut retval: v8::ReturnValue,
+) {
+    let Some(callback) = require_callback(scope, &args, "truncate") else {
+        return;
+    };
+    let (path, len) = truncate_path_len(scope, &args);
+    if !ensure_fs_permission(scope, PermissionAction::Write, &path) {
+        return;
+    }
+    enqueue_fs_job(
+        scope,
+        FsDelivery::Callback {
+            callback,
+            shape: FsCallbackShape::Void,
+        },
+        FsWork::Truncate { path, len },
+    );
+    retval.set(v8::undefined(scope).into());
+}
+
+fn fs_promises_truncate_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    retval: v8::ReturnValue,
+) {
+    let (path, len) = truncate_path_len(scope, &args);
+    if !ensure_fs_permission(scope, PermissionAction::Write, &path) {
+        return;
+    }
+    promise_method(scope, retval, FsWork::Truncate { path, len });
 }
 
 fn install_fs_stream_helpers(scope: &mut v8::PinScope) {
