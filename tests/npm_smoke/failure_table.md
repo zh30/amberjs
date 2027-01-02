@@ -5,9 +5,9 @@ V1 wave 3 sample (**npm-01** / decision D4): pinned third-party packages install
 Node 22 reference output. This table is **not** the Node conformance scorecard gate
 (`tests/conformance/` remains PASS ≥ 55, 0 FAIL, 0 SKIP).
 
-Generated: 2026-12-28T03:42:09Z (UTC) · git `719f9e4d9a25` · runner `tests/npm_smoke/run_npm_smoke.sh`
+Generated: 2027-01-01T13:24:28Z (UTC) · git `87027125c392` · runner `tests/npm_smoke/run_npm_smoke.sh`
 
-Summary: **32 PASS**, **7 FAIL**, **0 EXEMPT**, **0 ERROR** (total 39).
+Summary: **38 PASS**, **1 FAIL**, **0 EXEMPT**, **0 ERROR** (total 39).
 
 | Package | Version | Status | Notes |
 | --- | --- | --- | --- |
@@ -19,14 +19,14 @@ Summary: **32 PASS**, **7 FAIL**, **0 EXEMPT**, **0 ERROR** (total 39).
 | dotenv | 18.0.10 | PASS |  |
 | eslint | 10.17.0 | PASS |  |
 | iconv-lite | 0.7.3 | PASS |  |
-| inquirer | 16.0.3 | FAIL | exit node=0 amber=1 |
+| inquirer | 16.0.3 | PASS |  |
 | js-yaml | 5.6.1 | PASS |  |
 | marked | 18.4.4 | PASS |  |
 | mongodb | 8.0.0 | PASS |  |
 | mysql2 | 3.27.0 | PASS |  |
 | nanoid | 6.0.2 | PASS |  |
 | pg | 8.23.1 | PASS |  |
-| redis | 6.4.0 | FAIL | exit node=0 amber=1 |
+| redis | 6.4.0 | PASS |  |
 | socket.io | 4.8.4 | PASS |  |
 | uuid | 14.0.3 | PASS |  |
 | winston | 3.19.0 | PASS |  |
@@ -37,11 +37,11 @@ Summary: **32 PASS**, **7 FAIL**, **0 EXEMPT**, **0 ERROR** (total 39).
 | semver | 7.8.6 | PASS |  |
 | jsonwebtoken | 9.0.3 | PASS |  |
 | koa | 3.3.1 | PASS |  |
-| undici | 8.14.1 | FAIL | exit node=0 amber=1 |
+| undici | 8.14.1 | PASS |  |
 | axios | 1.23.0 | PASS |  |
 | commander | 15.1.0 | PASS |  |
 | yargs | 18.2.1 | PASS |  |
-| prettier | 3.10.3 | FAIL | exit node=0 amber=1 |
+| prettier | 3.10.3 | PASS |  |
 | fs-extra | 11.4.1 | PASS |  |
 | glob | 15.0.16 | PASS |  |
 | node-fetch | 3.3.2 | PASS |  |
@@ -49,4 +49,4 @@ Summary: **32 PASS**, **7 FAIL**, **0 EXEMPT**, **0 ERROR** (total 39).
 | esbuild | 0.28.2 | PASS |  |
 | rxjs | 7.8.2 | PASS |  |
 | typescript | 7.1.2 | PASS |  |
-| pino | 10.4.0 | FAIL | exit node=0 amber=1 |
+| pino | 10.4.0 | PASS |  |

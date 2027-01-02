@@ -1466,6 +1466,12 @@ pub fn setup_process_api(
     versions_obj.set(scope, node_key.into(), node_value.into());
     versions_obj.set(scope, amber_key.into(), amberjs_value.into());
     versions_obj.set(scope, amberjs_key.into(), amberjs_value.into());
+    let brotli_key = v8::String::new(scope, "brotli").unwrap();
+    let brotli_value = v8::String::new(scope, "1.0.9").unwrap();
+    versions_obj.set(scope, brotli_key.into(), brotli_value.into());
+    let zstd_key = v8::String::new(scope, "zstd").unwrap();
+    let zstd_value = v8::String::new(scope, "1.5.5").unwrap();
+    versions_obj.set(scope, zstd_key.into(), zstd_value.into());
 
     // Create features object
     let features_obj = v8::Object::new(scope);

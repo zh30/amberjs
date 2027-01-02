@@ -387,6 +387,31 @@ pub fn setup_util_api(
 
         util.isUndefined = function(v) { return v === undefined; };
 
+        // Node 22+ terminal styling (inquirer and others import as named export).
+        if (typeof util.styleText !== 'function') {
+            const ansi = {
+                reset: '\u001b[0m',
+                bold: '\u001b[1m',
+                red: '\u001b[31m',
+                green: '\u001b[32m',
+                yellow: '\u001b[33m',
+                blue: '\u001b[34m',
+                magenta: '\u001b[35m',
+                cyan: '\u001b[36m',
+                white: '\u001b[37m',
+                gray: '\u001b[90m',
+                grey: '\u001b[90m',
+            };
+            util.styleText = function(style, text) {
+                const styles = Array.isArray(style) ? style : [style];
+                let open = '';
+                for (const s of styles) {
+                    if (ansi[s]) open += ansi[s];
+                }
+                return open ? open + String(text) + ansi.reset : String(text);
+            };
+        }
+
         if (!util.types) {
             util.types = {};
         }

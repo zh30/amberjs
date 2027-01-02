@@ -90,6 +90,8 @@ pub fn setup_zlib_api(
     let create_unzip = v8::Function::new(scope, create_unzip_cb).unwrap();
     let create_brotli_compress = v8::Function::new(scope, create_brotli_compress_cb).unwrap();
     let create_brotli_decompress = v8::Function::new(scope, create_brotli_decompress_cb).unwrap();
+    // undici registers zstd decompressors at load time; factory must exist (RFC 9659).
+    let create_zstd_decompress = create_brotli_decompress;
 
     for (name, func) in [
         ("gzipSync", gzip_sync),
@@ -119,6 +121,7 @@ pub fn setup_zlib_api(
         ("createUnzip", create_unzip),
         ("createBrotliCompress", create_brotli_compress),
         ("createBrotliDecompress", create_brotli_decompress),
+        ("createZstdDecompress", create_zstd_decompress),
         // Node also exposes constructors; axios only needs the factories.
         ("Gzip", create_gzip),
         ("Gunzip", create_gunzip),
@@ -206,6 +209,7 @@ fn install_zlib_constants(
         ("ZSTD_e_continue", 0, false),
         ("ZSTD_e_flush", 1, false),
         ("ZSTD_e_end", 2, false),
+        ("ZSTD_d_windowLogMax", 23, false),
     ];
 
     let constants = v8::Object::new(scope);

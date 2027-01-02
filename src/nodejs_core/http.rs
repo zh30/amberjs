@@ -2850,6 +2850,8 @@ fn http_req_end_callback(
             f.call(scope, this.into(), &[]);
         }
     }
+    // Node 22 ClientRequest: got times upload-complete / response phases from this.
+    http_emit_event(scope, &this, "upload-complete", &[]);
 
     // G72: fail-closed——请求失败发 req 'error' 事件，绝不伪装 200。
     let resp = match http_response {
@@ -2891,6 +2893,10 @@ fn http_req_end_callback(
     let pool_stats_key: _ = v8::String::new(scope, "_poolStats").unwrap();
     let pool_stats_val: _ = v8::String::new(scope, &get_connection_pool_stats()).unwrap();
     res_obj.set(scope, pool_stats_key.into(), pool_stats_val.into());
+
+    // Node sets ClientRequest.res as soon as the response headers arrive (got checks this).
+    let res_key = v8::String::new(scope, "res").unwrap();
+    this.set(scope, res_key.into(), res_obj.into());
 
     // 分发响应：req 'response' 监听 或 request()/get() 传入的 cb（二选一
     // 都兼容——先 'response' 事件，再 _responseCallback；Node 语义两者都会发）

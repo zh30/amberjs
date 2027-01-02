@@ -171,6 +171,7 @@ https.IncomingMessage.*
 tls.TLSSocket.*
 worker_threads.MessagePort.*
 worker_threads.MessageChannel.*
+worker_threads.markAsUncloneable
 worker_threads.Worker.prototype.*
 amber:sockets.Socket.prototype.*
 net.Socket.*

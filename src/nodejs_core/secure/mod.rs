@@ -235,6 +235,28 @@ fn has_pending_cb(
     rv.set(v8::Boolean::new(_scope, any).into());
 }
 
+/// True when the native secure queue has undrained completion events.
+pub fn has_pending_secure_events() -> bool {
+    !QUEUE.lock().unwrap_or_else(|p| p.into_inner()).is_empty()
+}
+
+/// Drive one TLS/HTTP2 JS pump turn (same as the internal `setTimeout` tick).
+pub fn pump_secure_transport_tick(scope: &mut v8::PinScope) {
+    let js = r#"(function () {
+      const S = globalThis.__amberSecure;
+      if (S && S.internal && typeof S.internal.runPumpTick === 'function') {
+        S.internal.runPumpTick();
+      } else if (S && typeof S.hasPending === 'function' && S.poll) {
+        S.poll(512);
+      }
+    })()"#;
+    if let Some(code) = v8::String::new(scope, js) {
+        if let Some(script) = v8::Script::compile(scope, code, None) {
+            let _ = script.run(scope);
+        }
+    }
+}
+
 // ---- TLS bindings -----------------------------------------------------------
 
 fn tls_connect_cb(

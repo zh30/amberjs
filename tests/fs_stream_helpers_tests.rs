@@ -257,3 +257,36 @@ fn hard_link_and_truncate_round_trip() {
         "hello-world|he|he|hello|hel|he|function|function"
     );
 }
+
+#[test]
+#[serial]
+fn duplex_end_invokes_final_callback() {
+    let code = r#"
+        const { Duplex } = require('stream');
+        let finalCalled = false;
+        const d = new Duplex({
+          read() {},
+          write(_c, _e, cb) { cb(); },
+          final(cb) { finalCalled = true; cb(); }
+        });
+        d.end();
+        String(finalCalled);
+    "#;
+    assert_eq!(run(code), "true");
+}
+
+#[test]
+#[serial]
+fn duplex_end_invokes_prototype_final_method() {
+    let code = r#"
+        const { Duplex } = require('stream');
+        let finalCalled = false;
+        class D extends Duplex {
+          _final(cb) { finalCalled = true; cb(); }
+        }
+        const d = new D({ read() {}, write(_c, _e, cb) { cb(); } });
+        d.end();
+        String(finalCalled);
+    "#;
+    assert_eq!(run(code), "true");
+}
