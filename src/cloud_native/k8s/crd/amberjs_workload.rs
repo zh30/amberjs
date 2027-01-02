@@ -1,7 +1,7 @@
 // AmberWorkload Custom Resource Definition
 /// Defines workload-level configuration for running JavaScript/TypeScript scripts
 use kube::CustomResource;
-use schemars::{gen::SchemaGenerator, schema::Schema, JsonSchema};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 /// AmberWorkload is the schema for the amberjsworkload API

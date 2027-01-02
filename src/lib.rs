@@ -77,12 +77,6 @@ pub mod security;
 // #[cfg(feature = "ai")]
 // pub mod ai_inference;
 
-#[cfg(feature = "multilang")]
-pub mod multilang;
-
-#[cfg(feature = "multilang")]
-pub mod platform;
-
 #[cfg(feature = "cloudnative")]
 pub mod cloud_native;
 

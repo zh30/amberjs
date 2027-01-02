@@ -5,9 +5,9 @@ pub mod lifecycle;
 pub mod reconciler;
 // Re-export types for convenience
 
-use controller::{ClusterController, Error as ControllerError};
-use lifecycle::{ClusterLifecycle, LifecycleError, WorkloadLifecycle};
-use reconciler::{ClusterDiff, ClusterState, ReconcileResult, WorkloadDiff, WorkloadState};
+pub use controller::{ClusterController, Error as ControllerError};
+pub use lifecycle::{ClusterLifecycle, LifecycleError, WorkloadLifecycle};
+pub use reconciler::{ClusterDiff, ClusterState, ReconcileResult, WorkloadDiff, WorkloadState};
 use std::collections::{BTreeMap, HashMap};
 
 #[cfg(test)]

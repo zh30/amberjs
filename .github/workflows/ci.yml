@@ -7,6 +7,9 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    # Weekly cargo-audit only (see audit job); full CI stays push/PR/tag.
+    - cron: "0 6 * * 1"
 
 permissions:
   contents: read
@@ -23,6 +26,7 @@ env:
 
 jobs:
   checks:
+    if: github.event_name != 'schedule'
     name: Format, Lint, Test, Package
     runs-on: ubuntu-latest
     # The full suite is large; this bound is only so a hung test cannot
@@ -71,7 +75,7 @@ jobs:
       - name: Feature matrix (compile-only)
         run: |
           set -e
-          for feat in benchmarks observability; do
+          for feat in benchmarks observability cloudnative; do
             echo "::group::cargo check --features $feat"
             cargo check --features "$feat"
             echo "::endgroup::"
@@ -326,6 +330,7 @@ jobs:
         run: cargo package --locked --list
 
   release-build:
+    if: github.event_name != 'schedule'
     # Required check name. Do not rename.
     name: Release Build (ubuntu-latest)
     timeout-minutes: 60
@@ -370,7 +375,10 @@ jobs:
     name: Release Build (macos-self-hosted)
     timeout-minutes: 360
     runs-on: [self-hosted, macOS, ARM64, amber-macos]
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event_name != 'schedule' &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository)
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -430,6 +438,7 @@ jobs:
         run: cargo test --lib --tests -- --test-threads=1
 
   windows-smoke:
+    if: github.event_name != 'schedule'
     name: Windows Smoke
     runs-on: windows-latest
     timeout-minutes: 45
@@ -482,6 +491,7 @@ jobs:
         run: ./scripts/sea_compile_smoke.ps1 -Amber .\target\release\amber.exe
 
   npm-smoke:
+    if: github.event_name != 'schedule'
     name: npm ecosystem smoke (39 packages)
     runs-on: ubuntu-latest
     timeout-minutes: 45
